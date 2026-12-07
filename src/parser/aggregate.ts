@@ -1,37 +1,12 @@
 import { percentile, sortAsc } from "./percentiles";
 import { makeRelHist, RelHist, type RelHistWire } from "./relHist";
 import type {
-  AggregatedEndpoint,
   CronAggregated,
   CronEventCompact,
   DaySummary,
   HourlyBucket,
-  LogMethod,
-  LogSummary,
   ParseOptions,
 } from "./types";
-
-export type NormBucketWire = {
-  method: LogMethod;
-  path: string;
-  sketch: RelHistWire;
-  count: number;
-  sum: number;
-  min: number;
-  max: number;
-  errorCount: number;
-};
-
-export type AggPartial = {
-  buckets: NormBucketWire[];
-  summary: {
-    sum: number;
-    max: number;
-    errors: number;
-    slow: number;
-    sketch: RelHistWire;
-  } | null;
-};
 
 export type HourlyBucketPartial = {
   count: number;
@@ -48,122 +23,6 @@ export type HourlyPartial = {
 function sketchQuantile(sketch: RelHist, q: number, n: number): number {
   if (n === 0) return 0;
   return sketch.quantile(q);
-}
-
-// ── Finish / merge ──────────────────────────────────────────────────────────
-
-type Merged = {
-  method: LogMethod;
-  path: string;
-  sketch: RelHist;
-  count: number;
-  sum: number;
-  min: number;
-  max: number;
-  errorCount: number;
-};
-
-type SummaryMergeCtx = {
-  sum: number;
-  max: number;
-  errors: number;
-  slow: number;
-  sketch: RelHist | null;
-};
-
-function createSummaryMergeCtx(): SummaryMergeCtx {
-  return { sum: 0, max: 0, errors: 0, slow: 0, sketch: null };
-}
-
-function mergeSummaryWire(ctx: SummaryMergeCtx, wire: NonNullable<AggPartial["summary"]>): void {
-  if (!ctx.sketch) ctx.sketch = makeRelHist();
-  ctx.sketch.mergeWire(wire.sketch);
-  ctx.sum += wire.sum;
-  if (wire.max > ctx.max) ctx.max = wire.max;
-  ctx.errors += wire.errors;
-  ctx.slow += wire.slow;
-}
-
-function upsertMerged(byNorm: Map<string, Merged>, b: NormBucketWire): void {
-  const key = b.method + " " + b.path;
-  const existing = byNorm.get(key);
-  if (!existing) {
-    byNorm.set(key, {
-      method: b.method,
-      path: b.path,
-      sketch: RelHist.fromWire(b.sketch),
-      count: b.count,
-      sum: b.sum,
-      min: b.min,
-      max: b.max,
-      errorCount: b.errorCount,
-    });
-    return;
-  }
-  existing.sketch.mergeWire(b.sketch);
-  existing.count += b.count;
-  existing.sum += b.sum;
-  if (b.min < existing.min) existing.min = b.min;
-  if (b.max > existing.max) existing.max = b.max;
-  existing.errorCount += b.errorCount;
-}
-
-function buildApiRows(byNorm: Map<string, Merged>): AggregatedEndpoint[] {
-  const api: AggregatedEndpoint[] = [];
-  for (const [key, v] of byNorm) {
-    const c = v.count;
-    const [p50Ms, p90Ms, p95Ms, p99Ms] = v.sketch.quantiles4();
-    api.push({
-      key,
-      method: v.method,
-      path: v.path,
-      count: c,
-      avgMs: c ? v.sum / c : 0,
-      p50Ms,
-      p90Ms,
-      p95Ms,
-      p99Ms,
-      minMs: c ? v.min : 0,
-      maxMs: c ? v.max : 0,
-      errorCount: v.errorCount,
-    });
-  }
-  return api;
-}
-
-type ApiReaggregateResult = {
-  api: AggregatedEndpoint[];
-  summary: LogSummary | null;
-};
-
-export function finishApiFromPartials(
-  partials: AggPartial[],
-  _options: ParseOptions,
-  storeMeta: { count: number; unmatchedCount: number },
-): ApiReaggregateResult {
-  const byNorm = new Map<string, Merged>();
-  const sumCtx = createSummaryMergeCtx();
-
-  for (const p of partials) {
-    if (p.summary) mergeSummaryWire(sumCtx, p.summary);
-    for (const b of p.buckets) upsertMerged(byNorm, b);
-  }
-
-  const api = buildApiRows(byNorm);
-  const summary =
-    sumCtx.sketch != null
-      ? {
-          matched: storeMeta.count,
-          unmatched: storeMeta.unmatchedCount,
-          max: sumCtx.max,
-          avg: storeMeta.count ? sumCtx.sum / storeMeta.count : 0,
-          p95Ms: sketchQuantile(sumCtx.sketch, 0.95, storeMeta.count),
-          errors: sumCtx.errors,
-          slow: sumCtx.slow,
-        }
-      : null;
-
-  return { api, summary };
 }
 
 // ── Cron ────────────────────────────────────────────────────────────────────

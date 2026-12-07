@@ -17,8 +17,6 @@ export {
   aggregateCron,
   finalizeDailyStats,
   finalizeHourlyStats,
-  finishApiFromPartials,
   mergeDailyPartials,
   mergeHourlyPartials,
-  type AggPartial,
 } from "./aggregate";

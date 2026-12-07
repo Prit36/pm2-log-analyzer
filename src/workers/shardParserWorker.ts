@@ -126,6 +126,14 @@ export type ShardStreamEnded = {
   unmatchedWire: ArrayBuffer;
 };
 
+/** A stream chunk's buffer, handed back once its bytes are in the ingest window. */
+export type ShardChunkDone = {
+  type: "STREAM_CHUNK_DONE";
+  epoch: number;
+  streamId: number;
+  buf: ArrayBuffer;
+};
+
 export type ShardReady = { type: "SHARD_READY" };
 
 export type ShardModeReady = { type: "SHARD_MODE_READY"; epoch: number };
@@ -246,6 +254,7 @@ export type ShardResponse =
   | ShardParsed
   | ShardPartial
   | ShardStreamEnded
+  | ShardChunkDone
   | ShardError;
 
 interface WorkerGlobal {
@@ -433,6 +442,17 @@ self.onmessage = async (e: MessageEvent<ShardRequest>) => {
         const take = Math.min(CHUNK, bytes.length - bufOff);
         const tCopy = performance.now();
         const n = writeIngest(bytes.subarray(bufOff, bufOff + take));
+        if (bufOff + take === bytes.length) {
+          self.postMessage(
+            {
+              type: "STREAM_CHUNK_DONE",
+              epoch: msg.epoch,
+              streamId: msg.streamId,
+              buf: msg.buf,
+            } satisfies ShardChunkDone,
+            [msg.buf],
+          );
+        }
         const tFeed = performance.now();
         engine.feed_stream(msg.streamId, n, msg.offset + bufOff);
         streamTiming.copyIngestMs += tFeed - tCopy;

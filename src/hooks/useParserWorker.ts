@@ -7,6 +7,7 @@ import type {
 import LogParserWorker from "../workers/logParserWorker.ts?worker&inline";
 import { useAnalysisStore, workerParseOptions } from "../store/analysisStore";
 import { isTauri } from "../utils/platform";
+import { apiFromColumns } from "../wasm/decodePartial";
 import { clearNative, isNativePm2Active, reaggregatePm2Native } from "../services/nativeBridge";
 
 type Pm2Bench = {
@@ -90,7 +91,8 @@ function handlePerfMessage(payload: ParsePerfStages | ReaggPerfStages) {
 }
 
 function handleResultMessage(payload: WorkerResponse & { type: "RESULT" }) {
-  setResult(payload.payload);
+  const { apiColumns, ...rest } = payload.payload;
+  setResult({ ...rest, api: apiFromColumns(apiColumns) });
   if (useAnalysisStore.getState().isParsing) {
     setProgress({ stage: "complete", processed: 100, total: 100, percent: 100 });
     setParsing(false);
@@ -223,7 +225,8 @@ export function startPm2Streams(): void {
 
 /**
  * Lines starting in `[start, end)` of a `fileSize`-byte file; `order` sorts files by upload
- * order and `sizeHint` is the expected byte count, used to balance shards.
+ * order and `sizeHint` is the expected byte count, used to balance shards. A `spread`
+ * stream (pushed from offset 0 in order) has its chunks parsed across all shards.
  */
 export function openPm2Stream(
   streamId: number,
@@ -232,11 +235,16 @@ export function openPm2Stream(
   end: number,
   fileSize: number,
   sizeHint = end - start,
+  spread = false,
+  recycle?: MessagePort,
 ): void {
-  getOrCreateWorker().postMessage({
-    type: "STREAM_OPEN",
-    payload: { streamId, order, start, end, fileSize, sizeHint },
-  } satisfies WorkerMessage);
+  getOrCreateWorker().postMessage(
+    {
+      type: "STREAM_OPEN",
+      payload: { streamId, order, start, end, fileSize, sizeHint, spread, recycle },
+    } satisfies WorkerMessage,
+    recycle ? [recycle] : [],
+  );
 }
 
 /** Transfers `buffer`, which holds the stream's bytes from file offset `offset`. */

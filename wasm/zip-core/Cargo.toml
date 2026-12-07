@@ -21,12 +21,9 @@ lzma-rust2 = { version = "0.22.0", default-features = false, features = [
 tar = { version = "0.4.46", default-features = false }
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 crc32fast = "1.5.2"
+sirocco = "0.4.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-zlib-rs = { version = "0.6", default-features = false, features = [
-  "rust-allocator",
-  "__internal-api",
-] }
 
 [profile.release]
 opt-level = 3

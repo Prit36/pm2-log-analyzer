@@ -1071,6 +1071,43 @@ const UNBOUNDED = Number.MAX_SAFE_INTEGER;
 /** Whole PM2 buffers above this are split into ranges parsed on different shards. */
 const PM2_RANGE_BYTES = 64 * 1024 * 1024;
 const PM2_LINE_EXTEND = 256 * 1024;
+/** Decoded PM2 logs at least this large are parsed across every shard while decoding. */
+const PM2_SPREAD_BYTES = 32 * 1024 * 1024;
+
+/** Reads a decoder's compressed input in pieces, a few ahead, the first one small. */
+const FEED_HEAD_BYTES = 1024 * 1024;
+const FEED_PIECE_BYTES = 4 * 1024 * 1024;
+const FEED_AHEAD = 4;
+
+/**
+ * Port that delivers `blob` to a decoder as transferred ArrayBuffers, then null. The
+ * main thread pays for materializing the reads, so the decoder only inflates; and the
+ * decoder starts on the first megabyte instead of waiting for the whole entry.
+ */
+function feedDecoder(blob: Blob): MessagePort {
+  const { port1, port2 } = new MessageChannel();
+  const reads: Promise<ArrayBuffer>[] = [];
+  let from = 0;
+  const readMore = () => {
+    while (reads.length < FEED_AHEAD && from < blob.size) {
+      const to = Math.min(blob.size, from + (from === 0 ? FEED_HEAD_BYTES : FEED_PIECE_BYTES));
+      reads.push(blob.slice(from, to).arrayBuffer());
+      from = to;
+    }
+  };
+  readMore();
+  void (async () => {
+    while (reads.length > 0) {
+      const piece = await reads.shift()!;
+      readMore();
+      port1.postMessage(piece, [piece]);
+    }
+  })()
+    // An unreadable source ends early; the decoder reports the entry as truncated.
+    .catch(() => {})
+    .finally(() => port1.postMessage(null));
+  return port2;
+}
 
 type LogCategory = "pm2" | "mongo" | "nginx";
 
@@ -1188,16 +1225,15 @@ async function importLogFiles(
     return !allowed || allowed.some((c) => c === (category === "unknown" ? "pm2" : category));
   };
   if (archives.length === 1 && probes.length === 1) {
-    // A ZIP that bundles other archives takes the batch pipeline: it expands nested
-    // archives in parallel, skips duplicate payloads, and keeps logs out of Blob storage.
+    // ZIP and GZIP uploads take the batch pipeline: it decodes entries in bounded windows
+    // and parses them while they decode, expands nested archives in parallel, skips
+    // duplicate payloads, and keeps logs out of Blob storage.
     const archive = archives[0]!;
-    const nested =
-      /\.zip$/i.test(archive.name) &&
-      (await parseZipCentralDirectoryFromFile(archive))?.some(
-        (entry) => entry.category === "archive" && !entry.isDir,
-      );
-    if (!nested) return handleArchiveUpload(archive, uploadMode, generation, token);
+    if (isMultiFormatArchive(archive.name) || !/\.(?:zip|gz)$/i.test(archive.name)) {
+      return handleArchiveUpload(archive, uploadMode, generation, token);
+    }
   }
+  const importStartedAt = performance.now();
 
   const rawFiles = probes.filter((probe) => !probe.archive).map((probe) => probe.file);
   const categories = new Map(probes.map((probe) => [probe.file, probe.category]));
@@ -1356,6 +1392,25 @@ async function importLogFiles(
     });
   initialTasks.splice(0, initialTasks.length, ...uniqueTasks);
 
+  // Show the target analyzer right away when every entry is named for one of them.
+  const target =
+    rawFiles.length === 0 && initialTasks.length > 0
+      ? singleTarget({
+          pm2: initialTasks.filter((task) => task.category === "pm2").length,
+          mongo: initialTasks.filter((task) => task.category === "mongo").length,
+          nginx: initialTasks.filter((task) => task.category === "nginx").length,
+        })
+      : undefined;
+  const named = initialTasks.every(
+    (task) => task.category === "pm2" || task.category === "mongo" || task.category === "nginx",
+  );
+  if (target && named && (target !== "nginx" || nginxActive())) {
+    if (target !== "pm2") setPm2Parsing(false);
+    if (target !== "mongo") setMongoParsing(false);
+    if (target !== "nginx" && nginxActive()) setNginxParsing(false);
+    setMode(target);
+  }
+
   // Replace mode streams PM2 and Mongo logs into their parsers as they are decoded,
   // instead of holding every decoded log until the last archive entry finishes.
   const streaming = uploadMode === "replace";
@@ -1484,6 +1539,7 @@ async function importLogFiles(
   };
   let totalDispatched = queue.length;
   let completedCount = 0;
+  let decodedBytes = 0;
   const runningTasks = new Map<number, BatchExtractTask>();
 
   const pm2Results: ExtractedBatchItem[] = [...rawPm2Items];
@@ -1709,14 +1765,18 @@ async function importLogFiles(
               : acceptMongo(log);
           if (id !== undefined) {
             route = { kind: p.category, id };
-            if (p.category === "mongo") openMongoSource(id, order, p.size, exactSize);
-            else if (exactSize) openPm2Stream(id, order, 0, p.size, p.size);
-            else openPm2Stream(id, order, 0, UNBOUNDED, UNBOUNDED, p.size);
+            const spread = p.size >= PM2_SPREAD_BYTES;
+            if (p.category === "mongo") openMongoSource(id, order, p.size, exactSize, p.recycle);
+            else if (exactSize) {
+              openPm2Stream(id, order, 0, p.size, p.size, p.size, spread, p.recycle);
+            } else openPm2Stream(id, order, 0, UNBOUNDED, UNBOUNDED, p.size, spread, p.recycle);
           }
+          if (route === undefined) p.recycle.close();
         } else if (res.type === "ENTRY_END" && res.payload.id === task.id) {
           cleanup();
           runningTasks.delete(task.id);
           task.uncompressedSize = res.payload.size;
+          decodedBytes += res.payload.size;
           if (route?.kind === "pm2") closePm2Stream(route.id);
           else if (route?.kind === "mongo") closeMongoSource(route.id, res.payload.size);
           resolve();
@@ -1725,6 +1785,7 @@ async function importLogFiles(
           runningTasks.delete(task.id);
           const p = res.payload;
           task.uncompressedSize = p.size;
+          if (p.category !== "archive") decodedBytes += p.size;
           await handleExtractedResult({
             name: p.name,
             category: p.category,
@@ -1779,39 +1840,43 @@ async function importLogFiles(
             1024,
         );
         const entryBlob = source.slice(task.entry.localHeaderOffset, sliceEnd);
+        const input = entryBlob instanceof ArrayBuffer ? entryBlob : feedDecoder(entryBlob);
         worker.postMessage(
           {
             type: "STREAM_DECODE",
             payload: {
               ...job,
               format: task.entry.isDeflated ? "deflate" : "stored",
-              source: entryBlob,
+              source: input,
+              sourceSize: entryBlob instanceof ArrayBuffer ? entryBlob.byteLength : entryBlob.size,
               zipLocalHeader: true,
               compressedSize: task.entry.compressedSize,
               name: task.entry.name,
               cleanName: task.entry.cleanName,
             },
           } satisfies ZipWorkerMessage,
-          entryBlob instanceof ArrayBuffer ? [entryBlob] : [],
+          [input],
         );
       } else if (
         (task.kind === "gz_file" && task.file) ||
         (task.kind === "gz_buffer" && task.buffer)
       ) {
         const source = task.file ?? task.buffer!;
+        const input = source instanceof ArrayBuffer ? source : feedDecoder(source);
         worker.postMessage(
           {
             type: "STREAM_DECODE",
             payload: {
               ...job,
               format: "gzip",
-              source,
+              source: input,
+              sourceSize: source instanceof ArrayBuffer ? source.byteLength : source.size,
               zipLocalHeader: false,
               compressedSize: task.compressedSize,
               cleanName: stripPathAndGz(task.name),
             },
           } satisfies ZipWorkerMessage,
-          source instanceof ArrayBuffer ? [source] : [],
+          [input],
         );
       }
     });
@@ -1861,6 +1926,19 @@ async function importLogFiles(
   const pm2Count = streaming ? pm2Accepted.length : pm2Results.length;
   const mongoCount = streaming ? mongoAccepted.length : mongoResults.length;
   const nginxCount = nginxResults.length;
+
+  window.__ZIP_BENCH__ = {
+    at: new Date().toISOString(),
+    fileName: archives.length === 1 ? archives[0]!.name : `${archives.length} archives`,
+    zipBytes: archives.reduce((sum, archive) => sum + archive.size, 0),
+    totalDecompressedBytes: decodedBytes,
+    totalFiles: pm2Count + mongoCount + nginxCount,
+    pm2FilesCount: pm2Count,
+    mongoFilesCount: mongoCount,
+    nginxFilesCount: nginxCount,
+    skippedFilesCount: skipped.length,
+    extractWallMs: Math.max(1, Math.round(performance.now() - importStartedAt)),
+  };
 
   const byOrder = (a: AcceptedLog, b: AcceptedLog) => {
     for (let i = 0; i < Math.min(a.order.length, b.order.length); i++) {

@@ -2,6 +2,7 @@
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
 export const __wbg_pm2engine_free: (a: number, b: number) => void;
+export const merge_pm2_columns: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const pm2engine_begin_shard: (a: number, b: number, c: number, d: number) => void;
 export const pm2engine_begin_stream: (a: number, b: number, c: number, d: number, e: number) => void;
 export const pm2engine_clear: (a: number) => void;
@@ -30,6 +31,7 @@ export const pm2engine_summary_wire: (a: number) => [number, number];
 export const pm2engine_unmatched_count: (a: number) => number;
 export const pm2engine_unmatched_sample_wire: (a: number) => [number, number];
 export const __wbindgen_externrefs: WebAssembly.Table;
-export const __wbindgen_free: (a: number, b: number, c: number) => void;
 export const __wbindgen_malloc: (a: number, b: number) => number;
+export const __externref_table_dealloc: (a: number) => void;
+export const __wbindgen_free: (a: number, b: number, c: number) => void;
 export const __wbindgen_start: () => void;

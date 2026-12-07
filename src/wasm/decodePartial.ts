@@ -1,11 +1,6 @@
-import type {
-  AggPartial,
-  HourlyBucketPartial,
-  HourlyPartial,
-  NormBucketWire,
-} from "../parser/aggregate";
-import type { CronEventCompact, LogMethod } from "../parser";
-import type { RelHistWire } from "../parser/relHist";
+import type { HourlyBucketPartial, HourlyPartial } from "../parser/aggregate";
+import type { AggregatedEndpoint, CronEventCompact, LogMethod, LogSummary } from "../parser";
+import { bucketValue, RelHist, type RelHistWire } from "../parser/relHist";
 import { METHODS } from "../parser";
 
 const MAGIC = 0x504d3250; // PM2P
@@ -77,81 +72,127 @@ export function decodeHourlyWire(buf: Uint8Array): HourlyPartial {
 }
 
 const dec = new TextDecoder();
+/** Keeps a leading byte order mark, which belongs to the first path. */
+const pathsDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
-export type DecodedPm2Partial = {
-  matched: number;
-  unmatched: number;
-  partial: AggPartial;
+/** API rows as columns, which cost far less to post to another thread than objects. */
+export type ApiColumns = {
+  /** Index into METHODS, per row. */
+  methods: Uint8Array<ArrayBuffer>;
+  /** Paths joined by newlines; a path comes from one log line, so it has none. */
+  paths: string;
+  /** API_FIELDS numbers per row, in the order `apiFromColumns` reads them. */
+  numbers: Float64Array<ArrayBuffer>;
 };
 
-export function decodePm2Partial(buf: Uint8Array): DecodedPm2Partial {
-  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-  let o = 0;
-  if (u32(view, o) !== MAGIC) throw new Error("bad PM2P magic");
-  o += 4;
-  const version = view.getUint16(o, true);
-  o += 2;
-  if (version !== 1) throw new Error(`unsupported PM2P version ${version}`);
-  o += 1; // mode
-  const flags = buf[o]!;
-  o += 1;
-  const endpointCount = u32(view, o);
-  o += 4;
-  const matched = u32(view, o);
-  o += 4;
-  const unmatched = u32(view, o);
-  o += 4;
+const API_FIELDS = 9;
 
-  let summary: AggPartial["summary"] = null;
-  if (flags & 1) {
-    const sum = f64(view, o);
-    o += 8;
-    const max = f32(view, o);
-    o += 4;
-    const errors = u32(view, o);
-    o += 4;
-    const slow = u32(view, o);
-    o += 4;
-    o += 4; // skLen
-    const { sketch, next } = decodeSketchAt(view, o);
-    o = next;
-    summary = { sum, max, errors, slow, sketch };
-  }
+export const EMPTY_API_COLUMNS: ApiColumns = {
+  methods: new Uint8Array(0),
+  paths: "",
+  numbers: new Float64Array(0),
+};
 
-  const buckets: NormBucketWire[] = [];
-  for (let i = 0; i < endpointCount; i++) {
-    const methodCode = buf[o]!;
-    o += 4; // method + pad
-    const count = u32(view, o);
-    o += 4;
-    const sum = f64(view, o);
-    o += 8;
-    const min = f32(view, o);
-    o += 4;
-    const max = f32(view, o);
-    o += 4;
-    const errorCount = u32(view, o);
-    o += 4;
-    const pathRead = readBytes(buf, view, o);
-    o = pathRead.next;
-    o += 4; // skLen
-    const { sketch, next } = decodeSketchAt(view, o);
-    o = next;
-    const method = METHODS[methodCode] ?? "GET";
-    const path = dec.decode(pathRead.bytes);
-    buckets.push({
+/** Rebuild API rows from columns. */
+export function apiFromColumns({ methods, paths, numbers }: ApiColumns): AggregatedEndpoint[] {
+  const api: AggregatedEndpoint[] = [];
+  let start = 0;
+  for (let row = 0; row < methods.length; row++) {
+    let end = paths.indexOf("\n", start);
+    if (end < 0) end = paths.length;
+    const path = paths.slice(start, end);
+    start = end + 1;
+    const method = METHODS[methods[row]!]!;
+    const n = row * API_FIELDS;
+    api.push({
+      key: method + " " + path,
       method,
       path,
-      sketch,
-      count,
-      sum,
-      min,
-      max,
-      errorCount,
+      count: numbers[n]!,
+      avgMs: numbers[n + 1]!,
+      p50Ms: numbers[n + 2]!,
+      p90Ms: numbers[n + 3]!,
+      p95Ms: numbers[n + 4]!,
+      p99Ms: numbers[n + 5]!,
+      minMs: numbers[n + 6]!,
+      maxMs: numbers[n + 7]!,
+      errorCount: numbers[n + 8]!,
     });
   }
+  return api;
+}
 
-  return { matched, unmatched, partial: { buckets, summary } };
+/** Byte size of one row in pm2-core's `merge_pm2_columns` output. */
+const MERGED_ROW_BYTES = 64;
+/** pm2-core's bucket key for a quantile no bucket reaches. */
+const NO_KEY = -0x80000000;
+
+/**
+ * API columns from pm2-core's `merge_pm2_columns`, which merges the shard partials'
+ * endpoints and picks each quantile's bucket key; the keys become values here, with the
+ * same `bucketValue` as the rest of the browser code.
+ */
+export function apiColumnsFromMerge(merged: Uint8Array): ApiColumns {
+  const view = new DataView(merged.buffer, merged.byteOffset, merged.byteLength);
+  const rows = u32(view, 0);
+  const methods = new Uint8Array(rows);
+  const numbers = new Float64Array(rows * API_FIELDS);
+  let o = 4;
+  for (let r = 0; r < rows; r++, o += MERGED_ROW_BYTES) {
+    methods[r] = merged[o]!;
+    const c = f64(view, o + 8);
+    const sketchCount = f64(view, o + 40);
+    const n = r * API_FIELDS;
+    numbers[n] = c;
+    numbers[n + 1] = c ? f64(view, o + 16) / c : 0;
+    for (let q = 0; q < 4; q++) {
+      const key = view.getInt32(o + 48 + q * 4, true);
+      numbers[n + 2 + q] = sketchCount === 0 || key === NO_KEY ? 0 : bucketValue(key);
+    }
+    numbers[n + 6] = c ? f32(view, o + 24) : 0;
+    numbers[n + 7] = c ? f32(view, o + 28) : 0;
+    numbers[n + 8] = f64(view, o + 32);
+  }
+  return { methods, paths: pathsDecoder.decode(merged.subarray(o)), numbers };
+}
+
+/** Summary over every PM2P partial, or null when none carries one or `withSummary` is off. */
+export function mergePm2Summary(wires: Uint8Array[], withSummary: boolean): LogSummary | null {
+  let matched = 0;
+  let unmatched = 0;
+  let sketch: RelHist | null = null;
+  let sum = 0;
+  let max = 0;
+  let errors = 0;
+  let slow = 0;
+  for (const buf of wires) {
+    const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    if (u32(view, 0) !== MAGIC) throw new Error("bad PM2P magic");
+    const version = view.getUint16(4, true);
+    if (version !== 1) throw new Error(`unsupported PM2P version ${version}`);
+    const flags = buf[7]!;
+    matched += u32(view, 12);
+    unmatched += u32(view, 16);
+    if (!(flags & 1) || !withSummary) continue;
+    sum += f64(view, 20);
+    const shardMax = f32(view, 28);
+    if (shardMax > max) max = shardMax;
+    errors += u32(view, 32);
+    slow += u32(view, 36);
+    sketch ??= new RelHist();
+    sketch.mergeWire(decodeSketchAt(view, 44).sketch); // 40: sketch length
+  }
+  return sketch
+    ? {
+        matched,
+        unmatched,
+        max,
+        avg: matched ? sum / matched : 0,
+        p95Ms: matched ? sketch.quantile(0.95) : 0,
+        errors,
+        slow,
+      }
+    : null;
 }
 
 export function decodeCronWire(buf: Uint8Array): CronEventCompact[] {

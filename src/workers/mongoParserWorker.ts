@@ -27,6 +27,8 @@ export type MongoWorkerMessage =
         size: number;
         /** False when `size` is only a hint (gzip trailers); the source is then buffered whole. */
         exactSize: boolean;
+        /** Where chunk buffers go back to their decoder once copied into shard ranges. */
+        recycle?: MessagePort | undefined;
       };
     }
   | { type: "SOURCE_CHUNK"; payload: { sourceId: number; offset: number; buffer: ArrayBuffer } }
@@ -436,6 +438,7 @@ type StreamSource = {
   order: number[];
   size: number;
   exactSize: boolean;
+  recycle: MessagePort | undefined;
   /** Whole source for buffered and single-shard sources. */
   whole: Uint8Array | null;
   parts: { offset: number; bytes: Uint8Array }[];
@@ -564,11 +567,12 @@ async function handleStreamMessage(msg: StreamMessage): Promise<void> {
     return;
   }
   if (msg.type === "SOURCE_OPEN") {
-    const { sourceId, order, size, exactSize } = msg.payload;
+    const { sourceId, order, size, exactSize, recycle } = msg.payload;
     const source: StreamSource = {
       order,
       size,
       exactSize,
+      recycle,
       whole: null,
       parts: [],
       ranges: [],
@@ -585,14 +589,17 @@ async function handleStreamMessage(msg: StreamMessage): Promise<void> {
     const source = session.sources.get(msg.payload.sourceId);
     if (!source) return;
     const bytes = new Uint8Array(msg.payload.buffer);
-    if (source.ranges.length > 0) addRangeBytes(source, msg.payload.offset, bytes);
-    else source.parts.push({ offset: msg.payload.offset, bytes });
+    if (source.ranges.length > 0) {
+      addRangeBytes(source, msg.payload.offset, bytes);
+      source.recycle?.postMessage(msg.payload.buffer, [msg.payload.buffer]);
+    } else source.parts.push({ offset: msg.payload.offset, bytes });
     return;
   }
   if (msg.type === "SOURCE_CLOSE") {
     const source = session.sources.get(msg.payload.sourceId);
     if (!source) return;
     const size = msg.payload.size;
+    source.recycle?.close();
     if (source.ranges.length > 0) {
       if (size !== source.size) throw new Error("MongoDB log size changed while decoding");
       return;

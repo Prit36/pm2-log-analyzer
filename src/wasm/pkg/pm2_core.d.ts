@@ -69,11 +69,17 @@ export class Pm2Engine {
     unmatched_sample_wire(): Uint8Array;
 }
 
+/**
+ * Merge shard PM2P partials into browser API columns; see [`store::merge_pm2_columns`].
+ */
+export function merge_pm2_columns(wires: Uint8Array, lengths: Uint32Array, method_count: number, get_index: number): Uint8Array;
+
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_pm2engine_free: (a: number, b: number) => void;
+    readonly merge_pm2_columns: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly pm2engine_begin_shard: (a: number, b: number, c: number, d: number) => void;
     readonly pm2engine_begin_stream: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly pm2engine_clear: (a: number) => void;
@@ -102,8 +108,9 @@ export interface InitOutput {
     readonly pm2engine_unmatched_count: (a: number) => number;
     readonly pm2engine_unmatched_sample_wire: (a: number) => [number, number];
     readonly __wbindgen_externrefs: WebAssembly.Table;
-    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
+    readonly __externref_table_dealloc: (a: number) => void;
+    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_start: () => void;
 }
 

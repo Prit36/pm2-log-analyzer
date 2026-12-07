@@ -5,7 +5,8 @@ pub use normalize::{NormalizeMode, normalize_into};
 pub use relhist::relhist_key;
 pub use store::{
     decode_pm2_partial, encode_cron_vec, encode_daily_vec, encode_dates_vec, encode_hourly_vec,
-    encode_unmatched_vec, merge_decoded_partials, merge_pm2_partials, merge_two_decoded, CronEv,
+    encode_unmatched_vec, merge_decoded_partials, merge_pm2_columns, merge_pm2_partials,
+    merge_two_decoded, CronEv,
     DailyAcc, DecodedEndpoint, DecodedPartial, DecodedSummary, Engine, HourlyAcc,
 };
 
@@ -16,6 +17,19 @@ mod store;
 
 #[cfg(feature = "wasm-bindings")]
 use wasm_bindgen::prelude::*;
+
+/// Merge shard PM2P partials into browser API columns; see [`store::merge_pm2_columns`].
+#[cfg(feature = "wasm-bindings")]
+#[wasm_bindgen(js_name = merge_pm2_columns)]
+pub fn merge_pm2_columns_wasm(
+    wires: &[u8],
+    lengths: &[u32],
+    method_count: u8,
+    get_index: u8,
+) -> Result<Vec<u8>, JsValue> {
+    merge_pm2_columns(wires, lengths, method_count, get_index)
+        .ok_or_else(|| JsValue::from_str("bad PM2P partial"))
+}
 
 /// Opaque engine handle for JS.
 #[cfg(feature = "wasm-bindings")]

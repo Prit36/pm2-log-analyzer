@@ -50,8 +50,13 @@ export type ExtractedEntryResponse = {
 export type StreamDecodeJob = {
   id: number;
   format: "deflate" | "stored" | "gzip";
-  /** Compressed bytes; for ZIP entries this starts at the local file header. */
-  source: Blob | ArrayBuffer;
+  /**
+   * Compressed bytes; for ZIP entries this starts at the local file header. A port
+   * delivers them as ArrayBuffers in order, then null, so the sender pays for reading.
+   */
+  source: Blob | ArrayBuffer | MessagePort;
+  /** Byte length of the source. */
+  sourceSize: number;
   zipLocalHeader: boolean;
   compressedSize: number;
   /** Decoded size from the ZIP central directory or the gzip trailer. */
@@ -66,6 +71,8 @@ export type EntryBeginResponse = {
   name: string;
   category: "pm2" | "mongo";
   size: number;
+  /** Takes back chunk buffers once parsed, so the decoder reuses them. */
+  recycle: MessagePort;
 };
 
 export type ZipWorkerMessage =
@@ -255,34 +262,104 @@ async function handleDecompressGz(
 const OUTPUT_WINDOW = 8 * 1024 * 1024;
 const INPUT_WINDOW = 2 * 1024 * 1024;
 
-function compressedBytes(job: StreamDecodeJob, buffer: ArrayBuffer): Uint8Array {
-  if (!job.zipLocalHeader) return new Uint8Array(buffer);
-  if (buffer.byteLength < 30) throw new Error(`Truncated ZIP entry: ${job.name}`);
-  const view = new DataView(buffer);
-  const dataStart = 30 + view.getUint16(26, true) + view.getUint16(28, true);
-  const end = Math.min(buffer.byteLength, dataStart + job.compressedSize);
-  return new Uint8Array(buffer, dataStart, end - dataStart);
+/** Byte range of the compressed data within a source that starts with `head`. */
+function compressedRange(job: StreamDecodeJob, head: ArrayBuffer) {
+  if (!job.zipLocalHeader) return { start: 0, end: job.sourceSize };
+  if (head.byteLength < 30) throw new Error(`Truncated ZIP entry: ${job.name}`);
+  const view = new DataView(head);
+  const start = 30 + view.getUint16(26, true) + view.getUint16(28, true);
+  return { start, end: Math.min(job.sourceSize, start + job.compressedSize) };
 }
 
-/** Calls `onWindow` with each decoded window; the view is only valid during the call. */
-function decodeWindows(
+/** Reads the ArrayBuffers a port delivers, in order; null marks the end. */
+function portReader(port: MessagePort): () => Promise<ArrayBuffer | null> {
+  const queue: (ArrayBuffer | null)[] = [];
+  let wake: (() => void) | null = null;
+  port.onmessage = (e: MessageEvent<ArrayBuffer | null>) => {
+    queue.push(e.data);
+    wake?.();
+    wake = null;
+  };
+  return async () => {
+    while (queue.length === 0) await new Promise<void>((resolve) => (wake = resolve));
+    const next = queue.shift()!;
+    if (next === null) port.close();
+    return next;
+  };
+}
+
+/** The compressed bytes, as one piece or as the pieces a port delivers. */
+async function* compressedPieces(job: StreamDecodeJob): AsyncGenerator<Uint8Array> {
+  const source = job.source;
+  if (!(source instanceof MessagePort)) {
+    const buffer = source instanceof ArrayBuffer ? source : await source.arrayBuffer();
+    const { start, end } = compressedRange(job, buffer);
+    yield new Uint8Array(buffer, start, end - start);
+    return;
+  }
+  const read = portReader(source);
+  let range: { start: number; end: number } | undefined;
+  let offset = 0;
+  for (let piece = await read(); piece !== null; piece = await read()) {
+    range ??= compressedRange(job, piece);
+    const from = Math.max(range.start, offset);
+    const to = Math.min(range.end, offset + piece.byteLength);
+    if (to > from) yield new Uint8Array(piece, from - offset, to - from);
+    offset += piece.byteLength;
+  }
+}
+
+/** Most returned chunk buffers a decoder keeps for reuse. */
+const SPARE_WINDOWS = 8;
+
+const tick = new MessageChannel();
+/** Resolves after the messages already queued, such as returned buffers, are handled. */
+function nextTask(): Promise<void> {
+  return new Promise((resolve) => {
+    tick.port1.onmessage = () => resolve();
+    tick.port2.postMessage(null);
+  });
+}
+
+/** Calls `onWindow` with each decoded window; the view is only valid until it settles. */
+async function decodeWindows(
   job: StreamDecodeJob,
-  input: Uint8Array,
-  onWindow: (view: Uint8Array) => void,
-): void {
+  onWindow: (view: Uint8Array) => void | Promise<void>,
+): Promise<void> {
+  const pieces = compressedPieces(job);
   if (job.format === "stored") {
-    for (let offset = 0; offset < input.length; offset += OUTPUT_WINDOW) {
-      onWindow(input.subarray(offset, Math.min(input.length, offset + OUTPUT_WINDOW)));
+    // Stored data is windowed as is; a window may span the two pieces.
+    let pending: Uint8Array = new Uint8Array(0);
+    for await (const piece of pieces) {
+      let input = piece;
+      if (pending.length > 0) {
+        input = new Uint8Array(pending.length + piece.length);
+        input.set(pending);
+        input.set(piece, pending.length);
+      }
+      let offset = 0;
+      for (; offset + OUTPUT_WINDOW <= input.length; offset += OUTPUT_WINDOW) {
+        await onWindow(input.subarray(offset, offset + OUTPUT_WINDOW));
+      }
+      pending = input.subarray(offset);
     }
+    if (pending.length > 0) await onWindow(pending);
     return;
   }
   const stream = new InflateStream(job.format === "gzip", OUTPUT_WINDOW);
   try {
+    let input: Uint8Array = new Uint8Array(0);
     let inputOffset = 0;
     for (;;) {
       const status = stream.pump();
       if (status === 0) {
-        if (inputOffset >= input.length) throw new Error(`Truncated compressed data: ${job.name}`);
+        if (inputOffset >= input.length) {
+          const next = await pieces.next();
+          if (next.done) throw new Error(`Truncated compressed data: ${job.name}`);
+          input = next.value;
+          inputOffset = 0;
+          continue;
+        }
         const take = Math.min(INPUT_WINDOW, input.length - inputOffset);
         const pointer = stream.input_ptr(take);
         new Uint8Array(wasmMemory!.buffer, pointer, take).set(
@@ -292,7 +369,9 @@ function decodeWindows(
         continue;
       }
       const length = stream.output_len();
-      if (length > 0) onWindow(new Uint8Array(wasmMemory!.buffer, stream.output_ptr(), length));
+      if (length > 0) {
+        await onWindow(new Uint8Array(wasmMemory!.buffer, stream.output_ptr(), length));
+      }
       stream.reset_output();
       if (status === 2) return;
     }
@@ -309,55 +388,81 @@ type DecodeState = {
 
 async function handleStreamDecode(job: StreamDecodeJob): Promise<void> {
   await ensureWasm();
-  const source = job.source instanceof ArrayBuffer ? job.source : await job.source.arrayBuffer();
-  const input = compressedBytes(job, source);
 
   // Mutated inside the window callback, so kept in an object TypeScript does not narrow.
   const out: DecodeState = { mode: undefined, category: "pm2" };
   let name = job.cleanName;
   let whole = new Uint8Array(0);
   let written = 0;
+  // Full-window chunk buffers the parser handed back. Copying into one of them avoids
+  // allocating and faulting in a fresh 8 MiB buffer per window.
+  const spare: ArrayBuffer[] = [];
+  let recycle: MessagePort | undefined;
 
-  decodeWindows(job, input, (view) => {
-    if (out.mode === undefined) {
-      const suffix = archiveSuffix(view);
-      if (suffix || isArchiveName(job.cleanName)) {
-        out.category = "archive";
-        if (suffix && !isArchiveName(job.cleanName)) name = job.cleanName + suffix;
-      } else {
-        const sniffed = classify_log_name_or_content(
-          job.format === "gzip" ? job.cleanName : job.name,
-          view.subarray(0, Math.min(view.byteLength, 4096)),
+  try {
+    await decodeWindows(job, async (view) => {
+      if (out.mode === undefined) {
+        const suffix = archiveSuffix(view);
+        if (suffix || isArchiveName(job.cleanName)) {
+          out.category = "archive";
+          if (suffix && !isArchiveName(job.cleanName)) name = job.cleanName + suffix;
+        } else {
+          const sniffed = classify_log_name_or_content(
+            job.format === "gzip" ? job.cleanName : job.name,
+            view.subarray(0, Math.min(view.byteLength, 4096)),
+          );
+          out.category = sniffed === "mongo" ? "mongo" : sniffed === "nginx" ? "nginx" : "pm2";
+        }
+        const category = out.category;
+        out.mode = job.stream && (category === "pm2" || category === "mongo") ? "stream" : "whole";
+        if (job.stream && (category === "pm2" || category === "mongo")) {
+          const channel = new MessageChannel();
+          recycle = channel.port1;
+          recycle.onmessage = (e: MessageEvent<ArrayBuffer>) => {
+            if (e.data.byteLength === OUTPUT_WINDOW && spare.length < SPARE_WINDOWS) {
+              spare.push(e.data);
+            }
+          };
+          self.postMessage(
+            {
+              type: "ENTRY_BEGIN",
+              payload: {
+                id: job.id,
+                name,
+                category,
+                size: job.expectedSize,
+                recycle: channel.port2,
+              },
+            } satisfies ZipWorkerResponse,
+            [channel.port2],
+          );
+        } else {
+          whole = new Uint8Array(job.expectedSize);
+        }
+      }
+      if (out.mode === "stream") {
+        if (view.byteLength === OUTPUT_WINDOW && spare.length === 0) await nextTask();
+        const target = view.byteLength === OUTPUT_WINDOW ? spare.pop() : undefined;
+        if (target) new Uint8Array(target).set(view);
+        const buffer = target ?? view.slice().buffer;
+        self.postMessage(
+          { type: "ENTRY_CHUNK", payload: { id: job.id, offset: written, buffer } },
+          [buffer],
         );
-        out.category = sniffed === "mongo" ? "mongo" : sniffed === "nginx" ? "nginx" : "pm2";
-      }
-      const category = out.category;
-      out.mode = job.stream && (category === "pm2" || category === "mongo") ? "stream" : "whole";
-      if (job.stream && (category === "pm2" || category === "mongo")) {
-        self.postMessage({
-          type: "ENTRY_BEGIN",
-          payload: { id: job.id, name, category, size: job.expectedSize },
-        });
       } else {
-        whole = new Uint8Array(job.expectedSize);
+        if (written + view.byteLength > whole.byteLength) {
+          // The gzip trailer size is modulo 2^32 and may be wrong; grow geometrically.
+          const grown = new Uint8Array(Math.max(written + view.byteLength, whole.byteLength * 2));
+          grown.set(whole.subarray(0, written));
+          whole = grown;
+        }
+        whole.set(view, written);
       }
-    }
-    if (out.mode === "stream") {
-      const buffer = view.slice().buffer;
-      self.postMessage({ type: "ENTRY_CHUNK", payload: { id: job.id, offset: written, buffer } }, [
-        buffer,
-      ]);
-    } else {
-      if (written + view.byteLength > whole.byteLength) {
-        // The gzip trailer size is modulo 2^32 and may be wrong; grow geometrically.
-        const grown = new Uint8Array(Math.max(written + view.byteLength, whole.byteLength * 2));
-        grown.set(whole.subarray(0, written));
-        whole = grown;
-      }
-      whole.set(view, written);
-    }
-    written += view.byteLength;
-  });
+      written += view.byteLength;
+    });
+  } finally {
+    recycle?.close();
+  }
 
   if (job.format !== "gzip" && written !== job.expectedSize) {
     throw new Error(`Decoded size mismatch for ${job.name}`);

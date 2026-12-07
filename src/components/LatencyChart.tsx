@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
 import {
   Area,
   AreaChart,
@@ -24,8 +24,14 @@ type ChartMode = "dailyTrend" | "timeOfDay" | "throughput" | "distribution" | "t
 
 const { toggleChartLayout } = useAnalysisStore.getState();
 
-export function LatencyChart({ rows }: { rows: AggregatedEndpoint[] }) {
-  const { hourlyStats, dailyStats, isDark, dateFilter, chartLayout } = useAnalysisStore(
+export function LatencyChart({ rows: liveRows }: { rows: AggregatedEndpoint[] }) {
+  const {
+    hourlyStats: liveHourlyStats,
+    dailyStats: liveDailyStats,
+    isDark,
+    dateFilter,
+    chartLayout,
+  } = useAnalysisStore(
     useShallow((s) => ({
       hourlyStats: s.result?.hourlyStats ?? EMPTY_HOURLY,
       dailyStats: s.result?.dailyStats ?? EMPTY_DAILY,
@@ -34,7 +40,14 @@ export function LatencyChart({ rows }: { rows: AggregatedEndpoint[] }) {
       chartLayout: s.chartLayout,
     })),
   );
-  const [mode, setMode] = useState<ChartMode>(dailyStats.length > 1 ? "dailyTrend" : "timeOfDay");
+  // New data reaches the charts in a deferred render, so the KPI row and the API table
+  // are committed and painted first.
+  const rows = useDeferredValue(liveRows);
+  const hourlyStats = useDeferredValue(liveHourlyStats);
+  const dailyStats = useDeferredValue(liveDailyStats);
+  const [mode, setMode] = useState<ChartMode>(
+    liveDailyStats.length > 1 ? "dailyTrend" : "timeOfDay",
+  );
 
   const gridStroke = isDark ? PALETTE.grid.dark : PALETTE.grid.light;
   const tickColor = isDark ? PALETTE.tick.dark : PALETTE.tick.light;

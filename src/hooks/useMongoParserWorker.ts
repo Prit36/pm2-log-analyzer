@@ -243,11 +243,15 @@ export function openMongoSource(
   order: number[],
   size: number,
   exactSize: boolean,
+  recycle?: MessagePort,
 ): void {
-  getOrCreateMongoWorker().postMessage({
-    type: "SOURCE_OPEN",
-    payload: { sourceId, order, size, exactSize },
-  } satisfies MongoWorkerMessage);
+  getOrCreateMongoWorker().postMessage(
+    {
+      type: "SOURCE_OPEN",
+      payload: { sourceId, order, size, exactSize, recycle },
+    } satisfies MongoWorkerMessage,
+    recycle ? [recycle] : [],
+  );
 }
 
 /** Transfers `buffer`, which holds the source's bytes from offset `offset`. */

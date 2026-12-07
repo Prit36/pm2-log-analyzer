@@ -13,7 +13,7 @@ for (let k = 0; k < BUCKET_TABLE_SIZE; k++) {
   BUCKET_TABLE[k] = Math.pow(GAMMA, k - 0.5);
 }
 
-function bucketValue(key: number): number {
+export function bucketValue(key: number): number {
   if (key >= 0 && key < BUCKET_TABLE_SIZE) {
     return BUCKET_TABLE[key]!;
   }

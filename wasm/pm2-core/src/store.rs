@@ -6,7 +6,7 @@ pub use decoded::{
 };
 pub use wire::{
     encode_cron_vec, encode_daily_vec, encode_dates_vec, encode_hourly_vec, encode_unmatched_vec,
-    merge_pm2_partials,
+    merge_pm2_columns, merge_pm2_partials,
 };
 
 mod aggregate;
