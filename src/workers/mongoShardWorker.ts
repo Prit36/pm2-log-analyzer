@@ -74,6 +74,74 @@ function transferableBuffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
+const READ_CHUNK = 8 * 1024 * 1024;
+const READ_AHEAD = 3;
+
+/**
+ * Parse the lines `parse_shard` would own in `[start, end)`, reading the file in
+ * pipelined chunks instead of one range-sized buffer: skip the partial first line
+ * (owned by the previous shard), feed through `end`, then finish a line that crosses
+ * `end` from the lookahead, dropping it when it runs past the lookahead before EOF.
+ */
+async function parseFileRange(file: File, start: number, end: number, totalSize: number) {
+  const readEnd = Math.min(totalSize, end + LINE_EXTEND);
+  const reads: Promise<Uint8Array>[] = [];
+  let next = start;
+  const fill = () => {
+    while (reads.length < READ_AHEAD && next < readEnd) {
+      const stop = Math.min(readEnd, next + READ_CHUNK);
+      reads.push(
+        file
+          .slice(next, stop)
+          .arrayBuffer()
+          .then((buf) => new Uint8Array(buf)),
+      );
+      next = stop;
+    }
+  };
+  fill();
+  let offset = start;
+  let skipping = start > 0;
+  let lastFed = -1;
+  while (reads.length > 0) {
+    const bytes = await reads.shift()!;
+    fill();
+    const chunkStart = offset;
+    offset += bytes.length;
+    let from = 0;
+    if (skipping) {
+      const newline = bytes.indexOf(10);
+      if (newline < 0) continue;
+      skipping = false;
+      from = newline + 1;
+    }
+    if (chunkStart + from < end) {
+      const to = Math.min(bytes.length, end - chunkStart);
+      feedBytes(bytes.subarray(from, to));
+      lastFed = bytes[to - 1]!;
+      from = to;
+    }
+    if (offset <= end || from >= bytes.length) continue;
+    // Lookahead: only a line that started before `end` continues here.
+    if (lastFed === -1 || lastFed === 10) break;
+    const newline = bytes.indexOf(10, from);
+    if (newline >= 0) {
+      feedBytes(bytes.subarray(from, newline + 1));
+      break;
+    }
+    feedBytes(bytes.subarray(from));
+    lastFed = bytes[bytes.length - 1]!;
+  }
+  // A crossing line with no newline in the lookahead is only complete at EOF.
+  if (readEnd >= totalSize) engine!.end_shard();
+}
+
+function feedBytes(bytes: Uint8Array) {
+  if (bytes.length === 0) return;
+  writeIngest(bytes);
+  engine!.feed(bytes.length, 0);
+}
+
 async function ensureInit(module: WebAssembly.Module): Promise<void> {
   if (ready && engine) return;
   const exports = await init({ module_or_path: module });
@@ -102,13 +170,7 @@ self.onmessage = async (e: MessageEvent<MongoShardRequest>) => {
 
     if (msg.type === "PARSE_SHARD") {
       const { file, start, end, shardIndex, epoch, totalSize } = msg;
-      const readEnd = Math.min(totalSize, end + LINE_EXTEND);
-      const slice = file.slice(start, readEnd);
-      const buf = await slice.arrayBuffer();
-      const bytes = new Uint8Array(buf);
-
-      writeIngest(bytes);
-      engine.parse_shard_ingest(bytes.length, start, end, totalSize);
+      await parseFileRange(file, start, end, totalSize);
 
       const wire = engine.encode_shard();
       const wireBuf = transferableBuffer(wire);

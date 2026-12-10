@@ -17,7 +17,8 @@ use wasm_bindgen::prelude::*;
 struct Intern {
     bytes: Vec<u8>,
     ends: Vec<usize>,
-    table: HashTable<u32>,
+    /// `(id, fingerprint)`: probes and resizes only read the arena on a likely match.
+    table: HashTable<(u32, u32)>,
     last: Option<u32>,
 }
 
@@ -48,15 +49,18 @@ impl Intern {
             table,
             last,
         } = self;
-        let hash = hash_bytes(key);
-        if let Some(&id) = table.find(hash, |&id| same_bytes(value(bytes, ends, id), key)) {
+        let print = fingerprint(key);
+        let hash = slot_hash(print);
+        if let Some(&(id, _)) = table.find(hash, |&(id, other)| {
+            other == print && same_bytes(value(bytes, ends, id), key)
+        }) {
             *last = Some(id);
             return (id, false);
         }
         let id = ends.len() as u32;
         bytes.extend_from_slice(key);
         ends.push(bytes.len());
-        table.insert_unique(hash, id, |&id| hash_bytes(value(bytes, ends, id)));
+        table.insert_unique(hash, (id, print), |&(_, print)| slot_hash(print));
         *last = Some(id);
         (id, true)
     }
@@ -97,6 +101,18 @@ fn hash_bytes(bytes: &[u8]) -> u64 {
     hash ^= hash >> 33;
     hash = hash.wrapping_mul(0xC4CE_B9FE_1A85_EC53);
     hash ^ (hash >> 33)
+}
+
+/// The 32 hash bits an intern slot keeps.
+fn fingerprint(bytes: &[u8]) -> u32 {
+    (hash_bytes(bytes) >> 32) as u32
+}
+
+/// Spreads a slot fingerprint over 64 bits: hashbrown takes the bucket from the low
+/// bits and the control byte from the top bits.
+fn slot_hash(print: u32) -> u64 {
+    let hash = u64::from(print).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    hash ^ (hash >> 29)
 }
 
 /// Word-at-a-time equality; slice `==` lowers to a byte-wise `memcmp` on Wasm.

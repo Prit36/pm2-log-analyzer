@@ -64,6 +64,9 @@ function poolSize(): number {
   return Math.max(2, Math.min(4, hc));
 }
 
+/** Worker cap for whole-file shards, which stream their range in 8 MiB reads. */
+const FILE_SHARD_WORKERS = Math.max(2, Math.min(8, globalThis.navigator?.hardwareConcurrency ?? 4));
+
 function shardCountFor(fileSize: number): number {
   if (fileSize <= 8 * 1024 * 1024) return 1;
   if (fileSize > 256 * 1024 * 1024) return Math.min(2, poolSize());
@@ -305,11 +308,13 @@ async function parseFileSharded(
     return;
   }
 
-  await ensureShardPool(n);
+  // Ranges keep the established plan (boundaries change grouped patterns); workers
+  // stream their range in small reads, so every range can get its own worker.
+  const ranges = mongoShardPlan(file.size, n);
+  await ensureShardPool(Math.min(ranges.length, FILE_SHARD_WORKERS));
   epoch++;
   const ep = epoch;
 
-  const ranges = mongoShardPlan(file.size, n);
   let nextTask = 0;
   let completedBytes = 0;
   const shardResults: MongoShardParsed[] = [];
