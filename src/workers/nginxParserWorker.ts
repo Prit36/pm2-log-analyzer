@@ -2,7 +2,12 @@ import init, { NginxAggregator } from "../wasm/pkg_nginx/nginx_core.js";
 import { compileNginxCoreModule } from "../wasm/loadNginxCore";
 import type { NginxFilters, NginxResult } from "../nginx/types";
 import type { ParseProgress } from "../store/analysisStore";
-import type { NginxShardRequest, NginxShardResponse, NginxShardSource } from "./nginxShardWorker";
+import type {
+  NginxShardRequest,
+  NginxShardResponse,
+  NginxShardSource,
+  NginxStreamPiece,
+} from "./nginxShardWorker";
 import NginxShardWorker from "./nginxShardWorker.ts?worker&inline";
 
 export type NginxInput =
@@ -14,7 +19,16 @@ export type NginxWorkerMessage =
   | { type: "REAGGREGATE"; id: number; filters: NginxFilters }
   | { type: "EXPORT"; id: number; filters: NginxFilters }
   | { type: "CANCEL"; id: number }
-  | { type: "CLEAR"; id: number };
+  | { type: "CLEAR"; id: number }
+  /**
+   * A streamed import: logs arrive as chunks while they decode. `id` names the import;
+   * the stream messages after STREAMS_START belong to it and do not cancel it.
+   */
+  | { type: "STREAMS_START"; id: number; append: boolean }
+  | { type: "STREAM_OPEN"; id: number; streamId: number; size: number }
+  | { type: "STREAM_CHUNK"; id: number; streamId: number; buffer: ArrayBuffer }
+  | { type: "STREAM_CLOSE"; id: number; streamId: number }
+  | { type: "STREAMS_FINISH"; id: number; filters: NginxFilters };
 
 export type NginxWorkerResponse =
   | { type: "READY" }
@@ -51,7 +65,8 @@ function request(
   message: NginxShardRequest,
   transfer: Transferable[] = [],
 ): Promise<NginxShardResponse> {
-  if (message.type === "CANCEL") throw new Error("Cancellation does not use a response");
+  if (message.type === "CANCEL" || message.type === "FEED")
+    throw new Error(`${message.type} does not use a response`);
   return new Promise((resolve, reject) => {
     requests.set(message.id, { resolve, reject });
     worker.postMessage(message, transfer);
@@ -152,6 +167,81 @@ async function splitInputs(inputs: NginxInput[], count: number): Promise<NginxSh
   return shards;
 }
 
+// Pieces handed to one shard at a time; whole buffers pushed as one chunk are split
+// into pieces of about this size so every shard parses a share.
+const STREAM_PIECE = 8 * 1024 * 1024;
+const NEWLINE = 10;
+const EMPTY = new Uint8Array(0);
+/** Bytes after each open stream's last newline, waiting for the rest of their line. */
+const carries = new Map<number, Uint8Array>();
+let nextShard = 0;
+
+function concat(a: Uint8Array, b: Uint8Array): Uint8Array<ArrayBuffer> {
+  const joined = new Uint8Array(a.byteLength + b.byteLength);
+  joined.set(a);
+  joined.set(b, a.byteLength);
+  return joined;
+}
+
+function feedShard(pieces: NginxStreamPiece[]): void {
+  const worker = pool[nextShard++ % pool.length]!;
+  worker.postMessage(
+    { type: "FEED", epoch: activeEpoch, pieces } satisfies NginxShardRequest,
+    pieces.map((piece) => piece.buffer),
+  );
+}
+
+function wholePiece(bytes: Uint8Array<ArrayBuffer>): NginxStreamPiece {
+  return {
+    buffer: bytes.buffer,
+    start: bytes.byteOffset,
+    end: bytes.byteOffset + bytes.byteLength,
+  };
+}
+
+/**
+ * Sends a chunk's complete lines to the shards round-robin and keeps its unfinished last
+ * line. Lines are independent, so any shard may parse any of them.
+ */
+function pushStreamChunk(streamId: number, buffer: ArrayBuffer): void {
+  const bytes = new Uint8Array(buffer);
+  const carry = carries.get(streamId) ?? EMPTY;
+  const last = bytes.lastIndexOf(NEWLINE);
+  if (last < 0) {
+    carries.set(streamId, concat(carry, bytes));
+    return;
+  }
+  let start = 0;
+  const pieces: NginxStreamPiece[] = [];
+  if (carry.byteLength > 0) {
+    const first = bytes.indexOf(NEWLINE);
+    pieces.push(wholePiece(concat(carry, bytes.subarray(0, first + 1))));
+    start = first + 1;
+  }
+  carries.set(streamId, bytes.slice(last + 1));
+  const end = last + 1;
+  if (end - start <= 2 * STREAM_PIECE) {
+    if (end > start) pieces.push({ buffer, start, end });
+    if (pieces.length > 0) feedShard(pieces);
+    return;
+  }
+  if (pieces.length > 0) feedShard(pieces);
+  while (start < end) {
+    let stop = Math.min(end, start + STREAM_PIECE);
+    // A newline exists at or before `last`, so a cut inside the range always finds one.
+    if (stop < end) stop = bytes.indexOf(NEWLINE, stop - 1) + 1;
+    feedShard([wholePiece(bytes.slice(start, stop))]);
+    start = stop;
+  }
+}
+
+function closeStream(streamId: number): void {
+  const carry = carries.get(streamId);
+  carries.delete(streamId);
+  // Terminate a final line without a newline so the next piece on its shard starts fresh.
+  if (carry && carry.byteLength > 0) feedShard([wholePiece(concat(carry, Uint8Array.of(NEWLINE)))]);
+}
+
 function checkEpoch(token: number): void {
   if (token !== epoch) throw new Error("Nginx parsing cancelled");
 }
@@ -181,7 +271,36 @@ async function aggregate(
   }
 }
 
+/** Aggregates the pending ingest, then commits and publishes it. */
+async function publish(id: number, filters: NginxFilters, token: number): Promise<void> {
+  self.postMessage({
+    type: "PROGRESS",
+    id,
+    payload: { stage: "aggregating", processed: 95, total: 100, percent: 95 },
+  });
+  const result = await aggregate(filters, true, token);
+  checkEpoch(token);
+  // Commit and publish in one event-loop turn so cancellation cannot split them.
+  for (const worker of pool)
+    worker.postMessage({ type: "COMMIT", id: ++rpcId } satisfies NginxShardRequest);
+  self.postMessage({ type: "RESULT", id, payload: result });
+}
+
 async function processMessage(message: NginxWorkerMessage, token: number): Promise<void> {
+  if (
+    message.type === "STREAM_OPEN" ||
+    message.type === "STREAM_CHUNK" ||
+    message.type === "STREAM_CLOSE"
+  ) {
+    // A newer request cancelled this import; its rollback already ran.
+    if (token !== epoch || message.id !== activeId) return;
+    if (message.type === "STREAM_OPEN") {
+      totalBytes += message.size;
+      carries.set(message.streamId, EMPTY);
+    } else if (message.type === "STREAM_CHUNK") pushStreamChunk(message.streamId, message.buffer);
+    else closeStream(message.streamId);
+    return;
+  }
   try {
     await initialized;
     checkEpoch(token);
@@ -194,6 +313,30 @@ async function processMessage(message: NginxWorkerMessage, token: number): Promi
       const result = await aggregate(message.filters, false, token);
       checkEpoch(token);
       self.postMessage({ type: "RESULT", id: message.id, payload: result });
+      return;
+    }
+    if (message.type === "STREAMS_START") {
+      activeId = message.id;
+      activeEpoch = token;
+      totalBytes = 0;
+      carries.clear();
+      nextShard = 0;
+      await ensurePool(Math.max(1, Math.min(4, navigator.hardwareConcurrency || 4)));
+      checkEpoch(token);
+      if (!message.append)
+        await Promise.all(pool.map((worker) => request(worker, { type: "CLEAR", id: ++rpcId })));
+      processedBytes = Array.from({ length: pool.length }, () => 0);
+      await Promise.all(
+        pool.map((worker) => request(worker, { type: "BEGIN", id: ++rpcId, epoch: token })),
+      );
+      return;
+    }
+    if (message.type === "STREAMS_FINISH") {
+      await Promise.all(
+        pool.map((worker) => request(worker, { type: "END", id: ++rpcId, epoch: token })),
+      );
+      checkEpoch(token);
+      await publish(message.id, message.filters, token);
       return;
     }
     activeId = message.id;
@@ -223,17 +366,7 @@ async function processMessage(message: NginxWorkerMessage, token: number): Promi
       ),
     );
     checkEpoch(token);
-    self.postMessage({
-      type: "PROGRESS",
-      id: message.id,
-      payload: { stage: "aggregating", processed: 95, total: 100, percent: 95 },
-    });
-    const result = await aggregate(message.filters, true, token);
-    checkEpoch(token);
-    // Commit and publish in one event-loop turn so cancellation cannot split them.
-    for (const worker of pool)
-      worker.postMessage({ type: "COMMIT", id: ++rpcId } satisfies NginxShardRequest);
-    self.postMessage({ type: "RESULT", id: message.id, payload: result });
+    await publish(message.id, message.filters, token);
   } catch (error) {
     await Promise.allSettled(
       pool.map((worker) => request(worker, { type: "ROLLBACK", id: ++rpcId })),
@@ -249,7 +382,13 @@ async function processMessage(message: NginxWorkerMessage, token: number): Promi
 }
 
 self.onmessage = ({ data }) => {
-  if (data.type === "EXPORT") {
+  if (
+    data.type === "EXPORT" ||
+    data.type === "STREAM_OPEN" ||
+    data.type === "STREAM_CHUNK" ||
+    data.type === "STREAM_CLOSE" ||
+    data.type === "STREAMS_FINISH"
+  ) {
     const token = epoch;
     queue = queue.then(() => processMessage(data, token));
     return;

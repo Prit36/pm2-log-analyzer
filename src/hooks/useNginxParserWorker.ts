@@ -144,6 +144,18 @@ async function parseInputs(
     { type: "PARSE", id, inputs, filters, append: mode === "append" },
     inputs.flatMap((input) => (input.kind === "buffer" ? [input.buffer] : [])),
   );
+  await completeImport(id, result, sources, mode, source, t0, filters);
+}
+
+async function completeImport(
+  id: number,
+  result: NginxResult | null,
+  sources: NginxSource[],
+  mode: "replace" | "append",
+  source: string,
+  t0: number,
+  filters: NginxFilters,
+): Promise<void> {
   if (!result || id !== sequence) return;
   if (source === "paste") setSourcePaste();
   else if (mode === "append") appendSourceFiles(sources);
@@ -205,6 +217,78 @@ export function parseNginxText(text: string): Promise<void> {
     [{ name: "Pasted Nginx logs", size: bytes.byteLength }],
     "replace",
     "paste",
+  );
+}
+
+let streamSession: {
+  id: number;
+  t0: number;
+  mode: "replace" | "append";
+  sources: NginxSource[];
+} | null = null;
+
+/**
+ * Opens a streamed import: logs are parsed chunk by chunk while they decode. Messages
+ * are posted synchronously so the worker sees them in call order.
+ */
+export function startNginxStreams(mode: "replace" | "append"): void {
+  const id = ++sequence;
+  if (isTauri() && isNativeNginxActive()) void clearNginxNative();
+  if (mode === "replace") clearAnalysis();
+  setParsing(true);
+  setError(null);
+  setProgress({ stage: "parsing", processed: 0, total: 100, percent: 0 });
+  streamSession = { id, t0: performance.now(), mode, sources: [] };
+  getWorker().postMessage({
+    type: "STREAMS_START",
+    id,
+    append: mode === "append",
+  } satisfies NginxWorkerMessage);
+}
+
+export function openNginxStream(streamId: number, name: string, size: number): void {
+  if (!streamSession) return;
+  streamSession.sources.push({ name, size });
+  getWorker().postMessage({
+    type: "STREAM_OPEN",
+    id: streamSession.id,
+    streamId,
+    size,
+  } satisfies NginxWorkerMessage);
+}
+
+/** Transfers `buffer`, the stream's next bytes in order. */
+export function pushNginxChunk(streamId: number, buffer: ArrayBuffer): void {
+  if (!streamSession) return;
+  getWorker().postMessage(
+    { type: "STREAM_CHUNK", id: streamSession.id, streamId, buffer } satisfies NginxWorkerMessage,
+    [buffer],
+  );
+}
+
+export function closeNginxStream(streamId: number): void {
+  if (!streamSession) return;
+  getWorker().postMessage({
+    type: "STREAM_CLOSE",
+    id: streamSession.id,
+    streamId,
+  } satisfies NginxWorkerMessage);
+}
+
+export async function finishNginxStreams(): Promise<void> {
+  const session = streamSession;
+  if (!session) return;
+  streamSession = null;
+  const filters = useNginxStore.getState().filters;
+  const result = await run({ type: "STREAMS_FINISH", id: session.id, filters });
+  await completeImport(
+    session.id,
+    result,
+    session.sources,
+    session.mode,
+    "stream",
+    session.t0,
+    filters,
   );
 }
 

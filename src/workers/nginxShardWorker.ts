@@ -7,9 +7,16 @@ export type NginxShardSource =
 export type NginxShardRequest =
   | { type: "INIT"; id: number; module: WebAssembly.Module }
   | { type: "PARSE"; id: number; epoch: number; sources: NginxShardSource[]; replace: boolean }
+  /** Starts a streamed import: later FEED pieces go into one pending engine. */
+  | { type: "BEGIN"; id: number; epoch: number }
+  /** Whole lines, `[start, end)` of each buffer. Sends no reply; END reports failures. */
+  | { type: "FEED"; epoch: number; pieces: NginxStreamPiece[] }
+  | { type: "END"; id: number; epoch: number }
   | { type: "PARTIAL"; id: number; filters: string; pending: boolean }
   | { type: "COMMIT" | "ROLLBACK" | "CLEAR"; id: number }
   | { type: "CANCEL"; epoch: number };
+
+export type NginxStreamPiece = { buffer: ArrayBuffer; start: number; end: number };
 
 export type NginxShardResponse =
   | { type: "OK"; id: number }
@@ -103,14 +110,57 @@ async function parseSources(message: Extract<NginxShardRequest, { type: "PARSE" 
   }
 }
 
+// Streamed import state: bytes fed since BEGIN, and the first failure, reported at END.
+let streamProcessed = 0;
+let streamError: Error | null = null;
+
+function feedPieces(message: Extract<NginxShardRequest, { type: "FEED" }>): void {
+  if (message.epoch <= cancelledEpoch || !pending || streamError) return;
+  try {
+    for (const piece of message.pieces) {
+      const bytes = new Uint8Array(piece.buffer, piece.start, piece.end - piece.start);
+      for (let offset = 0; offset < bytes.byteLength; offset += WINDOW) {
+        const take = Math.min(WINDOW, bytes.byteLength - offset);
+        const pointer = pending.ingest_ptr(take);
+        new Uint8Array(memory.buffer, pointer, take).set(bytes.subarray(offset, offset + take));
+        pending.feed(take);
+        // See parseSources: a throwaway aggregate gets the aggregate path optimized early.
+        if (streamProcessed === 0) pending.partial("{}");
+        streamProcessed += take;
+      }
+    }
+    self.postMessage({ type: "PROGRESS", epoch: message.epoch, processed: streamProcessed });
+  } catch (error) {
+    streamError = error instanceof Error ? error : new Error(String(error));
+  }
+}
+
 async function handleMessage(
   message: Exclude<NginxShardRequest, { type: "CANCEL" }>,
 ): Promise<void> {
+  if (message.type === "FEED") {
+    feedPieces(message);
+    return;
+  }
   try {
     if (message.type === "INIT") {
       memory = (await init({ module_or_path: message.module })).memory;
     } else if (message.type === "PARSE") {
       await parseSources(message);
+    } else if (message.type === "BEGIN") {
+      discardPending();
+      checkCancelled(message.epoch);
+      pending = new NginxEngine();
+      streamProcessed = 0;
+      streamError = null;
+    } else if (message.type === "END") {
+      checkCancelled(message.epoch);
+      if (streamError) {
+        discardPending();
+        throw streamError;
+      }
+      // Every piece ends with a newline, so this only closes the engine's source.
+      pending?.end_source();
     } else if (message.type === "PARTIAL") {
       const engines = message.pending && pending ? [...committed, pending] : committed;
       const buffers = engines.map((engine) => {

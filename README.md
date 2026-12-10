@@ -18,7 +18,7 @@ The analyzer supports two first-class runtime targets sharing a unified React 19
 2. **Native Desktop Application (Tauri v2 + Rust)**:
    - Standalone desktop shell running native Rust cores directly on the host OS.
    - Memory-mapped file I/O (`mmap`) with Rayon multi-threading (up to 16 CPU shards).
-   - High-throughput entry decompression via `libdeflater` and streaming raw-deflate iterators.
+   - High-throughput entry decompression: large GZIP members and ZIP entries inflate on all cores (`par_inflate.rs`, rapidgzip-style block search with 32 KiB window markers, CRC-32 verified, libdeflate fallback), smaller ones via `libdeflater`, plus streaming raw-deflate iterators.
    - Ephemeral loopback HTTP payload server (`PayloadServer` on `127.0.0.1` at 300+ MB/s) to eliminate IPC serialization bottlenecks.
    - Detached-thread unmapping to avoid Windows `UnmapViewOfFile` stalls.
 
@@ -29,9 +29,9 @@ The analyzer supports two first-class runtime targets sharing a unified React 19
 ### Ingestion & Archive Pipeline
 - **Flexible Sources**: Single log files (`.log`, `.txt`), compressed logs (`.gz`), ZIP, RAR4/RAR5, 7z, TAR, TAR.GZ/TGZ, TAR.BZ2/TBZ/TBZ2, TAR.XZ/TXZ archives, nested folders/directories, and pasted text.
 - **Smart Auto-Classification**: Automatically detects PM2, MongoDB, and Nginx entries, skips irrelevant assets/system files, and dispatches them to their respective engines. Nginx structure is recognized before generic HTTP-method matching, including ambiguously named raw files.
-- **Batch Multi-Archive Import**: Parallel decompression (up to eight browser decoder workers) and direct shard partitioning for multi-archive or multi-file drops, and for a single ZIP that bundles other archives (`.zip`, `.gz`, 7z, RAR, TAR). Byte-identical logs (the same log in two archives, or a `.gz` next to its unpacked copy) are skipped before decompression using the CRC-32 and size stored in ZIP central directories and GZIP trailers; the first copy in upload order is kept. Nested ZIPs stay in memory and their entries are sliced straight to decoders. In the browser, a single ZIP or Gzip upload takes this pipeline too. ZIP and Gzip entries inflate through fixed 2 MiB input / 8 MiB output windows (the main thread feeds each decoder its compressed bytes in pieces, and shard workers hand spent window buffers back for reuse), and PM2 and MongoDB logs are parsed while they decode: PM2 chunks go to shard workers as they arrive (one engine per shard holds many files, each with its own line carry, and cron events stay in upload order), a PM2 log of 32 MiB or more is spread chunk by chunk over every shard, and each MongoDB log keeps the shard plan it would get as a whole buffer, so a shard starts as soon as its bytes and lookahead have arrived. A nested `.gz` is skipped before inflating when its trailer matches a log already seen. Because decoded logs are not kept, appending to such an import decodes the earlier uploads again with the new files (Nginx-only appends do not); the result matches dropping all the files together. Native batch imports stream deflated ZIP entries of 32 MiB or more through the bounded chunk pipeline instead of inflating whole entries.
+- **Batch Multi-Archive Import**: Parallel decompression (up to eight browser decoder workers) and direct shard partitioning for multi-archive or multi-file drops, and for a single ZIP that bundles other archives (`.zip`, `.gz`, 7z, RAR, TAR). Byte-identical logs (the same log in two archives, or a `.gz` next to its unpacked copy) are skipped before decompression using the CRC-32 and size stored in ZIP central directories and GZIP trailers; the first copy in upload order is kept. Nested ZIPs stay in memory and their entries are sliced straight to decoders. In the browser, every single archive upload (ZIP, Gzip, RAR, 7z or TAR) takes this pipeline too. ZIP and Gzip entries inflate through fixed 2 MiB input / 8 MiB output windows (the main thread feeds each decoder its compressed bytes in pieces, and shard workers hand spent window buffers back for reuse), and PM2 and MongoDB logs are parsed while they decode: PM2 chunks go to shard workers as they arrive (one engine per shard holds many files, each with its own line carry, and cron events stay in upload order), a PM2 log of 32 MiB or more is spread chunk by chunk over every shard, and each MongoDB log keeps the shard plan it would get as a whole buffer, so a shard starts as soon as its bytes and lookahead have arrived. Nginx logs stream too: the Nginx coordinator cuts each chunk at its last newline and hands the complete lines to its four shard workers in turn, so every Nginx log of an import is parsed in parallel while it decodes. RAR and compressed TAR entries are classified from their first 8 MiB window and then streamed the same way as they decode; nested archives still come back whole. A nested `.gz` is skipped before inflating when its trailer matches a log already seen. Because decoded logs are not kept, appending to such an import decodes the earlier uploads again with the new files (Nginx-only appends do not); the result matches dropping all the files together. Native batch imports stream deflated ZIP entries of 32 MiB or more through the bounded chunk pipeline instead of inflating whole entries.
 - **Browser Archive Decoders**: Rust Wasm replaces `libarchive-wasm` and `node-unrar-js`, with no npm decoder fallback. ZIP/Gzip workers are prewarmed; general archive workers load on demand. Plain TAR validates metadata in Rust and reads entry Blob slices directly. Gzip streams into final transferable buffers; Bzip2 and independent XZ blocks use up to four workers. Independent 7z LZMA2 reset ranges decode in parallel; other layouts use the Rust sequential decoder.
-- **Browser RAR**: A separate Rust Wasm asset loads and compiles on the first RAR import. The decoder uses an 8 MiB input reader and copies decoded spans into final transferable buffers, preserving solid archive dictionaries. The vendored `unrar-rs` fixes browser timestamp compilation and truncated-header handling; [patch provenance](wasm/vendor/unrar-rs/PATCH.md) records the exact changes.
+- **Browser RAR**: A separate Rust Wasm asset loads and compiles on the first RAR import. The decoder uses an 8 MiB input reader and streams decoded logs to the parsers in 8 MiB chunks, preserving solid archive dictionaries. The vendored `unrar-rs` fixes browser timestamp compilation and truncated-header handling; [patch provenance](wasm/vendor/unrar-rs/PATCH.md) records the exact changes.
 - **Native Archive Decoders**: Native builds require Rust 1.93 or newer. Native imports stream logs through three recycled 16 MiB buffers while parsing concurrently; Bzip2, XZ, and supported 7z layouts use bounded decoder parallelism.
 - **Archive Limits & Licenses**: Nested archives are materialized for recursive extraction. Encrypted and split-volume archives are unsupported; browser emitted entries are limited to 2 GiB. Decoder license notices ship in `public/archive-licenses.txt`, `src-tauri/UNRAR-LICENSE.txt`, and `src-tauri/NATIVE-DECODER-LICENSES.txt`.
 - **Archive Performance**: See the [browser optimization measurements](docs/browser-archive-optimization.md), [subsequent Rust RAR migration](docs/browser-rar-rust-migration.md), and [earlier browser/desktop comparisons](docs/archive-performance.md). Reports include raw results, memory measurements, corpus limits, and reproduction commands.
@@ -126,7 +126,7 @@ Corpus: `methaq-api&mongodb-07-09.zip` (contains mixed PM2 HTTP logs and MongoDB
 
 | Metric | Browser Wasm | Native Desktop (Tauri) |
 |---|---|---|
-| **Extraction Wall** | **~0.44 s** (`sirocco` streaming inflate, parsed while decoding) | **~180 – 240 ms** (`libdeflater`) |
+| **Extraction Wall** | **~0.44 s** (`sirocco` streaming inflate, parsed while decoding) | **~65 – 115 ms** per entry (parallel inflate; `libdeflater` took ~170 – 200 ms) |
 | **Upload → UI Ready** | **585 ms** (1,001 ms on `6b5e5b3`) | **~447 – 610 ms** |
 | **Archive Throughput** | **~1,650 MB/s** (uncompressed) | **>1,600 MB/s** (uncompressed) |
 | **Peak Working Set / RSS** | **1,106 MB** (1,729 MB on `6b5e5b3`) | **~520 – 840 MB** |
@@ -197,7 +197,8 @@ File Drop / Pick (logs, archives, folders)
   → ZIP / Gzip: prewarmed Rust Wasm worker pool (sirocco streaming inflate)
   → TAR / 7z / Bzip2 / XZ: bounded Rust Wasm archive workers
   → RAR: separate Rust Wasm asset loaded on demand (8 MiB reader)
-  → Extracted logs transferred as ArrayBuffers to parser workers
+  → Decoded logs streamed in 8 MiB transferable chunks to parser workers while decoding
+  → Nginx: 4 shard workers fed whole lines round-robin from each stream
   → PM2: 4 Persistent Shard Workers
        32 MiB reusable Wasm ingest window (ingest_ptr + feed)
        16-byte PackedEntry struct vectors
@@ -342,6 +343,7 @@ Benchmark histories and stage breakdowns are appended to `scripts/bench/*_histor
 ├── src-tauri/             # Tauri v2 native desktop application (Rust)
 │   ├── src/
 │   │   ├── archive.rs     # Decompression engine (libdeflater, DeflateStream)
+│   │   ├── par_inflate.rs # Multi-core decoding of one deflate stream (CRC-verified)
 │   │   ├── finalize.rs    # Fused result finalizer and RelHist merge
 │   │   ├── payload.rs     # Ephemeral loopback HTTP payload server
 │   │   └── lib.rs         # Rayon sharded ingest, Tauri commands, mmap management

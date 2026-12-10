@@ -1,8 +1,13 @@
-import type { ArchiveEntryInfo, ArchiveWorkerResponse } from "../workers/archiveExtractWorker";
+import type {
+  ArchiveEntryInfo,
+  ArchiveStreamBegin,
+  ArchiveWorkerResponse,
+} from "../workers/archiveExtractWorker";
 import { archiveSuffix, isArchiveName, isMultiFormatArchive } from "./archiveFormats";
 import ZipWorkerCtor from "../workers/zipExtractWorker.ts?worker&inline";
 import type {
   ExtractedArchiveResult,
+  ExtractedEntryResponse,
   ExtractedFileItem,
   ZipWorkerMessage,
   ZipWorkerResponse,
@@ -11,9 +16,14 @@ import { useAnalysisStore } from "../store/analysisStore";
 import { useMongoStore } from "../store/mongoStore";
 import { useNginxStore } from "../store/nginxStore";
 import {
+  closeNginxStream,
+  finishNginxStreams,
   getNginxUploadGeneration,
+  openNginxStream,
   parseNginxFiles,
   parseNginxBuffers,
+  pushNginxChunk,
+  startNginxStreams,
 } from "../hooks/useNginxParserWorker";
 import { useAppModeStore } from "../store/appModeStore";
 import {
@@ -21,7 +31,6 @@ import {
   finishPm2Streams,
   openPm2Stream,
   parseFiles,
-  parsePm2Buffer,
   prewarmPm2Streams,
   pushPm2Chunk,
   startPm2Streams,
@@ -30,7 +39,6 @@ import {
   closeMongoSource,
   finishMongoStreams,
   openMongoSource,
-  parseMongoBuffer,
   parseMongoFiles,
   pushMongoChunk,
   startMongoStreams,
@@ -66,16 +74,6 @@ function notify(message: string): void {
   showMongoToast(message);
   showNginxToast(message);
 }
-
-export type ExtractedLogSet = {
-  pm2Files: File[];
-  mongoFiles: File[];
-  nginxFiles: File[];
-  nginxBuffers: NginxBufferInput[];
-  skipped: string[];
-  totalBytes: number;
-  durationMs: number;
-};
 
 export type ZipBench = {
   at: string;
@@ -286,113 +284,6 @@ async function parseZipCentralDirectoryFromFile(
   return entries;
 }
 
-function extractSingleGz(
-  file: File,
-  onProgress?: (p: { stage: string; percent: number }) => void,
-  depth = 0,
-): Promise<ExtractedLogSet> {
-  const w = getWorker(0);
-  return new Promise<ExtractedLogSet>((resolve, reject) => {
-    const handleMessage = (e: MessageEvent<ZipWorkerResponse>) => {
-      const res = e.data;
-      if (res.type === "PROGRESS") {
-        onProgress?.(res.payload);
-      } else if (res.type === "RESULT") {
-        cleanup();
-        // SAFETY: res.type === "RESULT" discriminates ExtractedArchiveResult payload
-        const payload = res.payload as ExtractedArchiveResult;
-        const result: ExtractedLogSet = {
-          pm2Files: [],
-          mongoFiles: [],
-          nginxFiles: [],
-          nginxBuffers: [],
-          skipped: payload.skipped,
-          totalBytes: payload.totalBytes,
-          durationMs: payload.durationMs,
-        };
-        const nestedArchives: File[] = [];
-        for (const item of payload.files) {
-          if (item.category === "nginx") {
-            const metadata = new File([], item.name, { type: "text/plain" });
-            Object.defineProperty(metadata, "size", { value: item.size });
-            result.nginxFiles.push(metadata);
-            result.nginxBuffers.push({ buffer: item.buffer, name: item.name, size: item.size });
-            continue;
-          }
-          const extractedFile = new File([item.buffer], item.name, {
-            type: "text/plain",
-            lastModified: file.lastModified,
-          });
-          if (item.category === "archive") {
-            nestedArchives.push(extractedFile);
-          } else if (item.category === "mongo") {
-            result.mongoFiles.push(extractedFile);
-          } else {
-            result.pm2Files.push(extractedFile);
-          }
-        }
-        void (async () => {
-          for (const nested of nestedArchives) {
-            try {
-              mergeLogSets(
-                result,
-                await extractArchive(nested, onProgress ? { onProgress } : undefined, depth + 1),
-              );
-            } catch {
-              result.skipped.push(nested.name);
-            }
-          }
-          resolve(result);
-        })().catch(reject);
-      } else if (res.type === "ERROR") {
-        cleanup();
-        reject(new Error(res.payload.message));
-      }
-    };
-    const handleError = (err: ErrorEvent) => {
-      cleanup();
-      reject(new Error(err.message || "Archive worker error"));
-    };
-    const cleanup = () => {
-      w.removeEventListener("message", handleMessage);
-      w.removeEventListener("error", handleError);
-    };
-    w.addEventListener("message", handleMessage);
-    w.addEventListener("error", handleError);
-    void file.arrayBuffer().then((fileBuffer) => {
-      w.postMessage(
-        {
-          type: "DECOMPRESS_GZ",
-          payload: { fileBuffer, fileName: file.name },
-        } satisfies ZipWorkerMessage,
-        [fileBuffer],
-      );
-    });
-  });
-}
-
-export type Pm2ReadyPayload = {
-  files: File[];
-  directBuffer?: { buffer: ArrayBuffer; fileName: string; size: number } | undefined;
-};
-
-export type MongoReadyPayload = {
-  files: File[];
-  directBuffer?: { buffer: ArrayBuffer; fileName: string; size: number } | undefined;
-};
-
-export type NginxBufferInput = { buffer: ArrayBuffer; name: string; size: number };
-export type NginxReadyPayload = { files: File[]; directBuffers: NginxBufferInput[] };
-
-export type ExtractArchiveCallbacks = {
-  onProgress?: (p: { stage: string; percent: number }) => void;
-  onPm2Ready?: (payload: Pm2ReadyPayload) => void;
-  onMongoReady?: (payload: MongoReadyPayload) => void;
-  onNginxReady?: (payload: NginxReadyPayload) => void;
-  /** Called before extraction when every entry belongs to one analyzer. */
-  onTarget?: (mode: "pm2" | "mongo" | "nginx") => void;
-};
-
 function singleTarget(counts: {
   pm2: number;
   mongo: number;
@@ -402,14 +293,12 @@ function singleTarget(counts: {
   return modes.length === 1 ? modes[0] : undefined;
 }
 
-function mergeLogSets(target: ExtractedLogSet, source: ExtractedLogSet): void {
-  target.pm2Files.push(...source.pm2Files);
-  target.mongoFiles.push(...source.mongoFiles);
-  target.nginxFiles.push(...source.nginxFiles);
-  target.nginxBuffers.push(...source.nginxBuffers);
-  target.skipped.push(...source.skipped);
-  target.totalBytes += source.totalBytes;
-}
+/** Receives log entries streamed while they decode, in archive order. */
+type ArchiveStreamHandlers = {
+  begin: (entry: ArchiveStreamBegin) => void;
+  chunk: (id: number, offset: number, buffer: ArrayBuffer) => void;
+  end: (id: number, size: number) => void;
+};
 
 async function extractMultiFormat(
   file: File,
@@ -417,16 +306,21 @@ async function extractMultiFormat(
   onManifest?: (entries: ArchiveEntryInfo[]) => void,
   onEntry?: (files: ExtractedFileItem[]) => void,
   decoderWorkers = Math.max(POOL_CAP, Math.min(navigator.hardwareConcurrency || 4, 8)),
-): Promise<ExtractedArchiveResult> {
+  stream?: ArchiveStreamHandlers,
+): Promise<ExtractedArchiveResult & { files: ExtractedEntryResponse[] }> {
   const { default: ArchiveWorker } = await import("../workers/archiveExtractWorker.ts?worker");
   const worker = new ArchiveWorker();
   return new Promise((resolve, reject) => {
-    const files: ExtractedArchiveResult["files"] = [];
+    const files: ExtractedEntryResponse[] = [];
     worker.onmessage = ({ data }: MessageEvent<ArchiveWorkerResponse>) => {
       if (data.type === "ENTRY_RESULT") {
         files.push(data.payload);
         onEntry?.(files);
-      } else if (data.type === "MANIFEST") onManifest?.(data.payload);
+      } else if (data.type === "STREAM_BEGIN") stream?.begin(data.payload);
+      else if (data.type === "STREAM_CHUNK")
+        stream?.chunk(data.payload.id, data.payload.offset, data.payload.buffer);
+      else if (data.type === "STREAM_END") stream?.end(data.payload.id, data.payload.size);
+      else if (data.type === "MANIFEST") onManifest?.(data.payload);
       else if (data.type === "PROGRESS") onProgress?.(data.payload);
       else if (data.type === "RESULT") {
         worker.terminate();
@@ -440,577 +334,8 @@ async function extractMultiFormat(
       worker.terminate();
       reject(new Error(error.message || "Archive worker error"));
     };
-    worker.postMessage({ file, decoderWorkers });
+    worker.postMessage({ file, decoderWorkers, stream: stream !== undefined });
   });
-}
-
-export async function extractArchive(
-  file: File,
-  callbacks?: ExtractArchiveCallbacks,
-  depth = 0,
-): Promise<ExtractedLogSet> {
-  const cbOptions = callbacks ?? {};
-  const t0 = performance.now();
-
-  if (depth >= MAX_ARCHIVE_DEPTH) {
-    return {
-      pm2Files: [],
-      mongoFiles: [],
-      nginxFiles: [],
-      nginxBuffers: [],
-      skipped: [file.name],
-      totalBytes: 0,
-      durationMs: 0,
-    };
-  }
-
-  if (
-    isMultiFormatArchive(file.name) ||
-    (!/\.(?:zip|gz)$/i.test(file.name) && isArchiveFile(file))
-  ) {
-    let eagerPm2Files: File[] | undefined;
-    let eagerMongoFiles: File[] | undefined;
-    let nginxDispatched = false;
-    let canDispatch = false;
-    const expected = { pm2: 0, mongo: 0, nginx: 0 };
-    const extracted = await extractMultiFormat(
-      file,
-      cbOptions.onProgress,
-      (entries) => {
-        canDispatch =
-          entries.length > 0 &&
-          entries.every((entry) => entry.category !== "unknown" && entry.category !== "archive");
-        expected.pm2 = entries.filter((entry) => entry.category === "pm2" && entry.size > 0).length;
-        expected.mongo = entries.filter(
-          (entry) => entry.category === "mongo" && entry.size > 0,
-        ).length;
-        expected.nginx = entries.filter(
-          (entry) => entry.category === "nginx" && entry.size > 0,
-        ).length;
-        const target = canDispatch ? singleTarget(expected) : undefined;
-        if (target) cbOptions.onTarget?.(target);
-      },
-      (entries) => {
-        if (!canDispatch) return;
-        const nginx = entries.filter((entry) => entry.category === "nginx");
-        if (
-          !nginxDispatched &&
-          cbOptions.onNginxReady &&
-          expected.nginx > 0 &&
-          nginx.length === expected.nginx
-        ) {
-          nginxDispatched = true;
-          const files = nginx.map((item) => {
-            const output = new File([], item.name, { type: "text/plain" });
-            Object.defineProperty(output, "size", { value: item.size });
-            return output;
-          });
-          cbOptions.onNginxReady({
-            files,
-            directBuffers: nginx.map((item) => ({
-              buffer: item.buffer,
-              name: item.name,
-              size: item.size,
-            })),
-          });
-        }
-        for (const category of ["pm2", "mongo"] as const) {
-          const callback = category === "pm2" ? cbOptions.onPm2Ready : cbOptions.onMongoReady;
-          const dispatched = category === "pm2" ? eagerPm2Files : eagerMongoFiles;
-          if (!callback || dispatched || expected[category] === 0) continue;
-          const items = entries.filter((entry) => entry.category === category);
-          if (items.length !== expected[category]) continue;
-          const direct = items.length === 1 ? items[0] : undefined;
-          const files = items.map((item) => {
-            const output = new File(direct ? [] : [item.buffer], item.name, { type: "text/plain" });
-            if (direct) Object.defineProperty(output, "size", { value: item.size });
-            else item.buffer = new ArrayBuffer(0);
-            return output;
-          });
-          if (category === "pm2") eagerPm2Files = files;
-          else eagerMongoFiles = files;
-          callback({
-            files,
-            directBuffer: direct
-              ? { buffer: direct.buffer, fileName: direct.name, size: direct.size }
-              : undefined,
-          });
-        }
-      },
-    );
-    const result: ExtractedLogSet = {
-      pm2Files: [],
-      mongoFiles: [],
-      nginxFiles: [],
-      nginxBuffers: [],
-      skipped: extracted.skipped,
-      totalBytes: extracted.totalBytes,
-      durationMs: 0,
-    };
-    const nested = extracted.files.filter((item) => item.category === "archive");
-    for (const item of extracted.files.filter((entry) => entry.category === "nginx")) {
-      const output = new File([], item.name, { type: "text/plain" });
-      Object.defineProperty(output, "size", { value: item.size });
-      result.nginxFiles.push(output);
-      result.nginxBuffers.push({ buffer: item.buffer, name: item.name, size: item.size });
-    }
-    if (!nginxDispatched && result.nginxFiles.length && !nested.length) {
-      cbOptions.onNginxReady?.({ files: result.nginxFiles, directBuffers: result.nginxBuffers });
-    }
-    for (const category of ["pm2", "mongo"] as const) {
-      const eagerFiles = category === "pm2" ? eagerPm2Files : eagerMongoFiles;
-      if (eagerFiles) {
-        if (category === "pm2") result.pm2Files.push(...eagerFiles);
-        else result.mongoFiles.push(...eagerFiles);
-        continue;
-      }
-      const items = extracted.files.filter((item) => item.category === category);
-      const callback = category === "pm2" ? cbOptions.onPm2Ready : cbOptions.onMongoReady;
-      const direct = nested.length === 0 && items.length === 1 && callback ? items[0] : undefined;
-      const files = items.map((item) => {
-        const output = new File(direct ? [] : [item.buffer], item.name, { type: "text/plain" });
-        if (direct) Object.defineProperty(output, "size", { value: item.size });
-        else item.buffer = new ArrayBuffer(0);
-        return output;
-      });
-      if (category === "pm2") result.pm2Files.push(...files);
-      else result.mongoFiles.push(...files);
-      if (files.length && nested.length === 0)
-        callback?.({
-          files,
-          directBuffer: direct
-            ? { buffer: direct.buffer, fileName: direct.name, size: direct.size }
-            : undefined,
-        });
-    }
-    for (const item of nested) {
-      const nestedFile = new File([item.buffer], item.name);
-      item.buffer = new ArrayBuffer(0);
-      mergeLogSets(
-        result,
-        await extractArchive(
-          nestedFile,
-          cbOptions.onProgress ? { onProgress: cbOptions.onProgress } : undefined,
-          depth + 1,
-        ),
-      );
-    }
-    result.durationMs = Math.round(performance.now() - t0);
-    return result;
-  }
-
-  if (/\.gz$/i.test(file.name)) {
-    return extractSingleGz(file, cbOptions.onProgress, depth);
-  }
-
-  const entries = await parseZipCentralDirectoryFromFile(file);
-  if (!entries) {
-    throw new Error("Invalid or unsupported ZIP archive: central directory not found");
-  }
-
-  const skipped: string[] = [];
-  const validEntries: (ZipCentralEntry & {
-    category: "pm2" | "mongo" | "nginx" | "unknown" | "archive";
-  })[] = [];
-
-  for (const e of entries) {
-    if (
-      e.category === "skip" ||
-      e.isDir ||
-      e.name.startsWith("__MACOSX") ||
-      e.name.endsWith(".DS_Store") ||
-      e.uncompressedSize === 0
-    ) {
-      skipped.push(e.name);
-    } else {
-      // SAFETY: e.category is guaranteed not to be "skip" by the preceding branch
-      validEntries.push(
-        e as ZipCentralEntry & {
-          category: "pm2" | "mongo" | "nginx" | "unknown" | "archive";
-        },
-      );
-    }
-  }
-
-  if (validEntries.length === 0) {
-    const durationMs = Math.round(performance.now() - t0);
-    return {
-      pm2Files: [],
-      mongoFiles: [],
-      nginxFiles: [],
-      nginxBuffers: [],
-      skipped,
-      totalBytes: 0,
-      durationMs,
-    };
-  }
-
-  const expectedPm2 = validEntries.filter((e) => e.category === "pm2").length;
-  const expectedMongo = validEntries.filter((e) => e.category === "mongo").length;
-  const expectedNginx = validEntries.filter((e) => e.category === "nginx").length;
-  const hasUnknown = validEntries.some((e) => e.category === "unknown" || e.category === "archive");
-  const target = hasUnknown
-    ? undefined
-    : singleTarget({ pm2: expectedPm2, mongo: expectedMongo, nginx: expectedNginx });
-  if (target) cbOptions.onTarget?.(target);
-  let pm2Dispatched = false;
-  let mongoDispatched = false;
-  let nginxDispatched = false;
-
-  validEntries.sort((a, b) => b.compressedSize - a.compressedSize);
-
-  const concurrency = Math.min(
-    navigator.hardwareConcurrency ? Math.max(1, navigator.hardwareConcurrency) : 4,
-    validEntries.length,
-  );
-
-  // Terminate any excess prewarmed workers immediately to free memory
-  while (workerPool.length > concurrency) {
-    const w = workerPool.pop();
-    w?.terminate();
-  }
-
-  let completedCount = 0;
-  const pm2Files: File[] = [];
-  const mongoFiles: File[] = [];
-  const nginxFiles: File[] = [];
-  const nginxBuffers: NginxBufferInput[] = [];
-  const nestedArchives: File[] = [];
-  const canUsePm2DirectBuffer = Boolean(cbOptions.onPm2Ready) && !hasUnknown;
-  const canUseMongoDirectBuffer = Boolean(cbOptions.onMongoReady) && !hasUnknown;
-  let totalBytes = 0;
-
-  const queue = validEntries.map((entry, idx) => ({ entry, idx }));
-
-  let mongoDirectBuffer: { buffer: ArrayBuffer; fileName: string; size: number } | undefined;
-  let pm2DirectBuffer: { buffer: ArrayBuffer; fileName: string; size: number } | undefined;
-
-  const extractSingleEntry = (
-    worker: Worker,
-    entry: (typeof validEntries)[number],
-    jobId: number,
-  ): Promise<void> => {
-    const sliceEnd = Math.min(
-      file.size,
-      entry.localHeaderOffset + 30 + entry.nameLen + entry.extraLen + entry.compressedSize + 1024,
-    );
-    const entryBlob = file.slice(entry.localHeaderOffset, sliceEnd);
-
-    return new Promise<void>((resolve, reject) => {
-      const handleMessage = (e: MessageEvent<ZipWorkerResponse>) => {
-        const res = e.data;
-        if (res.type === "ENTRY_RESULT" && res.payload.id === jobId) {
-          cleanup();
-          const item = res.payload;
-
-          if (item.category === "archive") {
-            nestedArchives.push(new File([item.buffer], item.name));
-          } else if (item.category === "nginx") {
-            const extractedFile = new File([], item.name, { type: "text/plain" });
-            Object.defineProperty(extractedFile, "size", { value: item.size });
-            nginxFiles.push(extractedFile);
-            nginxBuffers.push({ buffer: item.buffer, name: item.name, size: item.size });
-          } else if (item.category === "mongo") {
-            const useDirectBuffer = expectedMongo === 1 && canUseMongoDirectBuffer;
-            const extractedFile = useDirectBuffer
-              ? new File([], item.name, { type: "text/plain" })
-              : new File([item.buffer], item.name, { type: "text/plain" });
-            if (useDirectBuffer) {
-              Object.defineProperty(extractedFile, "size", { value: item.size });
-              mongoDirectBuffer = { buffer: item.buffer, fileName: item.name, size: item.size };
-            }
-            mongoFiles.push(extractedFile);
-          } else {
-            const useDirectBuffer = expectedPm2 === 1 && canUsePm2DirectBuffer;
-            const extractedFile = useDirectBuffer
-              ? new File([], item.name, { type: "text/plain" })
-              : new File([item.buffer], item.name, { type: "text/plain" });
-            if (useDirectBuffer) {
-              Object.defineProperty(extractedFile, "size", { value: item.size });
-              pm2DirectBuffer = { buffer: item.buffer, fileName: item.name, size: item.size };
-            }
-            pm2Files.push(extractedFile);
-          }
-          totalBytes += item.size;
-
-          completedCount++;
-          const percent = Math.round((completedCount / validEntries.length) * 100);
-          cbOptions.onProgress?.({ stage: `Extracted ${item.name}`, percent });
-
-          // Eager dispatch when all files of a known category are ready
-          if (!hasUnknown) {
-            if (!pm2Dispatched && pm2Files.length === expectedPm2 && expectedPm2 > 0) {
-              pm2Dispatched = true;
-              cbOptions.onPm2Ready?.({
-                files: [...pm2Files],
-                directBuffer: expectedPm2 === 1 ? pm2DirectBuffer : undefined,
-              });
-            }
-            if (!mongoDispatched && mongoFiles.length === expectedMongo && expectedMongo > 0) {
-              mongoDispatched = true;
-              cbOptions.onMongoReady?.({
-                files: [...mongoFiles],
-                directBuffer: expectedMongo === 1 ? mongoDirectBuffer : undefined,
-              });
-            }
-            if (!nginxDispatched && nginxFiles.length === expectedNginx && expectedNginx > 0) {
-              nginxDispatched = true;
-              cbOptions.onNginxReady?.({ files: [...nginxFiles], directBuffers: nginxBuffers });
-            }
-          }
-          resolve();
-        } else if (res.type === "ERROR" && res.payload.id === jobId) {
-          cleanup();
-          reject(new Error(res.payload.message));
-        }
-      };
-
-      const handleError = (err: ErrorEvent) => {
-        cleanup();
-        reject(new Error(err.message || "Archive worker error"));
-      };
-
-      const cleanup = () => {
-        worker.removeEventListener("message", handleMessage);
-        worker.removeEventListener("error", handleError);
-      };
-
-      worker.addEventListener("message", handleMessage);
-      worker.addEventListener("error", handleError);
-
-      worker.postMessage({
-        type: "EXTRACT_ENTRY",
-        payload: {
-          id: jobId,
-          name: entry.name,
-          cleanName: entry.cleanName,
-          category: entry.category,
-          entryBlob,
-          compressedSize: entry.compressedSize,
-          uncompressedSize: entry.uncompressedSize,
-          isDeflated: entry.isDeflated,
-        },
-      } satisfies ZipWorkerMessage);
-    });
-  };
-
-  const workerTasks = Array.from({ length: concurrency }, async (_, workerIndex) => {
-    const worker = getWorker(workerIndex);
-    try {
-      while (queue.length > 0) {
-        const item = queue.shift();
-        if (!item) break;
-        await extractSingleEntry(worker, item.entry, item.idx);
-      }
-    } finally {
-      // Worker has completed all assigned tasks; terminate immediately to free Wasm memory & thread
-      worker.terminate();
-    }
-  });
-
-  await Promise.all(workerTasks);
-  workerPool.length = 0;
-
-  const result: ExtractedLogSet = {
-    pm2Files,
-    mongoFiles,
-    nginxFiles,
-    nginxBuffers,
-    skipped,
-    totalBytes,
-    durationMs: 0,
-  };
-  for (const nested of nestedArchives) {
-    try {
-      mergeLogSets(
-        result,
-        await extractArchive(
-          nested,
-          cbOptions.onProgress ? { onProgress: cbOptions.onProgress } : undefined,
-          depth + 1,
-        ),
-      );
-    } catch {
-      result.skipped.push(nested.name);
-    }
-  }
-  result.durationMs = Math.round(performance.now() - t0);
-  return result;
-}
-
-export async function handleArchiveUpload(
-  file: File,
-  uploadMode: "replace" | "append" = "replace",
-  generation = getNginxUploadGeneration(),
-  token = ++uploadSequence,
-): Promise<void> {
-  const nginxActive = () => token === uploadSequence && generation === getNginxUploadGeneration();
-  // Set visual progress on active store
-  setPm2Parsing(true);
-  setPm2Progress({ stage: "reading", processed: 10, total: 100, percent: 10 });
-  setMongoParsing(true);
-  setMongoProgress({ stage: "reading", processed: 10, total: 100, percent: 10 });
-  if (nginxActive()) {
-    setNginxParsing(true);
-    setNginxProgress({ stage: "reading", processed: 10, total: 100, percent: 10 });
-  }
-
-  let pm2Started = false;
-  let mongoStarted = false;
-  let nginxStarted = false;
-  const nginxTasks: Promise<void>[] = [];
-
-  const startNginx = (payload: NginxReadyPayload) => {
-    if (nginxStarted || payload.files.length === 0 || !nginxActive()) return;
-    nginxStarted = true;
-    const task = parseNginxBuffers(payload.directBuffers, uploadMode);
-    nginxTasks.push(task);
-    // Parsing reports its own error; keep extraction callbacks free of unhandled rejections.
-    void task.catch(() => {});
-  };
-
-  const startPm2 = (payload: Pm2ReadyPayload) => {
-    if (pm2Started || payload.files.length === 0) return;
-    pm2Started = true;
-    if (payload.directBuffer && uploadMode === "replace") {
-      setPm2Files(payload.files);
-      void parsePm2Buffer(
-        payload.directBuffer.buffer,
-        payload.directBuffer.fileName,
-        payload.directBuffer.size,
-      );
-    } else if (uploadMode === "append") {
-      const combined = appendPm2Files(payload.files);
-      void parseFiles(combined);
-    } else {
-      const unique = setPm2Files(payload.files);
-      void parseFiles(unique);
-    }
-  };
-
-  const startMongo = (payload: MongoReadyPayload) => {
-    if (mongoStarted || payload.files.length === 0) return;
-    mongoStarted = true;
-    if (payload.directBuffer && uploadMode === "replace") {
-      setMongoFiles(payload.files);
-      void parseMongoBuffer(
-        payload.directBuffer.buffer,
-        payload.directBuffer.fileName,
-        payload.directBuffer.size,
-      );
-    } else if (uploadMode === "append") {
-      const combined = appendMongoFiles(payload.files);
-      void parseMongoFiles(combined);
-    } else {
-      const unique = setMongoFiles(payload.files);
-      void parseMongoFiles(unique);
-    }
-  };
-
-  try {
-    const logSet = await extractArchive(file, {
-      onProgress: (p) => {
-        setPm2Progress({ stage: "reading", processed: p.percent, total: 100, percent: p.percent });
-        setMongoProgress({
-          stage: "reading",
-          processed: p.percent,
-          total: 100,
-          percent: p.percent,
-        });
-        if (nginxActive() && !nginxStarted)
-          setNginxProgress({
-            stage: "reading",
-            processed: p.percent,
-            total: 100,
-            percent: p.percent,
-          });
-      },
-      onPm2Ready: startPm2,
-      onMongoReady: startMongo,
-      onNginxReady: startNginx,
-      onTarget: (mode) => {
-        if (mode === "nginx" && !nginxActive()) return;
-        if (mode !== "pm2") setPm2Parsing(false);
-        if (mode !== "mongo") setMongoParsing(false);
-        if (mode !== "nginx" && nginxActive()) setNginxParsing(false);
-        setMode(mode);
-      },
-    });
-
-    const hasPm2 = logSet.pm2Files.length > 0;
-    const hasMongo = logSet.mongoFiles.length > 0;
-    const hasNginx = logSet.nginxFiles.length > 0;
-
-    window.__ZIP_BENCH__ = {
-      at: new Date().toISOString(),
-      fileName: file.name,
-      zipBytes: file.size,
-      totalDecompressedBytes: logSet.totalBytes,
-      totalFiles: logSet.pm2Files.length + logSet.mongoFiles.length + logSet.nginxFiles.length,
-      pm2FilesCount: logSet.pm2Files.length,
-      mongoFilesCount: logSet.mongoFiles.length,
-      nginxFilesCount: logSet.nginxFiles.length,
-      skippedFilesCount: logSet.skipped.length,
-      extractWallMs: logSet.durationMs,
-    };
-
-    if (!hasPm2 && !hasMongo && !hasNginx) {
-      setPm2Parsing(false);
-      setMongoParsing(false);
-      if (nginxActive()) setNginxParsing(false);
-      notify(`No valid API, MongoDB or Nginx logs found in ${file.name}`);
-      return;
-    }
-
-    // In case eager dispatch didn't trigger (e.g. unknown categories)
-    if (hasPm2 && !pm2Started) {
-      startPm2({ files: logSet.pm2Files });
-    } else if (!hasPm2) {
-      setPm2Parsing(false);
-    }
-
-    if (hasMongo && !mongoStarted) {
-      startMongo({ files: logSet.mongoFiles });
-    } else if (!hasMongo) {
-      setMongoParsing(false);
-    }
-    if (hasNginx && !nginxStarted)
-      startNginx({ files: logSet.nginxFiles, directBuffers: logSet.nginxBuffers });
-    else if (!hasNginx && nginxActive()) setNginxParsing(false);
-
-    // Tab switching and toast notification
-    if (hasNginx) {
-      if (!nginxActive()) return;
-      if (!hasPm2 && !hasMongo) setMode("nginx");
-      const counts = [
-        hasPm2 && `${logSet.pm2Files.length} API`,
-        hasMongo && `${logSet.mongoFiles.length} MongoDB`,
-        `${logSet.nginxFiles.length} Nginx`,
-      ].filter(Boolean);
-      notify(`Extracted ${counts.join(", ")} log(s) in ${logSet.durationMs}ms`);
-      await Promise.all(nginxTasks.map((task) => task.catch(() => {})));
-    } else if (hasPm2 && hasMongo) {
-      notify(
-        `Extracted ${logSet.pm2Files.length} API log(s) and ${logSet.mongoFiles.length} MongoDB log(s) in ${logSet.durationMs}ms! Both tabs populated.`,
-      );
-    } else if (hasMongo) {
-      setMode("mongo");
-      notify(
-        `Extracted ${logSet.mongoFiles.length} MongoDB log(s) in ${logSet.durationMs}ms into MongoDB Analyzer`,
-      );
-    } else {
-      setMode("pm2");
-      notify(
-        `Extracted ${logSet.pm2Files.length} API log(s) in ${logSet.durationMs}ms into PM2 Analyzer`,
-      );
-    }
-  } catch (err) {
-    setPm2Parsing(false);
-    setMongoParsing(false);
-    if (nginxActive()) setNginxParsing(false);
-    const errMessage = err instanceof Error ? err.message : String(err);
-    notify(`Extraction failed: ${errMessage}`);
-  }
 }
 
 function createTextFile(
@@ -1224,15 +549,6 @@ async function importLogFiles(
     const allowed = archiveIndex < 0 ? rawAllowed[rawIndex] : archiveAllowed[archiveIndex];
     return !allowed || allowed.some((c) => c === (category === "unknown" ? "pm2" : category));
   };
-  if (archives.length === 1 && probes.length === 1) {
-    // ZIP and GZIP uploads take the batch pipeline: it decodes entries in bounded windows
-    // and parses them while they decode, expands nested archives in parallel, skips
-    // duplicate payloads, and keeps logs out of Blob storage.
-    const archive = archives[0]!;
-    if (isMultiFormatArchive(archive.name) || !/\.(?:zip|gz)$/i.test(archive.name)) {
-      return handleArchiveUpload(archive, uploadMode, generation, token);
-    }
-  }
   const importStartedAt = performance.now();
 
   const rawFiles = probes.filter((probe) => !probe.archive).map((probe) => probe.file);
@@ -1267,6 +583,8 @@ async function importLogFiles(
       const result =
         uploadMode === "append" ? appendMongoFiles(mongoFiles) : setMongoFiles(mongoFiles);
       if (result.length > 0) void parseMongoFiles(result);
+      // Like archive imports, show the Mongo view when no API logs came with it.
+      if (!pm2Files.length) setMode("mongo");
     }
     if (nginxFiles.length > 0 && nginxActive()) {
       if (!pm2Files.length && !mongoFiles.length) setMode("nginx");
@@ -1473,6 +791,34 @@ async function importLogFiles(
     pushMongoChunk(id, 0, buffer);
     closeMongoSource(id, size);
   };
+  // Streamed Nginx logs: chunks go to the parser while they decode. Every Nginx log of
+  // the import joins one session, published once no task can add another.
+  let nginxStreamed = 0;
+  let openNginxStreams = 0;
+  let nginxSessionStarted = false;
+  const beginNginx = (log: AcceptedLog): number | undefined => {
+    if (!nginxActive()) return undefined;
+    if (!nginxSessionStarted) {
+      nginxSessionStarted = true;
+      startNginxStreams(nginxMode);
+    }
+    const id = ++nextStreamId;
+    openNginxStream(id, log.name, log.size);
+    openNginxStreams++;
+    nginxStreamed++;
+    return id;
+  };
+  const endNginx = (id: number) => {
+    closeNginxStream(id);
+    openNginxStreams--;
+    checkEagerNginx();
+  };
+  const streamNginxBuffer = (log: AcceptedLog, buffer: ArrayBuffer) => {
+    const id = beginNginx(log);
+    if (id === undefined) return;
+    pushNginxChunk(id, buffer);
+    endNginx(id);
+  };
 
   const rawPm2Items: ExtractedBatchItem[] = [];
   const rawMongoItems: ExtractedBatchItem[] = [];
@@ -1544,7 +890,7 @@ async function importLogFiles(
 
   const pm2Results: ExtractedBatchItem[] = [...rawPm2Items];
   const mongoResults: ExtractedBatchItem[] = [...rawMongoItems];
-  const nginxResults: ExtractedBatchItem[] = [...rawNginxItems];
+  const nginxResults: ExtractedBatchItem[] = streaming ? [] : [...rawNginxItems];
   const pm2BySize = new Map<number, number>();
   for (const [index, item] of pm2Results.entries()) {
     if (!pm2BySize.has(item.size)) pm2BySize.set(item.size, index);
@@ -1554,11 +900,18 @@ async function importLogFiles(
   const nginxTasks: Promise<void>[] = [];
 
   const checkEagerNginx = () => {
-    if (nginxDispatched || !nginxResults.length || !nginxActive()) return;
+    if (nginxDispatched || !nginxActive()) return;
+    if (!nginxResults.length && (!nginxSessionStarted || openNginxStreams > 0)) return;
     const pendingNginx = (task: BatchExtractTask) =>
       task.category === "nginx" || task.category === "unknown" || task.category === "archive";
     if (queue.some(pendingNginx) || Array.from(runningTasks.values()).some(pendingNginx)) return;
     nginxDispatched = true;
+    if (nginxSessionStarted) {
+      const task = finishNginxStreams();
+      nginxTasks.push(task);
+      void task.catch(() => {});
+      return;
+    }
     nginxResults.sort((a, b) => a.archiveIndex - b.archiveIndex || a.entryIndex - b.entryIndex);
     const task = parseNginxBuffers(
       nginxResults.map((item) => ({ buffer: item.buffer, name: item.name, size: item.size })),
@@ -1567,6 +920,14 @@ async function importLogFiles(
     nginxTasks.push(task);
     void task.catch(() => {});
   };
+
+  if (streaming) {
+    for (const item of rawNginxItems) {
+      const log = { name: item.name, size: item.size, order: [-1, item.entryIndex] };
+      streamNginxBuffer({ ...log, lastModified: item.lastModified }, item.buffer);
+      item.buffer = new ArrayBuffer(0);
+    }
+  }
 
   const handleExtractedResult = async (item: ExtractedBatchItem): Promise<void> => {
     if (item.category === "archive") {
@@ -1668,6 +1029,17 @@ async function importLogFiles(
 
     if (!admits(item.archiveIndex, 0, item.category)) {
       item.buffer = new ArrayBuffer(0);
+    } else if (item.category === "nginx" && streaming) {
+      streamNginxBuffer(
+        {
+          name: item.name,
+          size: item.size,
+          order: [item.archiveIndex, item.entryIndex],
+          lastModified: item.lastModified,
+        },
+        item.buffer,
+      );
+      item.buffer = new ArrayBuffer(0);
     } else if (item.category === "nginx") {
       nginxResults.push(item);
       checkEagerNginx();
@@ -1714,20 +1086,72 @@ async function importLogFiles(
   const executeTask = async (worker: Worker, task: BatchExtractTask): Promise<void> => {
     if (task.kind === "archive_file" && task.file) {
       runningTasks.set(task.id, task);
+      const routes = new Map<number, { kind: "pm2" | "mongo" | "nginx"; id: number }>();
+      const closeRoute = (entryId: number, size: number) => {
+        const route = routes.get(entryId);
+        routes.delete(entryId);
+        if (route?.kind === "pm2") closePm2Stream(route.id);
+        else if (route?.kind === "mongo") closeMongoSource(route.id, size);
+        else if (route?.kind === "nginx") endNginx(route.id);
+      };
+      // Archive entries have exact sizes, so their logs stream like ZIP entries.
+      const streamHandlers: ArchiveStreamHandlers = {
+        begin: (entry) => {
+          if (!admits(task.archiveIndex, 0, entry.category)) return;
+          const order = [task.archiveIndex, task.entryIndex + entry.id * 0.001];
+          const log = {
+            name: entry.name,
+            size: entry.size,
+            order,
+            lastModified: task.lastModified,
+          };
+          const id =
+            entry.category === "pm2"
+              ? acceptPm2(log)
+              : entry.category === "mongo"
+                ? acceptMongo(log)
+                : beginNginx(log);
+          if (id === undefined) return;
+          routes.set(entry.id, { kind: entry.category, id });
+          if (entry.category === "pm2") {
+            const spread = entry.size >= PM2_SPREAD_BYTES;
+            openPm2Stream(id, order, 0, entry.size, entry.size, entry.size, spread);
+          } else if (entry.category === "mongo") openMongoSource(id, order, entry.size, true);
+        },
+        chunk: (entryId, offset, buffer) => {
+          const route = routes.get(entryId);
+          if (route?.kind === "pm2") pushPm2Chunk(route.id, offset, buffer);
+          else if (route?.kind === "mongo") pushMongoChunk(route.id, offset, buffer);
+          else if (route?.kind === "nginx") pushNginxChunk(route.id, buffer);
+        },
+        end: (entryId, size) => {
+          decodedBytes += size;
+          closeRoute(entryId, size);
+        },
+      };
       try {
         const result = await extractMultiFormat(
           task.file,
-          undefined,
+          // A lone archive reports its own decode progress; batches count finished tasks.
+          totalDispatched === 1
+            ? ({ percent }) => {
+                setPm2Progress({ stage: "reading", processed: percent, total: 100, percent });
+                setMongoProgress({ stage: "reading", processed: percent, total: 100, percent });
+                if (nginxActive() && !nginxSessionStarted)
+                  setNginxProgress({ stage: "reading", processed: percent, total: 100, percent });
+              }
+            : undefined,
           undefined,
           undefined,
           Math.max(1, Math.floor(POOL_CAP / concurrency)),
+          streaming ? streamHandlers : undefined,
         );
         skipped.push(...result.skipped);
-        for (const [index, item] of result.files.entries()) {
+        for (const item of result.files) {
           await handleExtractedResult({
             ...item,
             archiveIndex: task.archiveIndex,
-            entryIndex: task.entryIndex + index * 0.001,
+            entryIndex: task.entryIndex + item.id * 0.001,
             depth: task.depth ?? 0,
             lastModified: task.lastModified,
           });
@@ -1738,6 +1162,8 @@ async function importLogFiles(
           task.name + ": " + (error instanceof Error ? error.message : String(error)),
         );
       } finally {
+        // A failed decode closes its open streams with what was parsed so far.
+        for (const entryId of routes.keys()) closeRoute(entryId, -1);
         runningTasks.delete(task.id);
       }
       return;
@@ -1746,7 +1172,7 @@ async function importLogFiles(
     const order = [task.archiveIndex, task.entryIndex];
     // ZIP sizes come from the central directory; gzip trailers store them modulo 2^32.
     const exactSize = task.kind === "zip_entry";
-    let route: { kind: "pm2" | "mongo"; id: number } | undefined;
+    let route: { kind: "pm2" | "mongo" | "nginx"; id: number } | undefined;
 
     return new Promise<void>((resolve) => {
       const handleMessage = async (e: MessageEvent<ZipWorkerResponse>) => {
@@ -1755,6 +1181,7 @@ async function importLogFiles(
           if (route?.kind === "pm2") pushPm2Chunk(route.id, res.payload.offset, res.payload.buffer);
           else if (route?.kind === "mongo")
             pushMongoChunk(route.id, res.payload.offset, res.payload.buffer);
+          else if (route?.kind === "nginx") pushNginxChunk(route.id, res.payload.buffer);
         } else if (res.type === "ENTRY_BEGIN" && res.payload.id === task.id) {
           const p = res.payload;
           const log = { name: p.name, size: p.size, order, lastModified: task.lastModified };
@@ -1762,11 +1189,16 @@ async function importLogFiles(
             ? undefined
             : p.category === "pm2"
               ? acceptPm2(log)
-              : acceptMongo(log);
+              : p.category === "mongo"
+                ? acceptMongo(log)
+                : beginNginx(log);
           if (id !== undefined) {
             route = { kind: p.category, id };
             const spread = p.size >= PM2_SPREAD_BYTES;
-            if (p.category === "mongo") openMongoSource(id, order, p.size, exactSize, p.recycle);
+            // The Nginx parser keeps no window pool, so its route returns no buffers.
+            if (p.category === "nginx") p.recycle.close();
+            else if (p.category === "mongo")
+              openMongoSource(id, order, p.size, exactSize, p.recycle);
             else if (exactSize) {
               openPm2Stream(id, order, 0, p.size, p.size, p.size, spread, p.recycle);
             } else openPm2Stream(id, order, 0, UNBOUNDED, UNBOUNDED, p.size, spread, p.recycle);
@@ -1779,6 +1211,7 @@ async function importLogFiles(
           decodedBytes += res.payload.size;
           if (route?.kind === "pm2") closePm2Stream(route.id);
           else if (route?.kind === "mongo") closeMongoSource(route.id, res.payload.size);
+          else if (route?.kind === "nginx") endNginx(route.id);
           resolve();
         } else if (res.type === "ENTRY_RESULT" && res.payload.id === task.id) {
           cleanup();
@@ -1803,6 +1236,7 @@ async function importLogFiles(
           skipped.push(task.name);
           if (route?.kind === "pm2") closePm2Stream(route.id);
           else if (route?.kind === "mongo") closeMongoSource(route.id, -1);
+          else if (route?.kind === "nginx") endNginx(route.id);
           resolve();
         }
       };
@@ -1922,10 +1356,10 @@ async function importLogFiles(
   workerPool.length = 0;
 
   checkEagerNginx();
-  if (!nginxResults.length && nginxActive()) setNginxParsing(false);
+  if (!nginxResults.length && !nginxStreamed && nginxActive()) setNginxParsing(false);
   const pm2Count = streaming ? pm2Accepted.length : pm2Results.length;
   const mongoCount = streaming ? mongoAccepted.length : mongoResults.length;
-  const nginxCount = nginxResults.length;
+  const nginxCount = nginxResults.length + nginxStreamed;
 
   window.__ZIP_BENCH__ = {
     at: new Date().toISOString(),

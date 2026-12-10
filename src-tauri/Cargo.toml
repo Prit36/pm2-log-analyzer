@@ -34,6 +34,7 @@ zlib-rs = { version = "0.6", default-features = false, features = [
   "__internal-api",
 ] }
 libdeflater = "1.26.1"
+crc32fast = "1.5"
 sevenz-rust2 = { version = "0.24.0", default-features = false, features = [
   "bzip2",
   "ppmd",

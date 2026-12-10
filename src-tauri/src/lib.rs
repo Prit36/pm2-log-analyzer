@@ -5,6 +5,7 @@ mod extended_archive;
 mod archive_stream;
 mod finalize;
 mod payload;
+mod par_inflate;
 mod nginx;
 
 use classifier::LogCategory;

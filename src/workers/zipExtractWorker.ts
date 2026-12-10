@@ -43,9 +43,9 @@ export type ExtractedEntryResponse = {
 };
 
 /**
- * Decode one ZIP entry or gzip member with bounded Wasm memory. PM2 and Mongo logs are
- * streamed as ENTRY_BEGIN / ENTRY_CHUNK / ENTRY_END when `stream` is set; nested archives,
- * Nginx logs and non-streamed logs come back whole as ENTRY_RESULT.
+ * Decode one ZIP entry or gzip member with bounded Wasm memory. PM2, Mongo and Nginx logs
+ * are streamed as ENTRY_BEGIN / ENTRY_CHUNK / ENTRY_END when `stream` is set; nested
+ * archives and non-streamed logs come back whole as ENTRY_RESULT.
  */
 export type StreamDecodeJob = {
   id: number;
@@ -69,7 +69,7 @@ export type StreamDecodeJob = {
 export type EntryBeginResponse = {
   id: number;
   name: string;
-  category: "pm2" | "mongo";
+  category: "pm2" | "mongo" | "nginx";
   size: number;
   /** Takes back chunk buffers once parsed, so the decoder reuses them. */
   recycle: MessagePort;
@@ -414,8 +414,9 @@ async function handleStreamDecode(job: StreamDecodeJob): Promise<void> {
           out.category = sniffed === "mongo" ? "mongo" : sniffed === "nginx" ? "nginx" : "pm2";
         }
         const category = out.category;
-        out.mode = job.stream && (category === "pm2" || category === "mongo") ? "stream" : "whole";
-        if (job.stream && (category === "pm2" || category === "mongo")) {
+        const streamed = category === "pm2" || category === "mongo" || category === "nginx";
+        out.mode = job.stream && streamed ? "stream" : "whole";
+        if (job.stream && streamed) {
           const channel = new MessageChannel();
           recycle = channel.port1;
           recycle.onmessage = (e: MessageEvent<ArrayBuffer>) => {

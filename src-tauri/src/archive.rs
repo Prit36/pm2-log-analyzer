@@ -150,26 +150,37 @@ pub fn extract_zip_entry<'a>(
             }
         }
         8 => {
-            // Raw Deflate (RFC 1951). libdeflate is measurably faster than the
-            // pure-Rust decoder on log data (~1.3x: 268MB pm2 237->172ms, 458MB
-            // mongo 265->203ms).
-            let mut out = vec![0u8; entry.uncompressed_size];
-            let mut decompressor = libdeflater::Decompressor::new();
-            match decompressor.deflate_decompress(raw_slice, &mut out) {
-                Ok(len) if len == entry.uncompressed_size => {}
-                Ok(len) => {
-                    return Err(format!(
-                        "Deflate decompression size mismatch for '{}': {len} != {}",
-                        entry.name, entry.uncompressed_size,
-                    ));
+            // Raw Deflate (RFC 1951). Large entries decode on all threads; the rest,
+            // and any stream that cannot be split, use libdeflate, which is
+            // measurably faster than the pure-Rust decoder on log data (~1.3x: 268MB
+            // pm2 237->172ms, 458MB mongo 265->203ms).
+            let out = match crate::par_inflate::inflate_verified(
+                raw_slice,
+                entry.uncompressed_size,
+                entry.crc32,
+            ) {
+                Some(out) => out,
+                None => {
+                    let mut out = vec![0u8; entry.uncompressed_size];
+                    let mut decompressor = libdeflater::Decompressor::new();
+                    match decompressor.deflate_decompress(raw_slice, &mut out) {
+                        Ok(len) if len == entry.uncompressed_size => {}
+                        Ok(len) => {
+                            return Err(format!(
+                                "Deflate decompression size mismatch for '{}': {len} != {}",
+                                entry.name, entry.uncompressed_size,
+                            ));
+                        }
+                        Err(err) => {
+                            return Err(format!(
+                                "Deflate decompression failed for '{}': {err:?}",
+                                entry.name,
+                            ));
+                        }
+                    }
+                    out
                 }
-                Err(err) => {
-                    return Err(format!(
-                        "Deflate decompression failed for '{}': {err:?}",
-                        entry.name,
-                    ));
-                }
-            }
+            };
 
             // Check if decompressed bytes have nested GZIP header
             if out.len() >= 2 && out[0] == 0x1f && out[1] == 0x8b {
@@ -201,6 +212,29 @@ pub fn gzip_trailer(gz_bytes: &[u8]) -> Option<(u32, u64)> {
     Some((little_endian_u32(trailer, 0), u64::from(little_endian_u32(trailer, 4))))
 }
 
+/// The raw deflate stream between a GZIP member's header and its 8-byte trailer.
+fn gzip_deflate_body(gz_bytes: &[u8]) -> Option<&[u8]> {
+    if gz_bytes.len() < 18 || gz_bytes[..3] != [0x1f, 0x8b, 8] {
+        return None;
+    }
+    let flags = gz_bytes[3];
+    let mut pos = 10;
+    if flags & 4 != 0 {
+        let extra = gz_bytes.get(pos..pos + 2)?;
+        pos += 2 + usize::from(u16::from_le_bytes([extra[0], extra[1]]));
+    }
+    for flag in [8, 16] {
+        // Zero-terminated file name, then comment.
+        if flags & flag != 0 {
+            pos += gz_bytes.get(pos..)?.iter().position(|&b| b == 0)? + 1;
+        }
+    }
+    if flags & 2 != 0 {
+        pos += 2;
+    }
+    gz_bytes.get(pos..gz_bytes.len() - 8)
+}
+
 /// Decompress GZIP byte stream into output buffer.
 pub fn decompress_gzip(gz_bytes: &[u8], output: &mut Vec<u8>) -> Result<(), String> {
     if gz_bytes.len() < 10 {
@@ -214,6 +248,24 @@ pub fn decompress_gzip(gz_bytes: &[u8], output: &mut Vec<u8>) -> Result<(), Stri
         gz_bytes[n - 2],
         gz_bytes[n - 1],
     ]) as usize;
+
+    // A single-member stream decodes to exactly the trailer's size. libdeflate is faster
+    // than zlib-rs on log data, and `vec!` zeroes lazily, so the buffer costs nothing
+    // up front. Any other outcome (multi-member, wrapped size) takes the zlib-rs path.
+    if isize > 0 && isize < 2 * 1024 * 1024 * 1024 {
+        let crc = little_endian_u32(gz_bytes, n - 8);
+        if let Some(out) = gzip_deflate_body(gz_bytes)
+            .and_then(|body| crate::par_inflate::inflate_verified(body, isize, crc))
+        {
+            *output = out;
+            return Ok(());
+        }
+        *output = vec![0u8; isize];
+        let mut decompressor = libdeflater::Decompressor::new();
+        if matches!(decompressor.gzip_decompress(gz_bytes, output), Ok(len) if len == isize) {
+            return Ok(());
+        }
+    }
 
     let mut target_size = if isize > 0 && isize < 2 * 1024 * 1024 * 1024 {
         isize

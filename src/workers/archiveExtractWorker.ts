@@ -16,22 +16,38 @@ export type ArchiveEntryInfo = {
 type ManifestEntry = { name: string; size: number; directory: boolean };
 type TarEntry = ManifestEntry & { offset: number };
 
+/** A log entry streamed in order as it decodes; `id` matches its ENTRY_RESULT numbering. */
+export type ArchiveStreamBegin = {
+  id: number;
+  name: string;
+  category: "pm2" | "mongo" | "nginx";
+  size: number;
+};
+
 export type ArchiveWorkerResponse =
   | ZipWorkerResponse
-  | { type: "MANIFEST"; payload: ArchiveEntryInfo[] };
+  | { type: "MANIFEST"; payload: ArchiveEntryInfo[] }
+  | { type: "STREAM_BEGIN"; payload: ArchiveStreamBegin }
+  | { type: "STREAM_CHUNK"; payload: { id: number; offset: number; buffer: ArrayBuffer } }
+  | { type: "STREAM_END"; payload: { id: number; size: number } };
 
 declare const self: {
   onmessage:
-    | ((event: MessageEvent<{ file: File; decoderWorkers: number }>) => Promise<void>)
+    | ((
+        event: MessageEvent<{ file: File; decoderWorkers: number; stream?: boolean }>,
+      ) => Promise<void>)
     | null;
   postMessage: (message: ArchiveWorkerResponse, transfer?: Transferable[]) => void;
 };
+
+/** Numbers entries in archive order across whole and streamed results. */
+let entrySeq = 0;
 
 declare const FileReaderSync: {
   new (): { readAsArrayBuffer: (file: Blob) => ArrayBuffer };
 };
 
-function sendEntry(path: string, data: Uint8Array, reportProgress = true): void {
+function sendEntry(path: string, data: Uint8Array, reportProgress = true, id = ++entrySeq): void {
   const name = path.replace(/\\/g, "/").split("/").pop() || path;
   // SAFETY: the Rust streaming adapter and parallel 7z decoder allocate standalone output arrays.
   const buffer = data.buffer as ArrayBuffer;
@@ -43,7 +59,7 @@ function sendEntry(path: string, data: Uint8Array, reportProgress = true): void 
     {
       type: "ENTRY_RESULT",
       payload: {
-        id: 0,
+        id,
         name: cleanName,
         category: nested
           ? "archive"
@@ -60,6 +76,122 @@ function sendEntry(path: string, data: Uint8Array, reportProgress = true): void 
   );
   if (reportProgress)
     self.postMessage({ type: "PROGRESS", payload: { stage: `Extracted ${name}`, percent: 50 } });
+}
+
+const STREAM_WINDOW = 8 * 1024 * 1024;
+
+type EntrySink = {
+  begin: (path: string, size: number) => void;
+  write: (view: Uint8Array) => void;
+  end: () => void;
+};
+
+/**
+ * Collects one decoded entry at a time. With `stream`, a log entry is classified from its
+ * first window and then posted as STREAM_BEGIN / STREAM_CHUNK / STREAM_END while it
+ * decodes, so parsing overlaps decoding; nested archives still come back whole.
+ */
+function createEntrySink(stream: boolean, reportProgress: boolean): EntrySink {
+  let path = "";
+  let size = 0;
+  let id = 0;
+  let mode: "stream" | "whole" | undefined;
+  let window = new Uint8Array(0);
+  let filled = 0;
+  let whole = new Uint8Array(0);
+  let written = 0;
+
+  const decide = (): "stream" | "whole" => {
+    const name = path.replace(/\\/g, "/").split("/").pop() || path;
+    const head = window.subarray(0, filled);
+    const nested = archiveSuffix(head) !== null || isArchiveName(name);
+    if (!nested) {
+      const sniffed = classify_log_name_or_content(name, head.subarray(0, 4096));
+      self.postMessage({
+        type: "STREAM_BEGIN",
+        payload: {
+          id,
+          name,
+          category: sniffed === "mongo" ? "mongo" : sniffed === "nginx" ? "nginx" : "pm2",
+          size,
+        },
+      });
+      return "stream";
+    }
+    whole = new Uint8Array(size);
+    whole.set(head);
+    written = filled;
+    window = new Uint8Array(0);
+    filled = 0;
+    return "whole";
+  };
+  const flush = () => {
+    const buffer = window.buffer;
+    self.postMessage({ type: "STREAM_CHUNK", payload: { id, offset: written, buffer } }, [buffer]);
+    written += filled;
+    window = new Uint8Array(Math.min(STREAM_WINDOW, size - written));
+    filled = 0;
+  };
+
+  return {
+    begin(entryPath, entrySize) {
+      path = entryPath;
+      size = entrySize;
+      id = ++entrySeq;
+      written = 0;
+      filled = 0;
+      mode = stream ? undefined : "whole";
+      if (stream) window = new Uint8Array(Math.min(STREAM_WINDOW, size));
+      else whole = new Uint8Array(size);
+    },
+    write(view) {
+      if (mode === "whole") {
+        whole.set(view, written);
+        written += view.byteLength;
+        return;
+      }
+      let offset = 0;
+      while (offset < view.byteLength) {
+        if (filled === window.byteLength) throw new Error(`Decoded size mismatch for ${path}`);
+        const take = Math.min(window.byteLength - filled, view.byteLength - offset);
+        window.set(view.subarray(offset, offset + take), filled);
+        filled += take;
+        offset += take;
+        if (filled < window.byteLength) continue;
+        if (mode === undefined) mode = decide();
+        if (mode === "whole") {
+          whole.set(view.subarray(offset), written);
+          written += view.byteLength - offset;
+          return;
+        }
+        if (written + filled < size) flush();
+      }
+    },
+    end() {
+      if (mode === undefined) mode = decide();
+      if (mode === "whole") {
+        sendEntry(
+          path,
+          written === whole.byteLength ? whole : whole.slice(0, written),
+          reportProgress,
+          id,
+        );
+        whole = new Uint8Array(0);
+        return;
+      }
+      if (filled > 0) {
+        const buffer =
+          filled === window.byteLength ? window.buffer : window.slice(0, filled).buffer;
+        self.postMessage({ type: "STREAM_CHUNK", payload: { id, offset: written, buffer } }, [
+          buffer,
+        ]);
+        written += filled;
+      }
+      window = new Uint8Array(0);
+      filled = 0;
+      self.postMessage({ type: "STREAM_END", payload: { id, size: written } });
+    },
+  };
 }
 
 function entryInfo(path: string, size: number, isFile = true): ArchiveEntryInfo {
@@ -83,7 +215,7 @@ function entryInfo(path: string, size: number, isFile = true): ArchiveEntryInfo 
   };
 }
 
-self.onmessage = async ({ data: { file, decoderWorkers } }) => {
+self.onmessage = async ({ data: { file, decoderWorkers, stream = false } }) => {
   const t0 = performance.now();
   try {
     const [header, wasm] = await Promise.all([
@@ -136,11 +268,10 @@ self.onmessage = async ({ data: { file, decoderWorkers } }) => {
           }
           if (entry.size > 0x7fffffff)
             throw new Error(`RAR entry exceeds the browser size limit: ${entry.name}`);
-          const output = new Uint8Array(entry.size);
-          let written = 0;
+          const sink = createEntrySink(stream, false);
+          sink.begin(entry.name, entry.size);
           extractor.extract(index, (pointer: number, length: number) => {
-            output.set(new Uint8Array(rar.memory.buffer, pointer, length), written);
-            written += length;
+            sink.write(new Uint8Array(rar.memory.buffer, pointer, length));
             progressDone += length;
             const percent = Math.floor((progressDone * 100) / progressTotal);
             if (percent !== lastPercent) {
@@ -151,8 +282,8 @@ self.onmessage = async ({ data: { file, decoderWorkers } }) => {
               });
             }
           });
-          totalBytes += output.byteLength;
-          sendEntry(entry.name, output, false);
+          totalBytes += entry.size;
+          sink.end();
         }
       } finally {
         extractor.free();
@@ -223,26 +354,15 @@ self.onmessage = async ({ data: { file, decoderWorkers } }) => {
           decoderWorkers,
         );
       } else {
-        let output = new Uint8Array();
-        let outputPath = "";
-        let written = 0;
+        const sink = createEntrySink(stream, true);
         totalBytes = extract_archive_stream(
           file.size,
           suffix?.slice(1) ?? (/\.rar$/i.test(file.name) ? "rar" : "tar"),
           read,
-          (path: string, size: number) => {
-            outputPath = path;
-            output = new Uint8Array(size);
-            written = 0;
-          },
-          (pointer: number, length: number) => {
-            output.set(new Uint8Array(wasm.memory.buffer, pointer, length), written);
-            written += length;
-          },
-          () => {
-            sendEntry(outputPath, output);
-            output = new Uint8Array();
-          },
+          (path: string, size: number) => sink.begin(path, size),
+          (pointer: number, length: number) =>
+            sink.write(new Uint8Array(wasm.memory.buffer, pointer, length)),
+          () => sink.end(),
           (path: string) => skipped.push(path),
           (json: string) => {
             // SAFETY: Rust serializes validated archive entries using this exact structure.

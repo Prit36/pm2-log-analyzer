@@ -11,10 +11,6 @@ import type { MongoShardParsed, MongoShardRequest, MongoShardResponse } from "./
 export type MongoWorkerMessage =
   | { type: "PARSE_FILE"; payload: { file: File; filters: MongoFilters } }
   | { type: "PARSE_FILES"; payload: { files: File[]; filters: MongoFilters } }
-  | {
-      type: "PARSE_BUFFER";
-      payload: { buffer: ArrayBuffer; fileName: string; filters: MongoFilters };
-    }
   | { type: "PARSE_TEXT"; payload: { text: string; filters: MongoFilters } }
   /** Start a streamed import: logs arrive in chunks while archives are still decoding. */
   | { type: "STREAMS_START" }
@@ -331,74 +327,6 @@ async function parseFileSharded(
         shardIndex: taskIdx,
         totalSize: file.size,
       });
-      shardResults.push(parsed);
-      completedBytes += r.end - r.start;
-      const currentTotal = bytesOffset + completedBytes;
-      const percent = Math.min(95, Math.round((currentTotal / totalAllBytes) * 95));
-      self.postMessage({
-        type: "PROGRESS",
-        payload: {
-          stage: "parsing",
-          processed: currentTotal,
-          total: totalAllBytes,
-          percent,
-        },
-      } satisfies MongoWorkerResponse);
-    }
-  };
-
-  await Promise.all(shardPool.map((w) => workerRun(w)));
-
-  if (ep !== epoch || isCancelled) return;
-  shardResults.sort((a, b) => a.shardIndex - b.shardIndex);
-
-  for (const res of shardResults) {
-    eng.merge_shard_bytes(new Uint8Array(res.wire));
-  }
-}
-
-async function parseBufferSharded(
-  buffer: ArrayBuffer,
-  eng: MongoEngine,
-  bytesOffset: number,
-  totalAllBytes: number,
-) {
-  const total = buffer.byteLength;
-  const n = shardCountFor(total);
-  if (n === 1) {
-    streamParseBuffer(buffer, bytesOffset, totalAllBytes, eng);
-    return;
-  }
-
-  await ensureShardPool(n);
-  epoch++;
-  const ep = epoch;
-
-  const ranges = mongoShardPlan(total, n);
-  const LINE_EXTEND = 256 * 1024;
-  let nextTask = 0;
-  let completedBytes = 0;
-  const shardResults: MongoShardParsed[] = [];
-
-  const workerRun = async (w: Worker) => {
-    while (nextTask < ranges.length && !isCancelled && ep === epoch) {
-      const taskIdx = nextTask++;
-      const r = ranges[taskIdx]!;
-      const readEnd = Math.min(total, r.end + LINE_EXTEND);
-      const shardBuf = buffer.slice(r.start, readEnd);
-      const parsed = await runShardParsed(
-        w,
-        {
-          type: "PARSE_SHARD_BUFFER",
-          epoch: ep,
-          buf: shardBuf,
-          start: r.start,
-          end: r.end,
-          shardIndex: taskIdx,
-          totalSize: total,
-        },
-        [shardBuf],
-      );
       shardResults.push(parsed);
       completedBytes += r.end - r.start;
       const currentTotal = bytesOffset + completedBytes;
@@ -772,27 +700,5 @@ self.onmessage = async (e: MessageEvent<MongoWorkerMessage>) => {
       payload: { kind: "parse", totalMs: Math.round(performance.now() - t0) },
     } satisfies MongoWorkerResponse);
     return;
-  }
-
-  if (msg.type === "PARSE_BUFFER") {
-    isCancelled = false;
-    currentFilters = msg.payload.filters;
-    const eng = await ensureEngine();
-    eng.clear();
-
-    const t0 = performance.now();
-    const { buffer } = msg.payload;
-    await parseBufferSharded(buffer, eng, 0, buffer.byteLength);
-    terminateShardPool();
-
-    if (isCancelled) return;
-
-    const result = runReaggregate(eng, currentFilters);
-
-    self.postMessage({ type: "RESULT", payload: result } satisfies MongoWorkerResponse);
-    self.postMessage({
-      type: "PERF",
-      payload: { kind: "parse", totalMs: Math.round(performance.now() - t0) },
-    } satisfies MongoWorkerResponse);
   }
 };
