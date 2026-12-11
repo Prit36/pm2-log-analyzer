@@ -1,6 +1,6 @@
 import { For, Show } from "solid-js";
 import { Dynamic } from "@solidjs/web";
-import { Activity, Moon, Sun, X } from "@lucide/solid";
+import { Moon, Sun, X } from "@lucide/solid";
 import { appModeState, appModeStore, type AppMode } from "../../store/appModeStore";
 import { analysisState, analysisStore } from "../../store/analysisStore";
 import { mongoState, mongoStore } from "../../store/mongoStore";
@@ -229,9 +229,29 @@ export function Sidebar(props: { open: boolean; onClose: () => void }) {
         }}
       >
         <div class="flex h-14 shrink-0 items-center gap-2.5 px-4">
-          <span class="flex size-7 items-center justify-center rounded-lg bg-slate-900 text-white dark:bg-white dark:text-slate-900">
-            <Activity class="size-4" aria-hidden="true" />
-          </span>
+          <svg viewBox="0 0 64 64" class="size-7 shrink-0" aria-hidden="true">
+            <defs>
+              <linearGradient
+                id="brand-logo-out"
+                x1="32"
+                y1="32"
+                x2="58"
+                y2="12"
+                gradientUnits="userSpaceOnUse"
+              >
+                <stop offset="0" stop-color="#f59e0b" />
+                <stop offset="1" stop-color="#f43f5e" />
+              </linearGradient>
+            </defs>
+            <g fill="none" stroke-width="6" stroke-linecap="round">
+              <path d="M6 14c13 0 14 18 26 18" stroke="#3b82f6" />
+              <path d="M6 50c13 0 14-18 26-18" stroke="#8b5cf6" />
+              <path d="M6 32h26" stroke="#10b981" />
+              <path d="M32 32h4c8 0 9-18 17-18" stroke="url(#brand-logo-out)" />
+            </g>
+            <circle cx="54" cy="14" r="6.5" fill="#f43f5e" />
+            <circle cx="54" cy="14" r="2.5" fill="#fff" />
+          </svg>
           <span class="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white">
             Log Analyzer
           </span>
