@@ -1,4 +1,4 @@
-import NginxParserWorker from "../workers/nginxParserWorker.ts?worker&inline";
+import NginxParserWorker from "../workers/nginxParserWorker.ts?worker";
 import type {
   NginxInput,
   NginxWorkerMessage,
@@ -6,7 +6,7 @@ import type {
 } from "../workers/nginxParserWorker";
 import type { NginxFilters, NginxResult } from "../nginx/types";
 import type { NginxSource } from "../store/nginxStore";
-import { useNginxStore } from "../store/nginxStore";
+import { nginxStore } from "../store/nginxStore";
 import { isTauri } from "../utils/platform";
 import {
   cancelNginxNative,
@@ -46,7 +46,7 @@ const {
   setSourceFiles,
   appendSourceFiles,
   setSourcePaste,
-} = useNginxStore.getState();
+} = nginxStore.getState();
 const pending = new Map<
   number,
   { resolve: (result: NginxResult | null) => void; reject: (error: Error) => void }
@@ -139,7 +139,7 @@ async function parseInputs(
   setParsing(true);
   setError(null);
   setProgress({ stage: "parsing", processed: 0, total: 100, percent: 0 });
-  const filters = useNginxStore.getState().filters;
+  const filters = nginxStore.getState().filters;
   const result = await run(
     { type: "PARSE", id, inputs, filters, append: mode === "append" },
     inputs.flatMap((input) => (input.kind === "buffer" ? [input.buffer] : [])),
@@ -172,7 +172,7 @@ async function completeImport(
     reaggTimes: [],
   };
   showToast(`Parsed ${result.summary.count.toLocaleString()} Nginx requests in ${ms}ms`);
-  if (JSON.stringify(filters) !== JSON.stringify(useNginxStore.getState().filters))
+  if (JSON.stringify(filters) !== JSON.stringify(nginxStore.getState().filters))
     await reaggregateNginx();
 }
 
@@ -279,7 +279,7 @@ export async function finishNginxStreams(): Promise<void> {
   const session = streamSession;
   if (!session) return;
   streamSession = null;
-  const filters = useNginxStore.getState().filters;
+  const filters = nginxStore.getState().filters;
   const result = await run({ type: "STREAMS_FINISH", id: session.id, filters });
   await completeImport(
     session.id,
@@ -293,12 +293,12 @@ export async function finishNginxStreams(): Promise<void> {
 }
 
 export async function reaggregateNginx(): Promise<void> {
-  if (useNginxStore.getState().isParsing || !useNginxStore.getState().hasData) return;
+  if (nginxStore.getState().isParsing || !nginxStore.getState().hasData) return;
   const id = ++sequence;
   const t0 = performance.now();
   setError(null);
   if (isTauri() && isNativeNginxActive()) await reaggregateNginxNative();
-  else await run({ type: "REAGGREGATE", id, filters: useNginxStore.getState().filters });
+  else await run({ type: "REAGGREGATE", id, filters: nginxStore.getState().filters });
   if (id !== sequence) return;
   const ms = Math.round(performance.now() - t0);
   const bench = window.__NGINX_BENCH__;

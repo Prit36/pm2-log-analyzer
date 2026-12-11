@@ -1,4 +1,5 @@
-import { create } from "zustand";
+import { reactive } from "./reactive";
+import { createStore } from "zustand/vanilla";
 import { persist } from "zustand/middleware";
 import { DEFAULT_NGINX_FILTERS } from "../nginx/types";
 import type { NginxFilters, NginxResult, NginxView } from "../nginx/types";
@@ -59,7 +60,7 @@ function sourceState(sources: NginxSource[]) {
   };
 }
 
-export const useNginxStore = create<NginxStoreState>()(
+export const nginxStore = createStore<NginxStoreState>()(
   persist(
     (set, get) => ({
       sourceKind: "none",
@@ -159,3 +160,5 @@ export const useNginxStore = create<NginxStoreState>()(
     },
   ),
 );
+
+export const nginxState = reactive(nginxStore);

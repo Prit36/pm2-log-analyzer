@@ -1,18 +1,20 @@
-import { useMemo, useState, type ReactNode } from "react";
-import { Bot, Copy, Globe, Link2, Monitor, Terminal, X } from "lucide-react";
-import { useNginxStore } from "../../store/nginxStore";
+import { createMemo, createSignal, For, Show } from "solid-js";
+import { Dynamic, type JSX } from "@solidjs/web";
+import { Bot, Copy, Globe, Link2, Monitor, Terminal, X } from "@lucide/solid";
+import { nginxStore } from "../../store/nginxStore";
 import type { NginxBreakdown, NginxResult } from "../../nginx/types";
 import { agentKindLabel, parseUserAgent, type AgentKind } from "../../nginx/userAgent";
 import { formatBytes, formatNum } from "../../utils/format";
 import { cn } from "../../utils/cn";
+import { ariaBool } from "../../utils/aria";
 import { errorTone, panelClass, panelTitleClass, percent } from "./nginxUi";
 import { updateNginxFilters } from "./NginxFilterBar";
 import { NginxTable, type NginxColumn } from "./NginxTable";
 
-const { setActiveView, showToast } = useNginxStore.getState();
+const { setActiveView, showToast } = nginxStore.getState();
 
 export function showNginxClientEndpoints(client: string): void {
-  const query = useNginxStore.getState().filters.query;
+  const query = nginxStore.getState().filters.query;
   const pathQuery = query
     .split(/\s+/)
     .filter((part) => !part.toLowerCase().startsWith("ip:") && part !== client)
@@ -31,32 +33,34 @@ export async function copyNginxValue(value: string, label = "Copied"): Promise<v
   }
 }
 
-export function CopyButton({ value, label }: { value: string; label: string }) {
+export function CopyButton(props: { value: string; label: string }) {
   return (
     <button
       type="button"
-      title={`Copy ${value}`}
-      aria-label={`Copy ${value}`}
-      onClick={() => void copyNginxValue(value, label)}
-      className="shrink-0 rounded p-0.5 text-slate-400 opacity-0 group-hover/row:opacity-100 hover:bg-slate-100 hover:text-slate-700 focus:opacity-100 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+      title={`Copy ${props.value}`}
+      aria-label={`Copy ${props.value}`}
+      onClick={() => void copyNginxValue(props.value, props.label)}
+      class="shrink-0 rounded p-0.5 text-slate-400 opacity-0 group-hover/row:opacity-100 hover:bg-slate-100 hover:text-slate-700 focus:opacity-100 dark:hover:bg-slate-800 dark:hover:text-slate-200"
     >
-      <Copy className="size-3" aria-hidden />
+      <Copy class="size-3" aria-hidden="true" />
     </button>
   );
 }
 
 /** Bar scaled to the largest row with the share of all requests beside it. */
-export function ShareCell({ count, max, total }: { count: number; max: number; total: number }) {
+export function ShareCell(props: { count: number; max: number; total: number }) {
   return (
-    <span className="flex items-center gap-2">
-      <span className="block h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+    <span class="flex items-center gap-2">
+      <span class="block h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
         <span
-          className="block h-full rounded-full bg-violet-500"
-          style={{ width: `${max > 0 ? Math.max(2, (count * 100) / max) : 0}%` }}
+          class="block h-full rounded-full bg-violet-500"
+          style={{
+            width: `${props.max > 0 ? Math.max(2, (props.count * 100) / props.max) : 0}%`,
+          }}
         />
       </span>
-      <span className="w-10 shrink-0 text-right text-[10px] text-slate-500 dark:text-slate-400">
-        {percent(count, total)}
+      <span class="w-10 shrink-0 text-right text-[10px] text-slate-500 dark:text-slate-400">
+        {percent(props.count, props.total)}
       </span>
     </span>
   );
@@ -93,7 +97,7 @@ export function metricColumns<T extends NginxBreakdown>(
       sort: (row) => row.errorCount,
       render: (row) =>
         row.errorCount === 0 ? (
-          <span className="text-slate-300 dark:text-slate-600">0</span>
+          <span class="text-slate-300 dark:text-slate-600">0</span>
         ) : (
           formatNum(row.errorCount)
         ),
@@ -105,7 +109,7 @@ export function metricColumns<T extends NginxBreakdown>(
       align: "right",
       sort: (row) => (row.count > 0 ? row.errorCount / row.count : 0),
       render: (row) => (
-        <span className={errorTone(row.errorCount, row.count)}>
+        <span class={errorTone(row.errorCount, row.count)}>
           {percent(row.errorCount, row.count)}
         </span>
       ),
@@ -118,7 +122,7 @@ export function metricColumns<T extends NginxBreakdown>(
       title: "body_bytes_sent",
       sort: (row) => row.bodyBytes,
       render: (row) => (
-        <span className="text-slate-500 dark:text-slate-400">{formatBytes(row.bodyBytes)}</span>
+        <span class="text-slate-500 dark:text-slate-400">{formatBytes(row.bodyBytes)}</span>
       ),
     },
   ];
@@ -126,22 +130,14 @@ export function metricColumns<T extends NginxBreakdown>(
 
 export type RankItem = {
   key: string;
-  label: ReactNode;
+  label: JSX.Element;
   count: number;
   errors?: number;
   detail?: string;
 };
 
 /** Ranked share list; selecting an item narrows the table below it. */
-export function RankPanel({
-  title,
-  subtitle,
-  items,
-  total,
-  active,
-  onSelect,
-  limit = 8,
-}: {
+export function RankPanel(props: {
   title: string;
   subtitle?: string;
   items: RankItem[];
@@ -150,93 +146,98 @@ export function RankPanel({
   onSelect?: (key: string | null) => void;
   limit?: number;
 }) {
-  const [expanded, setExpanded] = useState(false);
-  const shown = expanded ? items : items.slice(0, limit);
-  const max = items[0]?.count ?? 0;
+  const [expanded, setExpanded] = createSignal(false);
+  const limit = () => props.limit ?? 8;
+  const shown = () => (expanded() ? props.items : props.items.slice(0, limit()));
+  const max = () => props.items[0]?.count ?? 0;
   return (
-    <section className={cn(panelClass, "flex flex-col")}>
-      <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-3.5 py-2.5 dark:border-slate-800">
-        <h2 className={panelTitleClass}>{title}</h2>
-        {subtitle && (
-          <span className="truncate text-[11px] text-slate-400 dark:text-slate-500">
-            {subtitle}
+    <section class={cn(panelClass, "flex flex-col")}>
+      <div class="flex items-center justify-between gap-2 border-b border-slate-100 px-3.5 py-2.5 dark:border-slate-800">
+        <h2 class={panelTitleClass}>{props.title}</h2>
+        <Show when={props.subtitle}>
+          <span class="truncate text-[11px] text-slate-400 dark:text-slate-500">
+            {props.subtitle}
           </span>
-        )}
+        </Show>
       </div>
-      {items.length === 0 ? (
-        <p className="px-3 py-6 text-center text-xs text-slate-500">No data.</p>
-      ) : (
-        <ul className="flex flex-col py-1">
-          {shown.map((item) => {
-            const selected = active === item.key;
-            const body = (
-              <>
-                <span
-                  aria-hidden
-                  className="absolute inset-y-0.5 left-1.5 rounded-md bg-violet-100/80 dark:bg-violet-500/15"
-                  style={{
-                    width: `calc((100% - 0.75rem) * ${max > 0 ? Math.max(0.005, item.count / max) : 0})`,
-                  }}
-                />
-                <span className="relative flex min-w-0 flex-1 items-center gap-2 text-slate-700 dark:text-slate-200">
-                  {item.label}
-                </span>
-                <span className="relative shrink-0 font-mono-data text-[11px] font-semibold tabular-nums text-slate-800 dark:text-slate-100">
-                  {formatNum(item.count)}
-                </span>
-                <span className="relative w-10 shrink-0 text-right text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
-                  {percent(item.count, total)}
-                </span>
-              </>
-            );
-            const rowClass = cn(
-              "relative flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs",
-              selected && "bg-violet-50 dark:bg-violet-950/40",
-            );
-            return (
-              <li key={item.key} title={item.detail}>
-                {onSelect ? (
-                  <button
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => onSelect(selected ? null : item.key)}
-                    className={cn(rowClass, "hover:bg-slate-50 dark:hover:bg-slate-800/60")}
-                  >
-                    {body}
-                  </button>
-                ) : (
-                  <div className={rowClass}>{body}</div>
-                )}
-              </li>
-            );
-          })}
+      <Show
+        when={props.items.length > 0}
+        fallback={<p class="px-3 py-6 text-center text-xs text-slate-500">No data.</p>}
+      >
+        <ul class="flex flex-col py-1">
+          <For each={shown()}>
+            {(item) => {
+              const selected = () => props.active === item.key;
+              const body = () => (
+                <>
+                  <span
+                    aria-hidden="true"
+                    class="absolute inset-y-0.5 left-1.5 rounded-md bg-violet-100/80 dark:bg-violet-500/15"
+                    style={{
+                      width: `calc((100% - 0.75rem) * ${max() > 0 ? Math.max(0.005, item.count / max()) : 0})`,
+                    }}
+                  />
+                  <span class="relative flex min-w-0 flex-1 items-center gap-2 text-slate-700 dark:text-slate-200">
+                    {item.label}
+                  </span>
+                  <span class="relative shrink-0 font-mono-data text-[11px] font-semibold tabular-nums text-slate-800 dark:text-slate-100">
+                    {formatNum(item.count)}
+                  </span>
+                  <span class="relative w-10 shrink-0 text-right text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
+                    {percent(item.count, props.total)}
+                  </span>
+                </>
+              );
+              const rowClass = () =>
+                cn(
+                  "relative flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs",
+                  selected() && "bg-violet-50 dark:bg-violet-950/40",
+                );
+              return (
+                <li title={item.detail}>
+                  <Show when={props.onSelect} fallback={<div class={rowClass()}>{body()}</div>}>
+                    {(onSelect) => (
+                      <button
+                        type="button"
+                        aria-pressed={ariaBool(selected())}
+                        onClick={() => onSelect()(selected() ? null : item.key)}
+                        class={cn(rowClass(), "hover:bg-slate-50 dark:hover:bg-slate-800/60")}
+                      >
+                        {body()}
+                      </button>
+                    )}
+                  </Show>
+                </li>
+              );
+            }}
+          </For>
         </ul>
-      )}
-      {items.length > limit && (
+      </Show>
+      <Show when={props.items.length > limit()}>
         <button
           type="button"
-          onClick={() => setExpanded(!expanded)}
-          className="mt-auto border-t border-slate-100 px-3 py-1.5 text-left text-[11px] font-medium text-violet-700 hover:bg-slate-50 dark:border-slate-800 dark:text-violet-300 dark:hover:bg-slate-800/60"
+          onClick={() => setExpanded(!expanded())}
+          class="mt-auto border-t border-slate-100 px-3 py-1.5 text-left text-[11px] font-medium text-violet-700 hover:bg-slate-50 dark:border-slate-800 dark:text-violet-300 dark:hover:bg-slate-800/60"
         >
-          {expanded ? "Show less" : `Show all ${formatNum(items.length)}`}
+          {expanded() ? "Show less" : `Show all ${formatNum(props.items.length)}`}
         </button>
-      )}
+      </Show>
     </section>
   );
 }
 
 /** Chip shown in a table toolbar while a summary panel narrows the rows. */
-export function SelectionChip({ label, onClear }: { label: ReactNode; onClear: () => void }) {
+export function SelectionChip(props: { label: JSX.Element; onClear: () => void }) {
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-violet-100 py-0.5 pr-1 pl-2 text-[11px] font-medium text-violet-700 dark:bg-violet-950 dark:text-violet-300">
-      {label}
+    <span class="inline-flex items-center gap-1 rounded-full bg-violet-100 py-0.5 pr-1 pl-2 text-[11px] font-medium text-violet-700 dark:bg-violet-950 dark:text-violet-300">
+      {props.label}
       <button
         type="button"
         aria-label="Clear selection"
-        onClick={onClear}
-        className="rounded-full p-0.5 hover:bg-violet-200 dark:hover:bg-violet-900"
+        onClick={() => props.onClear()}
+        class="rounded-full p-0.5 hover:bg-violet-200 dark:hover:bg-violet-900"
       >
-        <X className="size-3" aria-hidden />
+        <X class="size-3" aria-hidden="true" />
       </button>
     </span>
   );
@@ -280,72 +281,70 @@ function splitReferrer(value: string): ReferrerParts {
   }
 }
 
-export function NginxReferrersView({ result }: { result: NginxResult }) {
-  const total = result.summary.count;
-  const [host, setHost] = useState<string | null>(null);
-  const rows = useMemo<ReferrerRow[]>(
-    () => result.referrers.map((row) => ({ ...row, ...splitReferrer(row.value) })),
-    [result.referrers],
+export function NginxReferrersView(props: { result: NginxResult }) {
+  const total = () => props.result.summary.count;
+  const [host, setHost] = createSignal<string | null>(null);
+  const rows = createMemo((): ReferrerRow[] =>
+    props.result.referrers.map((row) => ({ ...row, ...splitReferrer(row.value) })),
   );
-  const hosts = useMemo(() => aggregate(rows, (row) => row.host), [rows]);
-  const filtered = useMemo(
-    () => (host ? rows.filter((row) => row.host === host) : rows),
-    [rows, host],
-  );
-  const columns = useMemo<NginxColumn<ReferrerRow>[]>(
-    () => [
-      {
-        id: "value",
-        label: "Referrer",
-        width: "minmax(260px,1fr)",
-        sort: (row) => row.value,
-        render: (row) => (
-          <span className="group/row flex min-w-0 items-center gap-1.5" title={row.value}>
-            {row.value === "-" ? (
-              <Link2 className="size-3.5 shrink-0 text-slate-400" aria-hidden />
-            ) : (
-              <Globe className="size-3.5 shrink-0 text-slate-400" aria-hidden />
-            )}
-            <span className="shrink-0 font-medium text-slate-800 dark:text-slate-100">
-              {row.host}
-            </span>
-            <span className="truncate font-mono-data text-[11px] text-slate-500 dark:text-slate-400">
-              {row.rest}
-            </span>
-            {row.value !== "-" && <CopyButton value={row.value} label="Referrer copied" />}
+  const hosts = createMemo(() => aggregate(rows(), (row) => row.host));
+  const filtered = createMemo(() => {
+    const selected = host();
+    return selected ? rows().filter((row) => row.host === selected) : rows();
+  });
+  const columns = createMemo((): NginxColumn<ReferrerRow>[] => [
+    {
+      id: "value",
+      label: "Referrer",
+      width: "minmax(260px,1fr)",
+      sort: (row) => row.value,
+      render: (row) => (
+        <span class="group/row flex min-w-0 items-center gap-1.5" title={row.value}>
+          {row.value === "-" ? (
+            <Link2 class="size-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+          ) : (
+            <Globe class="size-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+          )}
+          <span class="shrink-0 font-medium text-slate-800 dark:text-slate-100">{row.host}</span>
+          <span class="truncate font-mono-data text-[11px] text-slate-500 dark:text-slate-400">
+            {row.rest}
           </span>
-        ),
-      },
-      ...metricColumns(filtered, total),
-    ],
-    [filtered, total],
-  );
+          {row.value !== "-" && <CopyButton value={row.value} label="Referrer copied" />}
+        </span>
+      ),
+    },
+    ...metricColumns(filtered(), total()),
+  ]);
   return (
-    <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,2.4fr)]">
+    <div class="grid items-start gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,2.4fr)]">
       <RankPanel
         title="Referring sites"
-        subtitle={coverageNote(result.referrers, result.referrerCount, total)}
-        total={total}
-        active={host}
+        subtitle={coverageNote(props.result.referrers, props.result.referrerCount, total())}
+        total={total()}
+        active={host()}
         onSelect={setHost}
-        items={hosts.map((entry) => ({
+        items={hosts().map((entry) => ({
           key: entry.key,
           count: entry.count,
           detail: `${formatNum(entry.values)} referrer URLs · ${percent(entry.errors, entry.count)} errors`,
-          label: <span className="truncate">{entry.key}</span>,
+          label: <span class="truncate">{entry.key}</span>,
         }))}
       />
       <NginxTable
         title="Referrers"
         testId="nginx-referrers-table"
-        total={result.referrerCount}
-        rows={filtered}
-        columns={columns}
+        total={props.result.referrerCount}
+        rows={filtered()}
+        columns={columns()}
         minWidth={760}
         defaultSort={{ id: "count", dir: "desc" }}
         searchText={(row) => row.value}
         searchPlaceholder="Filter referrers…"
-        toolbar={host && <SelectionChip label={host} onClear={() => setHost(null)} />}
+        toolbar={
+          <Show when={host()}>
+            {(selected) => <SelectionChip label={selected()} onClear={() => setHost(null)} />}
+          </Show>
+        }
       />
     </div>
   );
@@ -369,147 +368,149 @@ const kindClass = {
   unknown: "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300",
 } satisfies Record<AgentKind, string>;
 
-function KindBadge({ kind }: { kind: AgentKind }) {
-  const Icon = kindIcon[kind];
+function KindBadge(props: { kind: AgentKind }) {
   return (
     <span
-      className={cn(
+      class={cn(
         "inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold",
-        kindClass[kind],
+        kindClass[props.kind],
       )}
     >
-      <Icon className="size-3" aria-hidden />
-      {agentKindLabel[kind]}
+      <Dynamic component={kindIcon[props.kind]} class="size-3" aria-hidden="true" />
+      {agentKindLabel[props.kind]}
     </span>
   );
 }
 
+function isAgentKind(value: string): value is AgentKind {
+  return value in kindClass;
+}
+
 type Selection = { panel: "kind" | "name" | "os"; key: string } | null;
 
-export function NginxUserAgentsView({ result }: { result: NginxResult }) {
-  const total = result.summary.count;
-  const [selection, setSelection] = useState<Selection>(null);
-  const rows = useMemo<AgentRow[]>(
-    () => result.userAgents.map((row) => ({ ...row, ...parseUserAgent(row.value) })),
-    [result.userAgents],
+function selectionLabel(selection: NonNullable<Selection>): string {
+  const key = selection.key;
+  return selection.panel === "kind" && isAgentKind(key) ? agentKindLabel[key] : key;
+}
+
+export function NginxUserAgentsView(props: { result: NginxResult }) {
+  const total = () => props.result.summary.count;
+  const [selection, setSelection] = createSignal<Selection>(null);
+  const rows = createMemo((): AgentRow[] =>
+    props.result.userAgents.map((row) => ({ ...row, ...parseUserAgent(row.value) })),
   );
-  const kinds = useMemo(() => aggregate(rows, (row) => row.kind), [rows]);
-  const names = useMemo(() => aggregate(rows, (row) => row.name.replace(/ \d+$/, "")), [rows]);
-  const systems = useMemo(
-    () =>
-      aggregate(
-        rows.filter((row) => row.os),
-        (row) => row.os ?? "",
-      ),
-    [rows],
+  const kinds = createMemo(() => aggregate(rows(), (row) => row.kind));
+  const names = createMemo(() => aggregate(rows(), (row) => row.name.replace(/ \d+$/, "")));
+  const systems = createMemo(() =>
+    aggregate(
+      rows().filter((row) => row.os),
+      (row) => row.os ?? "",
+    ),
   );
-  const filtered = useMemo(() => {
-    if (!selection) return rows;
-    return rows.filter((row) =>
-      selection.panel === "kind"
-        ? row.kind === selection.key
-        : selection.panel === "os"
-          ? row.os === selection.key
-          : row.name.replace(/ \d+$/, "") === selection.key,
+  const filtered = createMemo(() => {
+    const selected = selection();
+    if (!selected) return rows();
+    return rows().filter((row) =>
+      selected.panel === "kind"
+        ? row.kind === selected.key
+        : selected.panel === "os"
+          ? row.os === selected.key
+          : row.name.replace(/ \d+$/, "") === selected.key,
     );
-  }, [rows, selection]);
-  const columns = useMemo<NginxColumn<AgentRow>[]>(
-    () => [
-      {
-        id: "name",
-        label: "Client",
-        width: "minmax(300px,1fr)",
-        sort: (row) => row.name,
-        render: (row) => (
-          <span className="group/row flex min-w-0 items-center gap-2" title={row.value}>
-            <KindBadge kind={row.kind} />
-            <span className="shrink-0 font-medium text-slate-800 dark:text-slate-100">
-              {row.name}
-              {row.os && (
-                <span className="font-normal text-slate-500 dark:text-slate-400">
-                  {" "}
-                  · {row.os}
-                  {row.mobile ? " mobile" : ""}
-                </span>
-              )}
-            </span>
-            <span className="truncate font-mono-data text-[10px] text-slate-400 dark:text-slate-500">
-              {row.value === "-" ? "" : row.value}
-            </span>
-            {row.value !== "-" && <CopyButton value={row.value} label="User agent copied" />}
+  });
+  const columns = createMemo((): NginxColumn<AgentRow>[] => [
+    {
+      id: "name",
+      label: "Client",
+      width: "minmax(300px,1fr)",
+      sort: (row) => row.name,
+      render: (row) => (
+        <span class="group/row flex min-w-0 items-center gap-2" title={row.value}>
+          <KindBadge kind={row.kind} />
+          <span class="shrink-0 font-medium text-slate-800 dark:text-slate-100">
+            {row.name}
+            {row.os && (
+              <span class="font-normal text-slate-500 dark:text-slate-400">
+                {" "}
+                · {row.os}
+                {row.mobile ? " mobile" : ""}
+              </span>
+            )}
           </span>
-        ),
-      },
-      ...metricColumns(filtered, total),
-    ],
-    [filtered, total],
-  );
-  const subtitle = coverageNote(result.userAgents, result.userAgentCount, total);
+          <span class="truncate font-mono-data text-[10px] text-slate-400 dark:text-slate-500">
+            {row.value === "-" ? "" : row.value}
+          </span>
+          {row.value !== "-" && <CopyButton value={row.value} label="User agent copied" />}
+        </span>
+      ),
+    },
+    ...metricColumns(filtered(), total()),
+  ]);
+  const subtitle = () =>
+    coverageNote(props.result.userAgents, props.result.userAgentCount, total());
   const select = (panel: "kind" | "name" | "os") => (key: string | null) =>
     setSelection(key ? { panel, key } : null);
-  const activeFor = (panel: "kind" | "name" | "os") =>
-    selection?.panel === panel ? selection.key : null;
+  const activeFor = (panel: "kind" | "name" | "os") => {
+    const selected = selection();
+    return selected?.panel === panel ? selected.key : null;
+  };
   const items = (entries: ReturnType<typeof aggregate>) =>
     entries.map((entry) => ({
       key: entry.key,
       count: entry.count,
       detail: `${formatNum(entry.values)} user agents · ${percent(entry.errors, entry.count)} errors`,
-      label: <span className="truncate">{entry.key}</span>,
+      label: <span class="truncate">{entry.key}</span>,
     }));
   return (
-    <div className="flex flex-col gap-3">
-      <div className="grid items-start gap-3 md:grid-cols-3">
+    <div class="flex flex-col gap-3">
+      <div class="grid items-start gap-3 md:grid-cols-3">
         <RankPanel
           title="Client type"
-          subtitle={subtitle}
-          total={total}
+          subtitle={subtitle()}
+          total={total()}
           active={activeFor("kind")}
           onSelect={select("kind")}
-          items={kinds.map((entry) => ({
+          items={kinds().map((entry) => ({
             key: entry.key,
             count: entry.count,
             detail: `${percent(entry.errors, entry.count)} errors`,
-            // SAFETY: kinds are aggregated from AgentKind values.
-            label: <KindBadge kind={entry.key as AgentKind} />,
+            label: isAgentKind(entry.key) ? <KindBadge kind={entry.key} /> : entry.key,
           }))}
         />
         <RankPanel
           title="Browsers & clients"
-          total={total}
+          total={total()}
           active={activeFor("name")}
           onSelect={select("name")}
-          items={items(names)}
+          items={items(names())}
         />
         <RankPanel
           title="Operating systems"
-          total={total}
+          total={total()}
           active={activeFor("os")}
           onSelect={select("os")}
-          items={items(systems)}
+          items={items(systems())}
         />
       </div>
       <NginxTable
         title="User agents"
         testId="nginx-agents-table"
-        total={result.userAgentCount}
-        rows={filtered}
-        columns={columns}
+        total={props.result.userAgentCount}
+        rows={filtered()}
+        columns={columns()}
         minWidth={820}
         defaultSort={{ id: "count", dir: "desc" }}
         searchText={(row) => `${row.name} ${row.os ?? ""} ${row.value}`}
         searchPlaceholder="Filter user agents…"
         toolbar={
-          selection && (
-            <SelectionChip
-              label={
-                selection.panel === "kind"
-                  ? // SAFETY: kind selections come from AgentKind values.
-                    agentKindLabel[selection.key as AgentKind]
-                  : selection.key
-              }
-              onClear={() => setSelection(null)}
-            />
-          )
+          <Show when={selection()}>
+            {(selected) => (
+              <SelectionChip
+                label={selectionLabel(selected())}
+                onClear={() => setSelection(null)}
+              />
+            )}
+          </Show>
         }
       />
     </div>

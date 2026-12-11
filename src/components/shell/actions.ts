@@ -1,8 +1,7 @@
-import type { ChangeEvent } from "react";
-import { useAppModeStore, type AppMode } from "../../store/appModeStore";
-import { useAnalysisStore } from "../../store/analysisStore";
-import { useMongoStore } from "../../store/mongoStore";
-import { useNginxStore } from "../../store/nginxStore";
+import { appModeStore, type AppMode } from "../../store/appModeStore";
+import { analysisStore } from "../../store/analysisStore";
+import { mongoStore } from "../../store/mongoStore";
+import { nginxStore } from "../../store/nginxStore";
 import { cancel as cancelPm2, clear as clearPm2, parseText } from "../../hooks/useParserWorker";
 import { cancelMongo, clearMongo, parseMongoText } from "../../hooks/useMongoParserWorker";
 import { cancelNginx, clearNginx, parseNginxText } from "../../hooks/useNginxParserWorker";
@@ -23,13 +22,13 @@ export type UploadMode = "replace" | "append";
 export const PASTE_LIMIT_BYTES = 8 * 1024 * 1024;
 
 const STORES = {
-  pm2: useAnalysisStore,
-  mongo: useMongoStore,
-  nginx: useNginxStore,
+  pm2: analysisStore,
+  mongo: mongoStore,
+  nginx: nginxStore,
 } as const;
 
 function currentMode(): AppMode {
-  return useAppModeStore.getState().mode;
+  return appModeStore.getState().mode;
 }
 
 export function toast(message: string) {
@@ -96,10 +95,11 @@ export function chooseFiles(mode: UploadMode, folder = false) {
   (folder ? picker.folder : picker.file)?.click();
 }
 
-export function onFilesChosen(event: ChangeEvent<HTMLInputElement>) {
-  const isFolder = event.target.hasAttribute("webkitdirectory");
-  const files = Array.from(event.target.files ?? []);
-  event.target.value = "";
+export function onFilesChosen(event: Event & { currentTarget: HTMLInputElement }) {
+  const input = event.currentTarget;
+  const isFolder = input.hasAttribute("webkitdirectory");
+  const files = Array.from(input.files ?? []);
+  input.value = "";
   const mode = picker.mode;
   picker.mode = "replace";
   void uploadFiles(files, mode, !isFolder);
@@ -121,10 +121,10 @@ export function submitPaste(mode: AppMode, text: string): boolean {
     return false;
   }
   if (mode === "pm2") {
-    useAnalysisStore.getState().setSourcePaste();
+    analysisStore.getState().setSourcePaste();
     void parseText(text.trim());
   } else if (mode === "mongo") {
-    useMongoStore.getState().setSourcePaste();
+    mongoStore.getState().setSourcePaste();
     void parseMongoText(text);
   } else {
     parseNginxText(text).catch((error) => report(error instanceof Error ? error : String(error)));
@@ -148,7 +148,7 @@ export function clearMode(mode: AppMode) {
 export function exportMode(mode: AppMode) {
   if (mode === "pm2") void exportSpreadsheetData();
   else if (mode === "mongo") {
-    const result = useMongoStore.getState().result;
+    const result = mongoStore.getState().result;
     if (result) void exportMongoSpreadsheet(result);
   } else void exportNginxSpreadsheet();
 }

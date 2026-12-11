@@ -4,8 +4,8 @@ import type {
   WorkerMessage,
   WorkerResponse,
 } from "../workers/logParserWorker";
-import LogParserWorker from "../workers/logParserWorker.ts?worker&inline";
-import { useAnalysisStore, workerParseOptions } from "../store/analysisStore";
+import LogParserWorker from "../workers/logParserWorker.ts?worker";
+import { analysisStore, workerParseOptions } from "../store/analysisStore";
 import { isTauri } from "../utils/platform";
 import { apiFromColumns } from "../wasm/decodePartial";
 import { clearNative, isNativePm2Active, reaggregatePm2Native } from "../services/nativeBridge";
@@ -65,7 +65,7 @@ function createBenchForParse(source: Pm2Bench["source"], fileName?: string, file
 }
 
 function finalizeBench(parseWallMs: number) {
-  const result = useAnalysisStore.getState().result;
+  const result = analysisStore.getState().result;
   ensureBench({
     parseWallMs,
     matched: result?.summary.matched ?? 0,
@@ -78,7 +78,7 @@ function finalizeBench(parseWallMs: number) {
 }
 
 const { clearAnalysis, setError, setParsing, setProgress, setResult, setWorkerReady, showToast } =
-  useAnalysisStore.getState();
+  analysisStore.getState();
 
 let worker: Worker | null = null;
 let resolveFn: (() => void) | null = null;
@@ -93,7 +93,7 @@ function handlePerfMessage(payload: ParsePerfStages | ReaggPerfStages) {
 function handleResultMessage(payload: WorkerResponse & { type: "RESULT" }) {
   const { apiColumns, ...rest } = payload.payload;
   setResult({ ...rest, api: apiFromColumns(apiColumns) });
-  if (useAnalysisStore.getState().isParsing) {
+  if (analysisStore.getState().isParsing) {
     setProgress({ stage: "complete", processed: 100, total: 100, percent: 100 });
     setParsing(false);
   }
@@ -249,7 +249,7 @@ export async function finishPm2Streams(
   fileCount: number,
 ): Promise<void> {
   ensureBench({ fileName, fileBytes });
-  const options = workerParseOptions(useAnalysisStore.getState().filters);
+  const options = workerParseOptions(analysisStore.getState().filters);
   await runParse({ type: "STREAMS_FINISH", payload: { options } });
   const ms = Math.round(performance.now() - streamStartedAt);
   const result = finalizeBench(ms);
@@ -261,7 +261,7 @@ export async function finishPm2Streams(
 }
 
 export async function parseFile(file: File): Promise<void> {
-  const options = workerParseOptions(useAnalysisStore.getState().filters);
+  const options = workerParseOptions(analysisStore.getState().filters);
   createBenchForParse("file", file.name, file.size);
   const t0 = performance.now();
   await runParse({ type: "PARSE_FILE", payload: { file, options } });
@@ -274,7 +274,7 @@ export async function parseFiles(files: File[]): Promise<void> {
   if (files.length === 0) return;
   if (files.length === 1) return parseFile(files[0]!);
   const totalBytes = files.reduce((acc, f) => acc + f.size, 0);
-  const options = workerParseOptions(useAnalysisStore.getState().filters);
+  const options = workerParseOptions(analysisStore.getState().filters);
   createBenchForParse("files", `${files.length} files`, totalBytes);
   const t0 = performance.now();
   await runParse({ type: "PARSE_FILES", payload: { files, options } });
@@ -286,7 +286,7 @@ export async function parseFiles(files: File[]): Promise<void> {
 }
 
 export async function parseText(text: string): Promise<void> {
-  const options = workerParseOptions(useAnalysisStore.getState().filters);
+  const options = workerParseOptions(analysisStore.getState().filters);
   createBenchForParse("text");
   const t0 = performance.now();
   await runParse({ type: "PARSE_TEXT", payload: { text, options } });
@@ -300,7 +300,7 @@ export async function reaggregate(): Promise<void> {
   if (isTauri() && isNativePm2Active()) {
     await reaggregatePm2Native();
   } else {
-    const options = workerParseOptions(useAnalysisStore.getState().filters);
+    const options = workerParseOptions(analysisStore.getState().filters);
     await runReagg({ type: "REAGGREGATE", payload: { options } });
   }
   const ms = Math.round(performance.now() - t0);
@@ -310,7 +310,7 @@ export async function reaggregate(): Promise<void> {
 }
 
 export async function resetPm2Filters(): Promise<void> {
-  useAnalysisStore.getState().resetFilters();
+  analysisStore.getState().resetFilters();
   await reaggregate();
 }
 

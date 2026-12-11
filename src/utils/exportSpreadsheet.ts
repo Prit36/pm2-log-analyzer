@@ -6,7 +6,7 @@ import type {
   LogSummary,
 } from "../parser";
 import {
-  useAnalysisStore,
+  analysisStore,
   type AnalysisFilters,
   type ApiSortKey,
   type CronSortKey,
@@ -780,7 +780,7 @@ export async function downloadExcel(
 }
 
 function resolveExportRows(
-  state: ReturnType<typeof useAnalysisStore.getState>,
+  state: ReturnType<typeof analysisStore.getState>,
   explicitApi?: AggregatedEndpoint[],
   explicitCron?: CronAggregated[],
 ) {
@@ -790,7 +790,7 @@ function resolveExportRows(
   return { api, cron };
 }
 
-function buildSourceLabel(state: ReturnType<typeof useAnalysisStore.getState>): string | null {
+function buildSourceLabel(state: ReturnType<typeof analysisStore.getState>): string | null {
   if (state.sourceKind === "file" && state.fileName) {
     return `${state.fileName}${state.fileSize != null ? ` (${formatBytes(state.fileSize)})` : ""}`;
   }
@@ -802,7 +802,7 @@ export async function exportSpreadsheetData(
   explicitApiRows?: AggregatedEndpoint[],
   explicitCronRows?: CronAggregated[],
 ) {
-  const state = useAnalysisStore.getState();
+  const state = analysisStore.getState();
   const { api, cron } = resolveExportRows(state, explicitApiRows, explicitCronRows);
   if (api.length === 0 && cron.length === 0) {
     state.showToast("Nothing to export yet");

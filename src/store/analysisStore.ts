@@ -1,4 +1,5 @@
-import { create } from "zustand";
+import { reactive } from "./reactive";
+import { createStore } from "zustand/vanilla";
 import { persist } from "zustand/middleware";
 import type {
   AggregatedEndpoint,
@@ -120,7 +121,7 @@ type AnalysisState = {
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
-export const useAnalysisStore = create<AnalysisState>()(
+export const analysisStore = createStore<AnalysisState>()(
   persist(
     (set, get) => ({
       theme: "light",
@@ -335,3 +336,5 @@ export function countActiveAnalysisFilters(filters: AnalysisFilters): number {
 }
 
 export { DEFAULT_FILTERS, EMPTY_RESULT };
+
+export const analysisState = reactive(analysisStore);

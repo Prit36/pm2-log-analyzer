@@ -4,7 +4,7 @@ import type {
   ArchiveWorkerResponse,
 } from "../workers/archiveExtractWorker";
 import { archiveSuffix, isArchiveName, isMultiFormatArchive } from "./archiveFormats";
-import ZipWorkerCtor from "../workers/zipExtractWorker.ts?worker&inline";
+import ZipWorkerCtor from "../workers/zipExtractWorker.ts?worker";
 import type {
   ExtractedArchiveResult,
   ExtractedEntryResponse,
@@ -12,9 +12,9 @@ import type {
   ZipWorkerMessage,
   ZipWorkerResponse,
 } from "../workers/zipExtractWorker";
-import { useAnalysisStore } from "../store/analysisStore";
-import { useMongoStore } from "../store/mongoStore";
-import { useNginxStore } from "../store/nginxStore";
+import { analysisStore } from "../store/analysisStore";
+import { mongoStore } from "../store/mongoStore";
+import { nginxStore } from "../store/nginxStore";
 import {
   closeNginxStream,
   finishNginxStreams,
@@ -25,7 +25,7 @@ import {
   pushNginxChunk,
   startNginxStreams,
 } from "../hooks/useNginxParserWorker";
-import { useAppModeStore } from "../store/appModeStore";
+import { appModeStore } from "../store/appModeStore";
 import {
   closePm2Stream,
   finishPm2Streams,
@@ -50,7 +50,7 @@ const {
   setProgress: setPm2Progress,
   setParsing: setPm2Parsing,
   showToast: showPm2Toast,
-} = useAnalysisStore.getState();
+} = analysisStore.getState();
 
 const {
   appendLoadedFiles: appendMongoFiles,
@@ -58,15 +58,15 @@ const {
   setProgress: setMongoProgress,
   setParsing: setMongoParsing,
   showToast: showMongoToast,
-} = useMongoStore.getState();
+} = mongoStore.getState();
 
 const {
   setParsing: setNginxParsing,
   setProgress: setNginxProgress,
   showToast: showNginxToast,
-} = useNginxStore.getState();
+} = nginxStore.getState();
 
-const { setMode } = useAppModeStore.getState();
+const { setMode } = appModeStore.getState();
 let uploadSequence = 0;
 
 function notify(message: string): void {
@@ -485,8 +485,8 @@ export async function handleLogFilesUpload(
   uploadMode: "replace" | "append" = "replace",
 ): Promise<void> {
   const loaded = () => ({
-    pm2: useAnalysisStore.getState().loadedFiles,
-    mongo: useMongoStore.getState().loadedFiles,
+    pm2: analysisStore.getState().loadedFiles,
+    mongo: mongoStore.getState().loadedFiles,
   });
   const before = loaded();
   const probes = await Promise.all(files.map((file) => probeUpload(file)));
@@ -553,7 +553,7 @@ async function importLogFiles(
 
   const rawFiles = probes.filter((probe) => !probe.archive).map((probe) => probe.file);
   const categories = new Map(probes.map((probe) => [probe.file, probe.category]));
-  const activeMode = useAppModeStore.getState().mode;
+  const activeMode = appModeStore.getState().mode;
 
   if (archives.length === 0) {
     const pm2Files: File[] = [];

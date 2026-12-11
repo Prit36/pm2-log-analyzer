@@ -8,7 +8,7 @@ import type {
   NginxShardSource,
   NginxStreamPiece,
 } from "./nginxShardWorker";
-import NginxShardWorker from "./nginxShardWorker.ts?worker&inline";
+import NginxShardWorker from "./nginxShardWorker.ts?worker";
 
 export type NginxInput =
   | { kind: "file"; file: File }

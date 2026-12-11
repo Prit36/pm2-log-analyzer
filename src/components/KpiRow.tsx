@@ -1,5 +1,5 @@
-import { useShallow } from "zustand/react/shallow";
-import { EMPTY_HOURLY, useAnalysisStore } from "../store/analysisStore";
+import { For, Show } from "solid-js";
+import { EMPTY_HOURLY, analysisState } from "../store/analysisStore";
 import { formatMs, formatNum } from "../utils/format";
 import { cn } from "../utils/cn";
 import { Sparkline } from "./ui/primitives";
@@ -28,15 +28,16 @@ function pct(n: number, total: number): string {
 
 /** Headline numbers, each with the hour-of-day shape behind it. */
 export function KpiRow() {
-  const { summary, endpoints, hourly, cron } = useAnalysisStore(
-    useShallow((s) => ({
-      summary: s.result?.summary,
-      endpoints: s.result?.api.length ?? 0,
-      hourly: s.result?.hourlyStats ?? EMPTY_HOURLY,
-      cron: s.result?.cronSummary,
-    })),
+  return (
+    <Show when={analysisState.result}>{(result) => <Tiles tiles={tilesFor(result())} />}</Show>
   );
-  if (!summary) return null;
+}
+
+function tilesFor(result: NonNullable<typeof analysisState.result>): Tile[] {
+  const summary = result.summary;
+  const endpoints = result.api.length;
+  const hourly = result.hourlyStats ?? EMPTY_HOURLY;
+  const cron = result.cronSummary;
 
   const rate = summary.matched > 0 ? summary.errors / summary.matched : 0;
   const tiles: Tile[] = [
@@ -82,46 +83,47 @@ export function KpiRow() {
     });
   }
 
+  return tiles;
+}
+
+function Tiles(props: { tiles: Tile[] }) {
   return (
     <section
       data-testid="kpi-row"
       aria-label="Summary"
-      className={cn(
+      class={cn(
         "grid grid-cols-2 gap-3",
-        tiles.length === 5 ? "md:grid-cols-3 xl:grid-cols-5" : "md:grid-cols-4",
+        props.tiles.length === 5 ? "md:grid-cols-3 xl:grid-cols-5" : "md:grid-cols-4",
       )}
     >
-      {tiles.map((t) => (
-        <div
-          key={t.label}
-          className="flex min-w-0 flex-col rounded-xl border border-slate-200 bg-white px-3.5 pt-2.5 pb-1.5 dark:border-slate-800 dark:bg-slate-900"
-        >
-          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">{t.label}</span>
-          <span
-            className={cn(
-              "mt-1 font-mono-data text-2xl font-semibold tracking-tight tabular-nums text-slate-900 dark:text-white",
-              t.tone,
-            )}
-          >
-            {t.value}
-          </span>
-          <span className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
-            {t.detail}
-          </span>
-          <div className="mt-auto pt-1">
-            {t.trend && t.trendStroke && t.trendFill ? (
-              <Sparkline
-                values={t.trend}
-                strokeClass={t.trendStroke}
-                fillClass={t.trendFill}
-                className="h-6"
-              />
-            ) : (
-              <div className="h-6" />
-            )}
+      <For each={props.tiles}>
+        {(t) => (
+          <div class="flex min-w-0 flex-col rounded-xl border border-slate-200 bg-white px-3.5 pt-2.5 pb-1.5 dark:border-slate-800 dark:bg-slate-900">
+            <span class="text-xs font-medium text-slate-500 dark:text-slate-400">{t.label}</span>
+            <span
+              class={cn(
+                "mt-1 font-mono-data text-2xl font-semibold tracking-tight tabular-nums text-slate-900 dark:text-white",
+                t.tone,
+              )}
+            >
+              {t.value}
+            </span>
+            <span class="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+              {t.detail}
+            </span>
+            <div class="mt-auto pt-1">
+              <Show when={t.trend && t.trendStroke && t.trendFill} fallback={<div class="h-6" />}>
+                <Sparkline
+                  values={t.trend ?? []}
+                  strokeClass={t.trendStroke ?? ""}
+                  fillClass={t.trendFill ?? ""}
+                  class="h-6"
+                />
+              </Show>
+            </div>
           </div>
-        </div>
-      ))}
+        )}
+      </For>
     </section>
   );
 }

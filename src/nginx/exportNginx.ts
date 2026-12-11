@@ -1,11 +1,11 @@
 import type ExcelJS from "exceljs";
-import { useNginxStore } from "../store/nginxStore";
+import { nginxStore } from "../store/nginxStore";
 import { getNginxExportResult } from "../hooks/useNginxParserWorker";
 import type { NginxBreakdown, NginxHotspot, NginxLatency, NginxTimeBucket } from "./types";
-import { countryName, useIpInfoStore } from "./ipLookup";
+import { countryName, ipInfoStore } from "./ipLookup";
 import { agentKindLabel, parseUserAgent } from "./userAgent";
 
-const { showToast } = useNginxStore.getState();
+const { showToast } = nginxStore.getState();
 const HEADER_ROW = 4;
 const COUNT_FMT = "#,##0";
 const MS_FMT = '#,##0.00" ms"';
@@ -187,7 +187,7 @@ function hotspotRows(rows: NginxHotspot[], measured: boolean): ExportCell[][] {
 }
 
 export async function exportNginxSpreadsheet(): Promise<void> {
-  const snapshot = useNginxStore.getState();
+  const snapshot = nginxStore.getState();
   if (!snapshot.result || snapshot.isParsing || exporting) return;
   exporting = true;
   showToast("Preparing Nginx spreadsheet…");
@@ -348,7 +348,7 @@ export async function exportNginxSpreadsheet(): Promise<void> {
     const coverage = (rows: NginxBreakdown[], distinct: number) =>
       `${rows.length} of ${distinct} values · ${rows.reduce((sum, row) => sum + row.count, 0).toLocaleString()} of ${s.count.toLocaleString()} matching requests · Top 100 by requests`;
     // Locations already resolved on the Clients tab; export never starts new lookups.
-    const { infos } = useIpInfoStore.getState();
+    const { infos } = ipInfoStore.getState();
     addSheet(
       workbook,
       "Clients",

@@ -5,11 +5,11 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { isTauri } from "../utils/platform";
 import { LATENCY_BIN_COUNT } from "../utils/latencyBins";
 import type { AggregatedResult } from "../parser/types";
-import { useAnalysisStore, workerParseOptions } from "../store/analysisStore";
-import { useMongoStore } from "../store/mongoStore";
-import { useAppModeStore } from "../store/appModeStore";
+import { analysisStore, workerParseOptions } from "../store/analysisStore";
+import { mongoStore } from "../store/mongoStore";
+import { appModeStore } from "../store/appModeStore";
 import type { MongoAggregationResult } from "../mongo/types";
-import { useNginxStore } from "../store/nginxStore";
+import { nginxStore } from "../store/nginxStore";
 import type { NginxFilters, NginxResult } from "../nginx/types";
 
 /**
@@ -146,7 +146,7 @@ const {
   setLoadedFiles: setNginxFiles,
   setSourcePaste: setNginxSourcePaste,
   clearAnalysis: clearNginxAnalysis,
-} = useNginxStore.getState();
+} = nginxStore.getState();
 
 export function isNativePm2Active(): boolean {
   return nativePm2Active;
@@ -177,7 +177,7 @@ export async function parseNginxTextNative(text: string): Promise<void> {
     if (seq !== nginxRequestSeq) return;
     const response = await invoke<NginxNativeResult>("ingest_nginx_text", {
       text,
-      options: useNginxStore.getState().filters,
+      options: nginxStore.getState().filters,
     });
     if (seq !== nginxRequestSeq) return;
     const result = await readPayload<NginxResult>(response.payload);
@@ -187,7 +187,7 @@ export async function parseNginxTextNative(text: string): Promise<void> {
     setNginxSourcePaste();
     setNginxParsing(false);
     setNginxProgress({ stage: "complete", processed: 100, total: 100, percent: 100 });
-    useAppModeStore.getState().setMode("nginx");
+    appModeStore.getState().setMode("nginx");
     await waitForFirstPaint('[data-testid="nginx-kpi-row"]');
     if (seq !== nginxRequestSeq) return;
     const readyMs = performance.now() - started;
@@ -218,7 +218,7 @@ export async function reaggregateNginxNative(): Promise<void> {
   const seq = ++nginxRequestSeq;
   try {
     const result = await invoke<Pm2ReaggNativeResult>("reaggregate_nginx", {
-      options: useNginxStore.getState().filters,
+      options: nginxStore.getState().filters,
     });
     if (seq !== nginxRequestSeq) return;
     const payload = await readPayload<NginxResult>(result.payload);
@@ -279,8 +279,8 @@ export async function pickNativeDirectory(): Promise<string | null> {
 }
 
 export async function reaggregatePm2Native(): Promise<void> {
-  const { setResult, setError } = useAnalysisStore.getState();
-  const options = workerParseOptions(useAnalysisStore.getState().filters);
+  const { setResult, setError } = analysisStore.getState();
+  const options = workerParseOptions(analysisStore.getState().filters);
   const seq = ++pm2RequestSeq;
 
   try {
@@ -302,7 +302,7 @@ interface MongoReaggNativeResult {
 }
 
 export async function reaggregateMongoNative(): Promise<void> {
-  const { setResult, setError, filters } = useMongoStore.getState();
+  const { setResult, setError, filters } = mongoStore.getState();
   const seq = ++mongoRequestSeq;
 
   try {
@@ -342,8 +342,8 @@ export async function handleNativePathsUpload(
   uploadMode: "replace" | "append" = "replace",
 ): Promise<void> {
   const startedAt = performance.now();
-  const pm2Options = workerParseOptions(useAnalysisStore.getState().filters);
-  const mongoFilters = useMongoStore.getState().filters;
+  const pm2Options = workerParseOptions(analysisStore.getState().filters);
+  const mongoFilters = mongoStore.getState().filters;
   const mongoOptions = {
     op: mongoFilters.operation,
     planFilter:
@@ -367,7 +367,7 @@ export async function handleNativePathsUpload(
     showToast: showPm2Toast,
     appendLoadedFiles: appendPm2Files,
     setLoadedFiles: setPm2Files,
-  } = useAnalysisStore.getState();
+  } = analysisStore.getState();
 
   const {
     setParsing: setMongoParsing,
@@ -377,9 +377,9 @@ export async function handleNativePathsUpload(
     showToast: showMongoToast,
     appendLoadedFiles: appendMongoFiles,
     setLoadedFiles: setMongoFiles,
-  } = useMongoStore.getState();
+  } = mongoStore.getState();
 
-  const { setMode } = useAppModeStore.getState();
+  const { setMode } = appModeStore.getState();
 
   const pm2Seq = ++pm2RequestSeq;
   const mongoSeq = ++mongoRequestSeq;
@@ -424,7 +424,7 @@ export async function handleNativePathsUpload(
       paths,
       pm2Options,
       mongoOptions,
-      nginxOptions: useNginxStore.getState().filters,
+      nginxOptions: nginxStore.getState().filters,
       uploadMode,
     });
     const invokeMs = performance.now() - t0;
@@ -544,7 +544,7 @@ export async function handleNativePathsUpload(
       res.nginx ? "nginx" : null,
     ].filter(Boolean);
     if (populatedModes.length > 1) {
-      if (!populatedModes.includes(useAppModeStore.getState().mode)) {
+      if (!populatedModes.includes(appModeStore.getState().mode)) {
         setMode(res.nginx ? "nginx" : res.mongo ? "mongo" : "pm2");
       }
     } else if (res.nginx && nginxSeq === nginxRequestSeq) {
@@ -555,7 +555,7 @@ export async function handleNativePathsUpload(
       setMode("pm2");
     }
 
-    const mode = useAppModeStore.getState().mode;
+    const mode = appModeStore.getState().mode;
     await waitForFirstPaint(
       mode === "nginx"
         ? '[data-testid="nginx-kpi-row"]'

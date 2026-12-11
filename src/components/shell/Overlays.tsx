@@ -1,11 +1,13 @@
-import { useState, type DragEvent } from "react";
-import { FilePlus2, Menu as MenuIcon, RefreshCw, X } from "lucide-react";
-import { useAppModeStore, type AppMode } from "../../store/appModeStore";
-import { useAnalysisStore } from "../../store/analysisStore";
-import { useMongoStore } from "../../store/mongoStore";
-import { useNginxStore } from "../../store/nginxStore";
+import { createSignal, For, onSettled, Show } from "solid-js";
+import { Dynamic } from "@solidjs/web";
+import { FilePlus2, Menu as MenuIcon, RefreshCw, X } from "@lucide/solid";
+import { appModeState, appModeStore, type AppMode } from "../../store/appModeStore";
+import { analysisState } from "../../store/analysisStore";
+import { mongoState } from "../../store/mongoStore";
+import { nginxState } from "../../store/nginxStore";
 import { ARCHIVE_ACCEPT } from "../../utils/archiveFormats";
 import { formatBytes } from "../../utils/format";
+import { ariaBool } from "../../utils/aria";
 import { cn } from "../../utils/cn";
 import { MODE_THEME, MODES } from "../ui/theme";
 import { buttonClass, inputClass, solidButtonBase } from "../ui/primitives";
@@ -20,7 +22,7 @@ import {
   type UploadMode,
 } from "./actions";
 
-const { setMode } = useAppModeStore.getState();
+const { setMode } = appModeStore.getState();
 
 const ACCEPT = {
   pm2:
@@ -36,123 +38,112 @@ const INPUT_IDS = {
   nginx: { file: "nginx-file-input", folder: "nginx-folder-input" },
 } satisfies Record<AppMode, { file: string; folder: string }>;
 
+const MODE_STATE = { pm2: analysisState, mongo: mongoState, nginx: nginxState } as const;
+
 /** Hidden pickers for the current mode; test ids match the bench scripts. */
-export function FileInputs({ mode }: { mode: AppMode }) {
+export function FileInputs() {
+  const mode = () => appModeState.mode;
   return (
-    <div key={mode} className="hidden">
+    <div class="hidden">
       <input
         ref={bindFileInput}
         type="file"
         multiple
-        accept={ACCEPT[mode]}
-        data-testid={INPUT_IDS[mode].file}
+        accept={ACCEPT[mode()]}
+        data-testid={INPUT_IDS[mode()].file}
         onChange={onFilesChosen}
       />
       <input
         ref={bindFolderInput}
         type="file"
         multiple
-        accept={ACCEPT[mode]}
-        data-testid={INPUT_IDS[mode].folder}
+        accept={ACCEPT[mode()]}
+        data-testid={INPUT_IDS[mode()].folder}
         onChange={onFilesChosen}
       />
     </div>
   );
 }
 
-function useCurrentHasData(mode: AppMode): boolean {
-  const pm2 = useAnalysisStore((s) => s.hasData);
-  const mongo = useMongoStore((s) => s.hasData);
-  const nginx = useNginxStore((s) => s.hasData);
-  return mode === "pm2" ? pm2 : mode === "mongo" ? mongo : nginx;
-}
+type Zone = { mode: UploadMode; title: string; detail: string; Icon: typeof FilePlus2 };
+
+const LOADED_ZONES: Zone[] = [
+  {
+    mode: "append",
+    title: "Add to current analysis",
+    detail: "Merge with the logs already loaded",
+    Icon: FilePlus2,
+  },
+  {
+    mode: "replace",
+    title: "Replace current analysis",
+    detail: "Start over with only these files",
+    Icon: RefreshCw,
+  },
+];
+const EMPTY_ZONES: Zone[] = [
+  {
+    mode: "replace",
+    title: "Drop to analyze",
+    detail: "Logs, folders and archives. PM2, MongoDB and Nginx logs are detected automatically.",
+    Icon: FilePlus2,
+  },
+];
 
 /** Full-window drop target. With data loaded, the user picks add vs replace by where they drop. */
-export function DropOverlay({ onDone }: { onDone: () => void }) {
-  const mode = useAppModeStore((s) => s.mode);
-  const hasData = useCurrentHasData(mode);
-  const [over, setOver] = useState<UploadMode | null>(null);
-  const theme = MODE_THEME[mode];
-
-  const zone = (target: UploadMode) => ({
-    onDragOver: (e: DragEvent) => {
-      e.preventDefault();
-      e.dataTransfer.dropEffect = "copy";
-      setOver(target);
-    },
-    onDrop: (e: DragEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const files = Array.from(e.dataTransfer.files);
-      onDone();
-      void uploadFiles(files, target);
-    },
-  });
-
-  const zones: { mode: UploadMode; title: string; detail: string; Icon: typeof FilePlus2 }[] =
-    hasData
-      ? [
-          {
-            mode: "append",
-            title: "Add to current analysis",
-            detail: "Merge with the logs already loaded",
-            Icon: FilePlus2,
-          },
-          {
-            mode: "replace",
-            title: "Replace current analysis",
-            detail: "Start over with only these files",
-            Icon: RefreshCw,
-          },
-        ]
-      : [
-          {
-            mode: "replace",
-            title: "Drop to analyze",
-            detail:
-              "Logs, folders and archives. PM2, MongoDB and Nginx logs are detected automatically.",
-            Icon: FilePlus2,
-          },
-        ];
+export function DropOverlay(props: { onDone: () => void }) {
+  const [over, setOver] = createSignal<UploadMode | null>(null);
+  const theme = () => MODE_THEME[appModeState.mode];
+  const zones = () => (MODE_STATE[appModeState.mode].hasData ? LOADED_ZONES : EMPTY_ZONES);
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 p-6 backdrop-blur-sm"
+      class="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 p-6 backdrop-blur-sm"
       onDragOver={(e) => e.preventDefault()}
       onDragLeave={(e) => {
-        if (e.relatedTarget === null) onDone();
+        if (e.relatedTarget === null) props.onDone();
       }}
       onDrop={(e) => {
         e.preventDefault();
-        onDone();
+        props.onDone();
       }}
     >
-      <div className={cn("grid w-full max-w-3xl gap-4", zones.length > 1 && "sm:grid-cols-2")}>
-        {zones.map((z) => (
-          <div
-            key={z.mode}
-            {...zone(z.mode)}
-            onDragLeave={() => setOver(null)}
-            className={cn(
-              "flex min-h-56 flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed bg-white/95 p-8 text-center transition-all dark:bg-slate-900/95",
-              over === z.mode
-                ? "scale-[1.02] border-current shadow-2xl " + theme.text
-                : "border-slate-300 dark:border-slate-600",
-            )}
-          >
-            <span
-              className={cn("flex size-12 items-center justify-center rounded-full", theme.soft)}
+      <div class={cn("grid w-full max-w-3xl gap-4", zones().length > 1 && "sm:grid-cols-2")}>
+        <For each={zones()}>
+          {(z) => (
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+                setOver(z.mode);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const files = Array.from(e.dataTransfer?.files ?? []);
+                props.onDone();
+                void uploadFiles(files, z.mode);
+              }}
+              onDragLeave={() => setOver(null)}
+              class={cn(
+                "flex min-h-56 flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed bg-white/95 p-8 text-center transition-all dark:bg-slate-900/95",
+                over() === z.mode
+                  ? "scale-[1.02] border-current shadow-2xl " + theme().text
+                  : "border-slate-300 dark:border-slate-600",
+              )}
             >
-              <z.Icon className="size-6" aria-hidden />
-            </span>
-            <span className="text-base font-semibold text-slate-900 dark:text-white">
-              {z.title}
-            </span>
-            <span className="max-w-xs text-[13px] text-slate-500 dark:text-slate-400">
-              {z.detail}
-            </span>
-          </div>
-        ))}
+              <span
+                class={cn("flex size-12 items-center justify-center rounded-full", theme().soft)}
+              >
+                <z.Icon class="size-6" aria-hidden="true" />
+              </span>
+              <span class="text-base font-semibold text-slate-900 dark:text-white">{z.title}</span>
+              <span class="max-w-xs text-[13px] text-slate-500 dark:text-slate-400">
+                {z.detail}
+              </span>
+            </div>
+          )}
+        </For>
       </div>
     </div>
   );
@@ -166,24 +157,25 @@ const PASTE_HINT = {
     '203.0.113.7 - - [13/Oct/2026:12:33:59 +0400] "GET /api/health HTTP/1.1" 200 42 "-" "curl/8.5" rt=0.012',
 } satisfies Record<AppMode, string>;
 
-function usePasteOpen(mode: AppMode): boolean {
-  const pm2 = useAnalysisStore((s) => s.pasteOpen);
-  const mongo = useMongoStore((s) => s.pasteOpen);
-  const nginx = useNginxStore((s) => s.pasteOpen);
-  return mode === "pm2" ? pm2 : mode === "mongo" ? mongo : nginx;
+export function PasteDialog() {
+  return (
+    <Show when={MODE_STATE[appModeState.mode].pasteOpen}>
+      <PasteDialogBody />
+    </Show>
+  );
 }
 
-export function PasteDialog() {
-  const mode = useAppModeStore((s) => s.mode);
-  const open = usePasteOpen(mode);
-  const [text, setText] = useState("");
-  if (!open) return null;
-  const theme = MODE_THEME[mode];
-  const size = new Blob([text]).size;
+function PasteDialogBody() {
+  const [text, setText] = createSignal("");
+  const mode = () => appModeState.mode;
+  const theme = () => MODE_THEME[mode()];
+  const size = () => new Blob([text()]).size;
+  let area: HTMLTextAreaElement | undefined;
+  onSettled(() => area?.focus());
 
   return (
     <div
-      className="fixed inset-0 z-[55] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
+      class="fixed inset-0 z-[55] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
       onKeyDown={(e) => {
         if (e.key === "Escape") openPaste(false);
       }}
@@ -192,72 +184,67 @@ export function PasteDialog() {
         role="dialog"
         aria-modal="true"
         aria-labelledby="paste-title"
-        className="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+        class="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
       >
-        <div className="flex items-center gap-3 border-b border-slate-100 px-5 py-4 dark:border-slate-800">
-          <span className={cn("flex size-8 items-center justify-center rounded-lg", theme.soft)}>
-            <theme.Icon className="size-4" aria-hidden />
+        <div class="flex items-center gap-3 border-b border-slate-100 px-5 py-4 dark:border-slate-800">
+          <span class={cn("flex size-8 items-center justify-center rounded-lg", theme().soft)}>
+            <Dynamic component={theme().Icon} class="size-4" aria-hidden="true" />
           </span>
-          <div className="min-w-0">
-            <h2
-              id="paste-title"
-              className="text-[15px] font-semibold text-slate-900 dark:text-white"
-            >
-              Paste {theme.label} log lines
+          <div class="min-w-0">
+            <h2 id="paste-title" class="text-[15px] font-semibold text-slate-900 dark:text-white">
+              Paste {theme().label} log lines
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Replaces the current {theme.short} analysis · up to {formatBytes(PASTE_LIMIT_BYTES)} ·
-              not saved anywhere
+            <p class="text-xs text-slate-500 dark:text-slate-400">
+              Replaces the current {theme().short} analysis · up to {formatBytes(PASTE_LIMIT_BYTES)}{" "}
+              · not saved anywhere
             </p>
           </div>
           <button
             type="button"
             onClick={() => openPaste(false)}
             aria-label="Close"
-            className="ml-auto rounded-md p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            class="ml-auto rounded-md p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
           >
-            <X className="size-4" aria-hidden />
+            <X class="size-4" aria-hidden="true" />
           </button>
         </div>
-        <div className="flex min-h-0 flex-1 flex-col gap-2 p-5">
+        <div class="flex min-h-0 flex-1 flex-col gap-2 p-5">
           <textarea
-            autoFocus
-            data-testid={mode === "nginx" ? "nginx-paste" : undefined}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
+            ref={(el) => {
+              area = el;
+            }}
+            data-testid={mode() === "nginx" ? "nginx-paste" : undefined}
+            value={text()}
+            onInput={(e) => setText(e.currentTarget.value)}
             rows={12}
-            placeholder={PASTE_HINT[mode]}
-            className={cn(
+            placeholder={PASTE_HINT[mode()]}
+            class={cn(
               inputClass,
-              theme.ring,
+              theme().ring,
               "h-auto min-h-60 w-full resize-y py-2 font-mono-data text-xs leading-relaxed",
             )}
           />
         </div>
-        <div className="flex items-center gap-2 border-t border-slate-100 px-5 py-3 dark:border-slate-800">
+        <div class="flex items-center gap-2 border-t border-slate-100 px-5 py-3 dark:border-slate-800">
           <span
-            className={cn(
+            class={cn(
               "text-xs tabular-nums",
-              size > PASTE_LIMIT_BYTES ? "text-rose-600 dark:text-rose-400" : "text-slate-500",
+              size() > PASTE_LIMIT_BYTES ? "text-rose-600 dark:text-rose-400" : "text-slate-500",
             )}
           >
-            {text ? formatBytes(size) : ""}
+            {text() ? formatBytes(size()) : ""}
           </span>
-          <button
-            type="button"
-            onClick={() => openPaste(false)}
-            className={cn(buttonClass, "ml-auto")}
-          >
+          <button type="button" onClick={() => openPaste(false)} class={cn(buttonClass, "ml-auto")}>
             Cancel
           </button>
           <button
             type="button"
-            data-testid={mode === "nginx" ? "nginx-analyze-paste" : undefined}
-            disabled={!text.trim()}
+            data-testid={mode() === "nginx" ? "nginx-analyze-paste" : undefined}
+            disabled={!text().trim()}
             onClick={() => {
-              if (submitPaste(mode, text)) setText("");
+              if (submitPaste(mode(), text())) setText("");
             }}
-            className={cn(solidButtonBase, theme.solid)}
+            class={cn(solidButtonBase, theme().solid)}
           >
             Analyze
           </button>
@@ -267,64 +254,62 @@ export function PasteDialog() {
   );
 }
 
-export function MobileBar({ onMenu }: { onMenu: () => void }) {
-  const mode = useAppModeStore((s) => s.mode);
-  const loaded = {
-    pm2: useAnalysisStore((s) => s.hasData),
-    mongo: useMongoStore((s) => s.hasData),
-    nginx: useNginxStore((s) => s.hasData),
-  };
+export function MobileBar(props: { onMenu: () => void }) {
   return (
-    <div className="sticky top-0 z-30 flex h-12 shrink-0 items-center gap-2 border-b border-slate-200 bg-white/90 px-2 backdrop-blur lg:hidden dark:border-slate-800 dark:bg-slate-950/90">
+    <div class="sticky top-0 z-30 flex h-12 shrink-0 items-center gap-2 border-b border-slate-200 bg-white/90 px-2 backdrop-blur lg:hidden dark:border-slate-800 dark:bg-slate-950/90">
       <button
         type="button"
-        onClick={onMenu}
+        onClick={() => props.onMenu()}
         aria-label="Open menu"
-        className="rounded-md p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+        class="rounded-md p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
       >
-        <MenuIcon className="size-5" aria-hidden />
+        <MenuIcon class="size-5" aria-hidden="true" />
       </button>
-      <div className="flex flex-1 justify-center gap-1 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800">
-        {MODES.map((m) => {
-          const theme = MODE_THEME[m];
-          return (
-            <button
-              key={m}
-              type="button"
-              aria-pressed={mode === m}
-              onClick={() => setMode(m)}
-              className={cn(
-                "relative flex flex-1 items-center justify-center gap-1.5 rounded-md py-1 text-xs font-semibold",
-                mode === m ? theme.segActive : "text-slate-600 dark:text-slate-400",
-              )}
-            >
-              <theme.Icon className="size-3.5" aria-hidden />
-              {theme.short}
-              {loaded[m] && mode !== m && (
-                <span className={cn("size-1.5 rounded-full", theme.dot)} aria-hidden />
-              )}
-            </button>
-          );
-        })}
+      <div class="flex flex-1 justify-center gap-1 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800">
+        <For each={MODES}>
+          {(m) => {
+            const theme = MODE_THEME[m];
+            const active = () => appModeState.mode === m;
+            return (
+              <button
+                type="button"
+                aria-pressed={ariaBool(active())}
+                onClick={() => setMode(m)}
+                class={cn(
+                  "relative flex flex-1 items-center justify-center gap-1.5 rounded-md py-1 text-xs font-semibold",
+                  active() ? theme.segActive : "text-slate-600 dark:text-slate-400",
+                )}
+              >
+                <theme.Icon class="size-3.5" aria-hidden="true" />
+                {theme.short}
+                <Show when={MODE_STATE[m].hasData && !active()}>
+                  <span class={cn("size-1.5 rounded-full", theme.dot)} aria-hidden="true" />
+                </Show>
+              </button>
+            );
+          }}
+        </For>
       </div>
     </div>
   );
 }
 
 export function Toast() {
-  const mode = useAppModeStore((s) => s.mode);
-  const pm2 = useAnalysisStore((s) => s.toast);
-  const mongo = useMongoStore((s) => s.toast);
-  const nginx = useNginxStore((s) => s.toast);
-  const toast = mode === "nginx" ? nginx : mode === "mongo" ? (mongo ?? pm2) : (pm2 ?? mongo);
-  if (!toast) return null;
+  const toast = () => {
+    const mode = appModeState.mode;
+    const pm2 = analysisState.toast;
+    const mongo = mongoState.toast;
+    return mode === "nginx" ? nginxState.toast : mode === "mongo" ? (mongo ?? pm2) : (pm2 ?? mongo);
+  };
   return (
-    <div
-      role="status"
-      data-testid="toast"
-      className="fixed inset-x-4 bottom-4 z-[70] rounded-lg bg-slate-900 px-4 py-2.5 text-[13px] font-medium text-white shadow-xl sm:inset-x-auto sm:right-5 sm:bottom-5 sm:max-w-sm dark:bg-white dark:text-slate-900"
-    >
-      {toast}
-    </div>
+    <Show when={toast()}>
+      <div
+        role="status"
+        data-testid="toast"
+        class="fixed inset-x-4 bottom-4 z-[70] rounded-lg bg-slate-900 px-4 py-2.5 text-[13px] font-medium text-white shadow-xl sm:inset-x-auto sm:right-5 sm:bottom-5 sm:max-w-sm dark:bg-white dark:text-slate-900"
+      >
+        {toast()}
+      </div>
+    </Show>
   );
 }

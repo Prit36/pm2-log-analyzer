@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { useAppModeStore } from "./store/appModeStore";
+import { createSignal, Match, Show, Switch } from "solid-js";
+import { appModeState } from "./store/appModeStore";
 import { isTauri } from "./utils/platform";
 import { Sidebar } from "./components/shell/Sidebar";
 import {
@@ -14,35 +14,40 @@ import { MongoAppView } from "./components/mongo/MongoAppView";
 import { NginxAppView } from "./components/nginx/NginxAppView";
 
 export function App() {
-  const mode = useAppModeStore((s) => s.mode);
-  const [navOpen, setNavOpen] = useState(false);
-  const [dragging, setDragging] = useState(false);
+  const [navOpen, setNavOpen] = createSignal(false);
+  const [dragging, setDragging] = createSignal(false);
 
   return (
     <div
-      className="flex h-full"
+      class="flex h-full"
       onDragEnter={(e) => {
         // Tauri delivers file drops natively (disk paths, zero copy).
-        if (!isTauri() && e.dataTransfer.types.includes("Files")) setDragging(true);
+        if (!isTauri() && e.dataTransfer?.types.includes("Files")) setDragging(true);
       }}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => e.preventDefault()}
     >
-      <Sidebar open={navOpen} onClose={() => setNavOpen(false)} />
-      <div className="flex min-w-0 flex-1 flex-col">
+      <Sidebar open={navOpen()} onClose={() => setNavOpen(false)} />
+      <div class="flex min-w-0 flex-1 flex-col">
         <MobileBar onMenu={() => setNavOpen(true)} />
-        <main id="main" className="min-h-0 flex-1 overflow-y-auto">
-          {mode === "mongo" ? (
-            <MongoAppView />
-          ) : mode === "nginx" ? (
-            <NginxAppView />
-          ) : (
-            <Pm2AppView />
-          )}
+        <main id="main" class="min-h-0 flex-1 overflow-y-auto">
+          <Switch>
+            <Match when={appModeState.mode === "mongo"}>
+              <MongoAppView />
+            </Match>
+            <Match when={appModeState.mode === "nginx"}>
+              <NginxAppView />
+            </Match>
+            <Match when={appModeState.mode === "pm2"}>
+              <Pm2AppView />
+            </Match>
+          </Switch>
         </main>
       </div>
-      {dragging && <DropOverlay onDone={() => setDragging(false)} />}
-      <FileInputs mode={mode} />
+      <Show when={dragging()}>
+        <DropOverlay onDone={() => setDragging(false)} />
+      </Show>
+      <FileInputs />
       <PasteDialog />
       <Toast />
     </div>

@@ -1,6 +1,6 @@
 import type { MongoWorkerMessage, MongoWorkerResponse } from "../workers/mongoParserWorker";
-import MongoParserWorker from "../workers/mongoParserWorker.ts?worker&inline";
-import { useMongoStore } from "../store/mongoStore";
+import MongoParserWorker from "../workers/mongoParserWorker.ts?worker";
+import { mongoStore } from "../store/mongoStore";
 import { isTauri } from "../utils/platform";
 import { clearNative, isNativeMongoActive, reaggregateMongoNative } from "../services/nativeBridge";
 
@@ -45,7 +45,7 @@ function ensureMongoBench(partial?: Partial<MongoBench>): MongoBench {
 }
 
 const { clearAnalysis, setError, setParsing, setProgress, setResult, setWorkerReady, showToast } =
-  useMongoStore.getState();
+  mongoStore.getState();
 
 let worker: Worker | null = null;
 let resolveFn: (() => void) | null = null;
@@ -53,7 +53,7 @@ let rejectFn: ((reason: Error) => void) | null = null;
 
 function handleResultMessage(payload: Extract<MongoWorkerResponse, { type: "RESULT" }>) {
   setResult(payload.payload);
-  if (useMongoStore.getState().isParsing) {
+  if (mongoStore.getState().isParsing) {
     setProgress({ stage: "complete", processed: 100, total: 100, percent: 100 });
     setParsing(false);
   }
@@ -130,7 +130,7 @@ export function runMongoReagg(message: MongoWorkerMessage): Promise<void> {
 }
 
 export async function parseMongoFile(file: File): Promise<void> {
-  const filters = useMongoStore.getState().filters;
+  const filters = mongoStore.getState().filters;
   ensureMongoBench({
     at: new Date().toISOString(),
     source: "file",
@@ -142,7 +142,7 @@ export async function parseMongoFile(file: File): Promise<void> {
   const t0 = performance.now();
   await runMongoParse({ type: "PARSE_FILE", payload: { file, filters } });
   const ms = Math.round(performance.now() - t0);
-  const result = useMongoStore.getState().result;
+  const result = mongoStore.getState().result;
   const count = result?.summary.slowQueryCount ?? 0;
   const collscans = result?.summary.collscanCount ?? 0;
   ensureMongoBench({
@@ -161,7 +161,7 @@ export async function parseMongoFile(file: File): Promise<void> {
 export async function parseMongoFiles(files: File[]): Promise<void> {
   if (files.length === 0) return;
   if (files.length === 1) return parseMongoFile(files[0]!);
-  const filters = useMongoStore.getState().filters;
+  const filters = mongoStore.getState().filters;
   const totalBytes = files.reduce((acc, f) => acc + f.size, 0);
   ensureMongoBench({
     at: new Date().toISOString(),
@@ -174,7 +174,7 @@ export async function parseMongoFiles(files: File[]): Promise<void> {
   const t0 = performance.now();
   await runMongoParse({ type: "PARSE_FILES", payload: { files, filters } });
   const ms = Math.round(performance.now() - t0);
-  const result = useMongoStore.getState().result;
+  const result = mongoStore.getState().result;
   const count = result?.summary.slowQueryCount ?? 0;
   const collscans = result?.summary.collscanCount ?? 0;
   ensureMongoBench({
@@ -237,11 +237,11 @@ export function closeMongoSource(sourceId: number, size: number): void {
 }
 
 export async function finishMongoStreams(fileCount: number, fileBytes: number): Promise<void> {
-  const filters = useMongoStore.getState().filters;
+  const filters = mongoStore.getState().filters;
   ensureMongoBench({ fileName: `${fileCount} files`, fileBytes });
   await runMongoParse({ type: "STREAMS_FINISH", payload: { filters } });
   const ms = Math.round(performance.now() - streamStartedAt);
-  const result = useMongoStore.getState().result;
+  const result = mongoStore.getState().result;
   const count = result?.summary.slowQueryCount ?? 0;
   ensureMongoBench({
     parseWallMs: ms,
@@ -259,7 +259,7 @@ export async function finishMongoStreams(fileCount: number, fileBytes: number): 
 }
 
 export async function parseMongoText(text: string): Promise<void> {
-  const filters = useMongoStore.getState().filters;
+  const filters = mongoStore.getState().filters;
   ensureMongoBench({
     at: new Date().toISOString(),
     source: "paste",
@@ -270,7 +270,7 @@ export async function parseMongoText(text: string): Promise<void> {
   const t0 = performance.now();
   await runMongoParse({ type: "PARSE_TEXT", payload: { text, filters } });
   const ms = Math.round(performance.now() - t0);
-  const result = useMongoStore.getState().result;
+  const result = mongoStore.getState().result;
   const count = result?.summary.slowQueryCount ?? 0;
   const collscans = result?.summary.collscanCount ?? 0;
   ensureMongoBench({
@@ -289,7 +289,7 @@ export async function reaggregateMongo(): Promise<void> {
   if (isTauri() && isNativeMongoActive()) {
     await reaggregateMongoNative();
   } else {
-    const filters = useMongoStore.getState().filters;
+    const filters = mongoStore.getState().filters;
     await runMongoReagg({ type: "REAGGREGATE", payload: { filters } });
   }
   const ms = Math.round(performance.now() - t0);
@@ -299,7 +299,7 @@ export async function reaggregateMongo(): Promise<void> {
 }
 
 export async function resetMongoFilters(): Promise<void> {
-  useMongoStore.getState().resetFilters();
+  mongoStore.getState().resetFilters();
   await reaggregateMongo();
 }
 

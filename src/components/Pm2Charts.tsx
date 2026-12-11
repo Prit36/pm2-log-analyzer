@@ -1,11 +1,10 @@
-import { useDeferredValue, useMemo, useState } from "react";
-import { useShallow } from "zustand/react/shallow";
+import { createMemo, createRoot, createSignal, Show } from "solid-js";
 import type { AggregatedEndpoint } from "../parser";
-import { EMPTY_DAILY, EMPTY_HOURLY, useAnalysisStore } from "../store/analysisStore";
+import { EMPTY_DAILY, EMPTY_HOURLY, analysisState } from "../store/analysisStore";
 import { formatCompact, formatDuration, formatMs, formatMsTick, formatNum } from "../utils/format";
 import { LATENCY_BIN_COUNT } from "../utils/latencyBins";
-import { MethodBadge } from "./ApiTable";
-import { ChartCard, ChartEmpty, ChartTabs, share, useChartColors } from "./charts/kit";
+import { filteredApi, MethodBadge } from "./ApiTable";
+import { ChartCard, ChartEmpty, ChartTabs, chartColors, share } from "./charts/kit";
 import { Heatmap, type HeatmapRow } from "./charts/Heatmap";
 import { LatencyHistogram } from "./charts/Histogram";
 import { RankedBars, type RankedItem } from "./charts/RankedBars";
@@ -23,23 +22,16 @@ import {
 
 const TOP_COUNT = 10;
 
-function useDays() {
-  const { daily, hourly, dateFilter } = useAnalysisStore(
-    useShallow((s) => ({
-      daily: s.result?.dailyStats ?? EMPTY_DAILY,
-      hourly: s.result?.hourlyStats ?? EMPTY_HOURLY,
-      dateFilter: s.filters.dateFilter,
-    })),
-  );
-  const days = useMemo(
-    () =>
-      daily.filter(
-        (d) => (dateFilter === "all" || d.date === dateFilter) && bucketTime(d.date) != null,
-      ),
-    [daily, dateFilter],
-  );
-  return { days: useDeferredValue(days), hourly: useDeferredValue(hourly), dateFilter };
-}
+/** Dated days in view (all, or the one picked in the filter bar). */
+const pm2Days = createRoot(() =>
+  createMemo(() => {
+    const daily = analysisState.result?.dailyStats ?? EMPTY_DAILY;
+    const dateFilter = analysisState.filters.dateFilter;
+    return daily.filter(
+      (d) => (dateFilter === "all" || d.date === dateFilter) && bucketTime(d.date) != null,
+    );
+  }),
+);
 
 function point(t: number, count: number, errors: number, avg: number, p95: number, p99: number) {
   const timed = count > 0;
@@ -56,27 +48,28 @@ function point(t: number, count: number, errors: number, avg: number, p95: numbe
 const emptyPoint = (t: number) => point(t, 0, 0, 0, 0, 0);
 
 /** Requests (successful vs ≥ 400) above latency, over the log's own time span. */
-export function Pm2TrafficChart({ className }: { className?: string }) {
-  const c = useChartColors();
-  const { days, hourly } = useDays();
-  const first = days.length > 0 ? bucketTime(days[0]!.date)! : 0;
-  const last = days.length > 0 ? bucketTime(days[days.length - 1]!.date)! + DAY_MS : 0;
-  const canHourly = last - first <= MAX_HOURLY_SPAN;
-  const [picked, setPicked] = useState<Granularity | null>(null);
-  const granularity: Granularity =
-    days.length === 0 ? "hour" : !canHourly ? "day" : (picked ?? defaultGranularity(first, last));
-  const undated = days.length === 0;
+export function Pm2TrafficChart(props: { class?: string }) {
+  const c = chartColors;
+  const days = pm2Days;
+  const first = () => (days().length > 0 ? bucketTime(days()[0]!.date)! : 0);
+  const last = () =>
+    days().length > 0 ? bucketTime(days()[days().length - 1]!.date)! + DAY_MS : 0;
+  const canHourly = () => last() - first() <= MAX_HOURLY_SPAN;
+  const [picked, setPicked] = createSignal<Granularity | null>(null);
+  const undated = () => days().length === 0;
+  const granularity = (): Granularity =>
+    undated() ? "hour" : !canHourly() ? "day" : (picked() ?? defaultGranularity(first(), last()));
 
-  const data = useMemo(() => {
-    if (undated) {
+  const data = createMemo((): TimelinePoint[] => {
+    if (undated()) {
       // No dated lines: fall back to the hour-of-day profile.
-      return hourly.map((h) =>
+      return (analysisState.result?.hourlyStats ?? EMPTY_HOURLY).map((h) =>
         point(h.hour * HOUR_MS, h.count, h.errorCount, h.avgMs, h.p95Ms, h.p99Ms),
       );
     }
-    if (granularity === "day") {
+    if (granularity() === "day") {
       return fillGaps(
-        days.map((d) =>
+        days().map((d) =>
           point(bucketTime(d.date)!, d.count, d.errorCount, d.avgMs, d.p95Ms, d.p99Ms),
         ),
         DAY_MS,
@@ -84,7 +77,7 @@ export function Pm2TrafficChart({ className }: { className?: string }) {
       );
     }
     const points: TimelinePoint[] = [];
-    for (const d of days) {
+    for (const d of days()) {
       const dayT = bucketTime(d.date)!;
       for (const h of d.hourlyStats) {
         if (h.count > 0)
@@ -94,107 +87,104 @@ export function Pm2TrafficChart({ className }: { className?: string }) {
       }
     }
     return fillGaps(points, HOUR_MS, emptyPoint);
-  }, [days, hourly, granularity, undated]);
+  });
 
-  const hasData = data.some((p) => (p.ok ?? 0) + (p.errors ?? 0) > 0);
+  const hasData = () => data().some((p) => (p.ok ?? 0) + (p.errors ?? 0) > 0);
+  const panels = createMemo(() => [
+    {
+      id: "requests",
+      label: "Requests",
+      kind: "stack" as const,
+      height: 120,
+      format: formatNum,
+      tick: formatCompact,
+      totalLabel: "requests",
+      series: [
+        { key: "ok", label: "Below 400", color: c().accent.pm2 },
+        { key: "errors", label: "Errors (≥ 400)", color: c().error },
+      ],
+    },
+    {
+      id: "latency",
+      label: "Latency",
+      kind: "lines" as const,
+      height: 110,
+      format: formatMs,
+      tick: formatMsTick,
+      series: [
+        { key: "avg", label: "Avg", color: c().pct[0]! },
+        { key: "p95", label: "p95", color: c().pct[1]! },
+        { key: "p99", label: "p99", color: c().pct[2]! },
+      ],
+    },
+  ]);
+
   return (
     <ChartCard
       id="pm2-charts"
       testId="pm2-traffic-chart"
-      className={className}
+      class={props.class}
       title="Traffic over time"
-      meta={undated ? "by hour of day" : granularity === "day" ? "per day" : "per hour"}
+      meta={undated() ? "by hour of day" : granularity() === "day" ? "per day" : "per hour"}
       controls={
-        !undated &&
-        canHourly &&
-        days.length > 1 && (
+        !undated() && canHourly() && days().length > 1 ? (
           <ChartTabs
             label="Interval"
             mode="pm2"
-            value={granularity}
+            value={granularity()}
             onChange={setPicked}
             options={[
               { value: "hour", label: "Hourly" },
               { value: "day", label: "Daily" },
             ]}
           />
-        )
+        ) : undefined
       }
     >
-      {!hasData ? (
-        <ChartEmpty height={260}>No requests in this period.</ChartEmpty>
-      ) : (
+      <Show
+        when={hasData()}
+        fallback={<ChartEmpty height={260}>No requests in this period.</ChartEmpty>}
+      >
         <SyncedTimeline
-          data={data}
-          granularity={granularity}
-          multiDay={days.length > 1}
-          {...(undated
-            ? {
-                titleFor: (t: number) => `${String(t / HOUR_MS).padStart(2, "0")}:00 (all days)`,
-              }
-            : {})}
-          panels={[
-            {
-              id: "requests",
-              label: "Requests",
-              kind: "stack",
-              height: 120,
-              format: formatNum,
-              tick: formatCompact,
-              totalLabel: "requests",
-              series: [
-                { key: "ok", label: "Below 400", color: c.accent.pm2 },
-                { key: "errors", label: "Errors (≥ 400)", color: c.error },
-              ],
-            },
-            {
-              id: "latency",
-              label: "Latency",
-              kind: "lines",
-              height: 110,
-              format: formatMs,
-              tick: formatMsTick,
-              series: [
-                { key: "avg", label: "Avg", color: c.pct[0]! },
-                { key: "p95", label: "p95", color: c.pct[1]! },
-                { key: "p99", label: "p99", color: c.pct[2]! },
-              ],
-            },
-          ]}
+          data={data()}
+          granularity={granularity()}
+          multiDay={days().length > 1}
+          titleFor={
+            undated()
+              ? (t: number) => `${String(t / HOUR_MS).padStart(2, "0")}:00 (all days)`
+              : undefined
+          }
+          panels={panels()}
         />
-      )}
+      </Show>
     </ChartCard>
   );
 }
 
 /** Requests per response-time bucket, summed over every endpoint matching the filters. */
-export function Pm2LatencyDistribution({
-  rows,
-  className,
-}: {
-  rows: AggregatedEndpoint[];
-  className?: string;
-}) {
-  const c = useChartColors();
-  const deferred = useDeferredValue(rows);
-  const bins = useMemo(() => {
+export function Pm2LatencyDistribution(props: { class?: string }) {
+  const c = chartColors;
+  const bins = createMemo(() => {
     const sum = new Float64Array(LATENCY_BIN_COUNT);
-    for (const row of deferred) {
+    for (const row of filteredApi().all) {
       const b = row.latencyBins;
       for (let i = 0; i < LATENCY_BIN_COUNT; i++) sum[i]! += b[i] ?? 0;
     }
     return sum;
-  }, [deferred]);
-  let total = 0;
-  for (const count of bins) total += count;
+  });
+  const total = () => {
+    let total = 0;
+    for (const count of bins()) total += count;
+    return total;
+  };
   return (
     <ChartCard
       testId="pm2-latency-distribution"
-      className={className}
+      class={props.class}
       title="Response time distribution"
-      meta={`${formatNum(total)} requests`}
+      meta={`${formatNum(total())} requests`}
     >
-      <LatencyHistogram bins={bins} color={c.accent.pm2} unit="requests" height={232} />
+      <LatencyHistogram bins={bins()} color={c().accent.pm2} unit="requests" height={232} />
     </ChartCard>
   );
 }
@@ -202,28 +192,21 @@ export function Pm2LatencyDistribution({
 type RankBy = "time" | "p95" | "errors";
 
 /** The endpoints that cost the most time, are slowest, or fail most; rows open the inspector. */
-export function Pm2TopEndpoints({
-  rows,
-  onSelect,
-  className,
-}: {
-  rows: AggregatedEndpoint[];
-  onSelect: (key: string) => void;
-  className?: string;
-}) {
-  const c = useChartColors();
-  const [by, setBy] = useState<RankBy>("time");
-  const deferred = useDeferredValue(rows);
-  const items = useMemo((): RankedItem[] => {
+export function Pm2TopEndpoints(props: { onSelect: (key: string) => void; class?: string }) {
+  const c = chartColors;
+  const [by, setBy] = createSignal<RankBy>("time");
+  const items = createMemo((): RankedItem[] => {
+    const rows = filteredApi().all;
+    const rank = by();
     let totalTime = 0;
     let totalErrors = 0;
-    for (const r of deferred) {
+    for (const r of rows) {
       totalTime += r.count * r.avgMs;
       totalErrors += r.errorCount;
     }
     const value = (r: AggregatedEndpoint) =>
-      by === "time" ? r.count * r.avgMs : by === "p95" ? r.p95Ms : r.errorCount;
-    return deferred
+      rank === "time" ? r.count * r.avgMs : rank === "p95" ? r.p95Ms : r.errorCount;
+    return rows
       .filter((r) => value(r) > 0)
       .sort((a, b) => value(b) - value(a))
       .slice(0, TOP_COUNT)
@@ -234,36 +217,36 @@ export function Pm2TopEndpoints({
         label: (
           <>
             <MethodBadge method={r.method} />
-            <span className="min-w-0 truncate font-mono-data text-[12px] text-slate-800 [direction:rtl] dark:text-slate-200">
+            <span class="min-w-0 truncate font-mono-data text-[12px] text-slate-800 [direction:rtl] dark:text-slate-200">
               <bdi>{r.path}</bdi>
             </span>
           </>
         ),
         display:
-          by === "time"
+          rank === "time"
             ? share(value(r), totalTime)
-            : by === "p95"
+            : rank === "p95"
               ? formatMs(r.p95Ms)
               : formatNum(r.errorCount),
         detail:
-          by === "time"
+          rank === "time"
             ? `${formatDuration(value(r))} · ${formatNum(r.count)} req`
-            : by === "p95"
+            : rank === "p95"
               ? `p99 ${formatMs(r.p99Ms)} · ${formatNum(r.count)} req`
               : `${share(r.errorCount, r.count)} of ${formatNum(r.count)} · ${share(r.errorCount, totalErrors)} of errors`,
       }));
-  }, [deferred, by]);
+  });
 
   return (
     <ChartCard
       testId="pm2-top-endpoints"
-      className={className}
+      class={props.class}
       title="Top endpoints"
       controls={
         <ChartTabs
           label="Rank endpoints by"
           mode="pm2"
-          value={by}
+          value={by()}
           onChange={setBy}
           options={[
             { value: "time", label: "Time spent", title: "Share of total response time" },
@@ -273,17 +256,20 @@ export function Pm2TopEndpoints({
         />
       }
     >
-      {items.length === 0 ? (
-        <ChartEmpty height={200}>
-          {by === "errors" ? "No error responses." : "No requests match the filters."}
-        </ChartEmpty>
-      ) : (
+      <Show
+        when={items().length > 0}
+        fallback={
+          <ChartEmpty height={200}>
+            {by() === "errors" ? "No error responses." : "No requests match the filters."}
+          </ChartEmpty>
+        }
+      >
         <RankedBars
-          items={items}
-          color={by === "errors" ? c.error : c.accent.pm2}
-          onSelect={onSelect}
+          items={items()}
+          color={by() === "errors" ? c().error : c().accent.pm2}
+          onSelect={props.onSelect}
         />
-      )}
+      </Show>
     </ChartCard>
   );
 }
@@ -291,36 +277,35 @@ export function Pm2TopEndpoints({
 type HeatBy = "count" | "errors" | "p95";
 
 /** Day × hour of day; only shown when the log spans more than one day. */
-export function Pm2Heatmap({ className }: { className?: string }) {
-  const c = useChartColors();
-  const { days } = useDays();
-  const [by, setBy] = useState<HeatBy>("count");
-  const rows = useMemo(
-    (): HeatmapRow[] =>
-      days.map((d) => {
-        const cells: (number | null)[] = Array.from({ length: 24 }, () => null);
-        for (const h of d.hourlyStats) {
-          if (h.count === 0) continue;
-          cells[h.hour] =
-            by === "count" ? h.count : by === "errors" ? h.errorCount / h.count : h.p95Ms;
-        }
-        return { key: d.date, label: formatWeekdayDay(bucketTime(d.date)!), cells };
-      }),
-    [days, by],
-  );
-  const byDate = useMemo(() => new Map(days.map((d) => [d.date, d])), [days]);
-  const format =
-    by === "count" ? formatNum : by === "errors" ? (v: number) => share(v, 1) : formatMs;
+export function Pm2Heatmap(props: { class?: string }) {
+  const c = chartColors;
+  const days = pm2Days;
+  const [by, setBy] = createSignal<HeatBy>("count");
+  const rows = createMemo((): HeatmapRow[] => {
+    const shade = by();
+    return days().map((d) => {
+      const cells: (number | null)[] = Array.from({ length: 24 }, () => null);
+      for (const h of d.hourlyStats) {
+        if (h.count === 0) continue;
+        cells[h.hour] =
+          shade === "count" ? h.count : shade === "errors" ? h.errorCount / h.count : h.p95Ms;
+      }
+      return { key: d.date, label: formatWeekdayDay(bucketTime(d.date)!), cells };
+    });
+  });
+  const byDate = createMemo(() => new Map(days().map((d) => [d.date, d])));
+  const format = () =>
+    by() === "count" ? formatNum : by() === "errors" ? (v: number) => share(v, 1) : formatMs;
   return (
     <ChartCard
       testId="pm2-heatmap"
-      className={className}
+      class={props.class}
       title="Day × hour"
       controls={
         <ChartTabs
           label="Shade cells by"
           mode="pm2"
-          value={by}
+          value={by()}
           onChange={setBy}
           options={[
             { value: "count", label: "Requests" },
@@ -331,11 +316,11 @@ export function Pm2Heatmap({ className }: { className?: string }) {
       }
     >
       <Heatmap
-        rows={rows}
-        color={by === "errors" ? c.error : c.accent.pm2}
-        format={format}
+        rows={rows()}
+        color={by() === "errors" ? c().error : c().accent.pm2}
+        format={format()}
         details={(row, hour) => {
-          const h = byDate.get(row.key)?.hourlyStats[hour];
+          const h = byDate().get(row.key)?.hourlyStats[hour];
           return {
             title: `${row.label} · ${String(hour).padStart(2, "0")}:00`,
             rows: h
@@ -356,8 +341,9 @@ export function Pm2Heatmap({ className }: { className?: string }) {
 }
 
 /** The day × hour grid needs a few days to show a pattern, and no single date picked. */
-export function usePm2ShowHeatmap(): boolean {
-  return useAnalysisStore(
-    (s) => s.filters.dateFilter === "all" && (s.result?.dailyStats.length ?? 0) >= 3,
+export function pm2ShowHeatmap(): boolean {
+  return (
+    analysisState.filters.dateFilter === "all" &&
+    (analysisState.result?.dailyStats.length ?? 0) >= 3
   );
 }

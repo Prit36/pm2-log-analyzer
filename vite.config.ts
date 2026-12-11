@@ -1,7 +1,7 @@
 import path from "path";
 import { fileURLToPath } from "url";
 import tailwindcss from "@tailwindcss/vite";
-import react from "@vitejs/plugin-react";
+import solid from "@solidjs/vite-plugin";
 import { defineConfig } from "vite";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -16,7 +16,7 @@ const coiHeaders = {
 // https://vite.dev/config/
 export default defineConfig({
   clearScreen: false,
-  plugins: [react(), tailwindcss()],
+  plugins: [solid(), tailwindcss()],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "src"),

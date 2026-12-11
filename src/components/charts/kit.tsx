@@ -1,6 +1,8 @@
-import type { ReactNode } from "react";
-import { useAnalysisStore } from "../../store/analysisStore";
+import { children, For, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { analysisState } from "../../store/analysisStore";
 import type { AppMode } from "../../store/appModeStore";
+import { ariaBool } from "../../utils/aria";
 import { cn } from "../../utils/cn";
 
 /**
@@ -40,28 +42,15 @@ const DARK: typeof LIGHT = {
 
 export type ChartColors = typeof LIGHT;
 
-export function useChartColors(): ChartColors {
-  return useAnalysisStore((s) => s.theme === "dark") ? DARK : LIGHT;
+/** Current chart colors; reactive to the theme when read in a tracking scope. */
+export function chartColors(): ChartColors {
+  return analysisState.theme === "dark" ? DARK : LIGHT;
 }
 
-/** Recessive axis props: no axis or tick lines, small muted ticks. */
-export function axisProps(c: ChartColors) {
-  return {
-    tick: { fontSize: 11, fill: c.tick },
-    tickLine: false,
-    axisLine: false,
-  } as const;
-}
-
-export function xAxisProps(c: ChartColors) {
-  return { ...axisProps(c), axisLine: { stroke: c.axis }, tickMargin: 6 } as const;
-}
-
+/** Plot insets shared by the cartesian charts (px). */
 export const CHART_MARGIN = { top: 8, right: 8, bottom: 0, left: 0 };
-
-/** Bars sit on their baseline with a rounded data end, capped at 24px. */
-export const BAR = { maxBarSize: 24, isAnimationActive: false } as const;
-export const BAR_TOP: [number, number, number, number] = [4, 4, 0, 0];
+/** Height of the x-axis label row under a plot. */
+export const X_AXIS_HEIGHT = 22;
 
 export type TooltipRow = {
   name: string;
@@ -71,145 +60,164 @@ export type TooltipRow = {
 };
 
 /** Shared tooltip card: values lead, series names follow, keyed by a small mark. */
-export function TooltipCard({ title, rows }: { title: ReactNode; rows: TooltipRow[] }) {
+export function TooltipCard(props: { title: JSX.Element; rows: TooltipRow[] }) {
   return (
-    <div className="min-w-40 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs shadow-lg shadow-slate-900/10 dark:border-slate-700 dark:bg-slate-900 dark:shadow-black/40">
-      <div className="mb-1 font-medium text-slate-500 dark:text-slate-400">{title}</div>
-      <ul className="flex flex-col gap-0.5">
-        {rows.map((row) => (
-          <li key={row.name} className="flex items-center gap-2">
-            {row.color && (
-              <span
-                aria-hidden
-                className={cn("shrink-0", row.kind === "line" ? "h-0.5 w-3" : "size-2 rounded-sm")}
-                style={{ background: row.color }}
-              />
-            )}
-            <span className="font-mono-data font-semibold text-slate-900 tabular-nums dark:text-slate-100">
-              {row.value}
-            </span>
-            <span className="truncate text-slate-500 dark:text-slate-400">{row.name}</span>
-          </li>
-        ))}
+    <div class="min-w-40 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs shadow-lg shadow-slate-900/10 dark:border-slate-700 dark:bg-slate-900 dark:shadow-black/40">
+      <div class="mb-1 font-medium text-slate-500 dark:text-slate-400">{props.title}</div>
+      <ul class="flex flex-col gap-0.5">
+        <For each={props.rows}>
+          {(row) => (
+            <li class="flex items-center gap-2">
+              <Show when={row.color}>
+                <span
+                  aria-hidden="true"
+                  class={cn("shrink-0", row.kind === "line" ? "h-0.5 w-3" : "size-2 rounded-sm")}
+                  style={{ background: row.color }}
+                />
+              </Show>
+              <span class="font-mono-data font-semibold text-slate-900 tabular-nums dark:text-slate-100">
+                {row.value}
+              </span>
+              <span class="truncate text-slate-500 dark:text-slate-400">{row.name}</span>
+            </li>
+          )}
+        </For>
       </ul>
+    </div>
+  );
+}
+
+/**
+ * Positions a tooltip beside a point inside a `relative` chart box, flipping to the
+ * left of the point past the middle so it never leaves the box sideways.
+ */
+export function FloatingTooltip(props: {
+  x: number;
+  y: number;
+  width: number;
+  children: JSX.Element;
+}) {
+  return (
+    <div
+      class="pointer-events-none absolute top-0 left-0 z-20"
+      style={{
+        transform: `translate(${Math.round(props.x)}px, ${Math.round(props.y)}px) translateX(${
+          props.x > props.width / 2 ? "calc(-100% - 12px)" : "12px"
+        })`,
+      }}
+    >
+      {props.children}
     </div>
   );
 }
 
 export type LegendItem = { label: string; color: string; kind?: "bar" | "line" };
 
-export function ChartLegend({ items }: { items: LegendItem[] }) {
+export function ChartLegend(props: { items: LegendItem[] }) {
   return (
-    <ul className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
-      {items.map((item) => (
-        <li key={item.label} className="flex items-center gap-1.5">
-          <span
-            aria-hidden
-            className={cn(item.kind === "line" ? "h-0.5 w-3" : "size-2 rounded-sm")}
-            style={{ background: item.color }}
-          />
-          {item.label}
-        </li>
-      ))}
+    <ul class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+      <For each={props.items}>
+        {(item) => (
+          <li class="flex items-center gap-1.5">
+            <span
+              aria-hidden="true"
+              class={cn(item.kind === "line" ? "h-0.5 w-3" : "size-2 rounded-sm")}
+              style={{ background: item.color }}
+            />
+            {item.label}
+          </li>
+        )}
+      </For>
     </ul>
   );
 }
 
 /** A chart surface: one header row (title, meta, controls), then the plot. */
-export function ChartCard({
-  title,
-  meta,
-  controls,
-  children,
-  className,
-  testId,
-  id,
-}: {
-  title: ReactNode;
-  meta?: ReactNode;
-  controls?: ReactNode;
-  children: ReactNode;
-  className?: string | undefined;
+export function ChartCard(props: {
+  title: JSX.Element;
+  meta?: JSX.Element;
+  controls?: JSX.Element;
+  children: JSX.Element;
+  class?: string | undefined;
   testId?: string;
   id?: string;
 }) {
+  const title = children(() => props.title);
+  const meta = children(() => props.meta);
+  const controls = children(() => props.controls);
   return (
     <section
-      id={id}
-      data-testid={testId}
-      className={cn(
+      id={props.id}
+      data-testid={props.testId}
+      class={cn(
         "flex min-w-0 scroll-mt-16 flex-col rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900",
-        className,
+        props.class,
       )}
     >
-      <header className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3.5 pt-2.5 pb-1">
-        {String(title) === title ? (
-          <h2 className="text-[13px] font-semibold text-slate-900 dark:text-slate-100">{title}</h2>
-        ) : (
-          title
-        )}
-        {meta && (
-          <span className="text-xs text-slate-500 tabular-nums dark:text-slate-400">{meta}</span>
-        )}
-        {controls && <div className="ml-auto flex flex-wrap items-center gap-2">{controls}</div>}
+      <header class="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3.5 pt-2.5 pb-1">
+        <Show when={String(title()) === title()} fallback={title()}>
+          <h2 class="text-[13px] font-semibold text-slate-900 dark:text-slate-100">{title()}</h2>
+        </Show>
+        <Show when={meta()}>
+          <span class="text-xs text-slate-500 tabular-nums dark:text-slate-400">{meta()}</span>
+        </Show>
+        <Show when={controls()}>
+          <div class="ml-auto flex flex-wrap items-center gap-2">{controls()}</div>
+        </Show>
       </header>
-      <div className="flex min-h-0 flex-1 flex-col px-2 pb-2">{children}</div>
+      <div class="flex min-h-0 flex-1 flex-col px-2 pb-2">{props.children}</div>
     </section>
   );
 }
 
+const TAB_ACTIVE = {
+  pm2: "bg-white text-blue-700 shadow-xs dark:bg-slate-950 dark:text-blue-300",
+  mongo: "bg-white text-emerald-700 shadow-xs dark:bg-slate-950 dark:text-emerald-300",
+  nginx: "bg-white text-violet-700 shadow-xs dark:bg-slate-950 dark:text-violet-300",
+} satisfies Record<AppMode, string>;
+
 /** Compact segmented control for chart-local views. */
-export function ChartTabs<T extends string>({
-  label,
-  options,
-  value,
-  onChange,
-  mode,
-}: {
+export function ChartTabs<T extends string>(props: {
   label: string;
   options: { value: T; label: string; title?: string; testId?: string }[];
   value: T;
   onChange: (value: T) => void;
   mode: AppMode;
 }) {
-  const active = {
-    pm2: "bg-white text-blue-700 shadow-xs dark:bg-slate-950 dark:text-blue-300",
-    mongo: "bg-white text-emerald-700 shadow-xs dark:bg-slate-950 dark:text-emerald-300",
-    nginx: "bg-white text-violet-700 shadow-xs dark:bg-slate-950 dark:text-violet-300",
-  }[mode];
   return (
     <div
       role="group"
-      aria-label={label}
-      className="inline-flex shrink-0 rounded-md bg-slate-100 p-0.5 dark:bg-slate-800/80"
+      aria-label={props.label}
+      class="inline-flex shrink-0 rounded-md bg-slate-100 p-0.5 dark:bg-slate-800/80"
     >
-      {options.map((option) => (
-        <button
-          key={option.value}
-          type="button"
-          title={option.title}
-          data-testid={option.testId}
-          aria-pressed={value === option.value}
-          onClick={() => onChange(option.value)}
-          className={cn(
-            "whitespace-nowrap rounded px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100",
-            value === option.value && active,
-          )}
-        >
-          {option.label}
-        </button>
-      ))}
+      <For each={props.options}>
+        {(option) => (
+          <button
+            type="button"
+            title={option.title}
+            data-testid={option.testId}
+            aria-pressed={ariaBool(props.value === option.value)}
+            onClick={() => props.onChange(option.value)}
+            class={cn(
+              "whitespace-nowrap rounded px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100",
+              props.value === option.value && TAB_ACTIVE[props.mode],
+            )}
+          >
+            {option.label}
+          </button>
+        )}
+      </For>
     </div>
   );
 }
 
-export function ChartEmpty({ children, height }: { children: ReactNode; height: number }) {
+export function ChartEmpty(props: { children: JSX.Element; height: number }) {
   return (
     <div
-      className="flex items-center justify-center text-[13px] text-slate-500 dark:text-slate-400"
-      style={{ height }}
+      class="flex items-center justify-center text-[13px] text-slate-500 dark:text-slate-400"
+      style={{ height: `${props.height}px` }}
     >
-      {children}
+      {props.children}
     </div>
   );
 }

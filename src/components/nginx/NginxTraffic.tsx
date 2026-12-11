@@ -1,12 +1,12 @@
-import { useDeferredValue, useMemo, useState } from "react";
-import type { ReactNode } from "react";
-import { useShallow } from "zustand/react/shallow";
-import { useNginxStore } from "../../store/nginxStore";
+import { createMemo, createSignal, For, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { nginxState } from "../../store/nginxStore";
 import type { NginxMetric, NginxResult, NginxTimeBucket } from "../../nginx/types";
 import type { StatusFamily } from "../../parser";
 import { formatBytes, formatCompact, formatMs, formatMsTick, formatNum } from "../../utils/format";
 import { cn } from "../../utils/cn";
-import { ChartCard, ChartEmpty, ChartTabs, share, useChartColors } from "../charts/kit";
+import { ariaBool } from "../../utils/aria";
+import { ChartCard, ChartEmpty, ChartTabs, chartColors, share } from "../charts/kit";
 import { Heatmap, type HeatmapRow } from "../charts/Heatmap";
 import { LatencyHistogram } from "../charts/Histogram";
 import { SyncedTimeline, type TimelinePanel, type TimelinePoint } from "../charts/SyncedTimeline";
@@ -87,20 +87,20 @@ function measuredCount(result: NginxResult, metric: NginxMetric): number {
 }
 
 /** Timeline points for the chosen interval, with quiet periods filled in. */
-function useTimeline(result: NginxResult, metric: NginxMetric) {
-  const hourly = useDeferredValue(result.hourlyStats);
-  const daily = useDeferredValue(result.dailyStats);
-  const firstT = bucketTime(hourly[0]?.label ?? "") ?? 0;
-  const lastT = (bucketTime(hourly[hourly.length - 1]?.label ?? "") ?? 0) + HOUR_MS;
-  const canHourly = lastT - firstT <= MAX_HOURLY_SPAN;
-  const [picked, setPicked] = useState<Granularity | null>(null);
-  const granularity: Granularity = !canHourly
-    ? "day"
-    : (picked ?? defaultGranularity(firstT, lastT));
-  const data = useMemo(() => {
-    const buckets = granularity === "day" ? daily : hourly;
+function createTimeline(props: { result: NginxResult; metric: NginxMetric }) {
+  const hourly = () => props.result.hourlyStats;
+  const daily = () => props.result.dailyStats;
+  const firstT = () => bucketTime(hourly()[0]?.label ?? "") ?? 0;
+  const lastT = () => (bucketTime(hourly()[hourly().length - 1]?.label ?? "") ?? 0) + HOUR_MS;
+  const canHourly = () => lastT() - firstT() <= MAX_HOURLY_SPAN;
+  const [picked, setPicked] = createSignal<Granularity | null>(null);
+  const granularity = (): Granularity =>
+    !canHourly() ? "day" : (picked() ?? defaultGranularity(firstT(), lastT()));
+  const data = createMemo(() => {
+    const day = granularity() === "day";
+    const metric = props.metric;
     const points: TimelinePoint[] = [];
-    for (const bucket of buckets) {
+    for (const bucket of day ? daily() : hourly()) {
       const t = bucketTime(bucket.label);
       if (t == null) continue;
       const time = bucketLatency(bucket, metric);
@@ -115,7 +115,7 @@ function useTimeline(result: NginxResult, metric: NginxMetric) {
         bytes: bucket.bodyBytes,
       });
     }
-    return fillGaps(points, granularity === "day" ? DAY_MS : HOUR_MS, (t) => ({
+    return fillGaps(points, day ? DAY_MS : HOUR_MS, (t) => ({
       t,
       ok: 0,
       client: 0,
@@ -125,121 +125,121 @@ function useTimeline(result: NginxResult, metric: NginxMetric) {
       p99: null,
       bytes: 0,
     }));
-  }, [hourly, daily, granularity, metric]);
-  const toggle =
-    canHourly && daily.length > 1 ? (
+  });
+  const toggle = () =>
+    canHourly() && daily().length > 1 ? (
       <ChartTabs
         label="Interval"
         mode="nginx"
-        value={granularity}
+        value={granularity()}
         onChange={setPicked}
         options={[
           { value: "hour", label: "Hourly" },
           { value: "day", label: "Daily" },
         ]}
       />
-    ) : null;
-  return { data, granularity, multiDay: daily.length > 1, toggle };
+    ) : undefined;
+  return { data, granularity, multiDay: () => daily().length > 1, toggle };
 }
 
 /**
  * Requests by status class, then latency (and bandwidth), on one time axis. `compact`
  * is the overview's side panel; the Traffic view shows bandwidth too.
  */
-export function NginxTimelineChart({
-  result,
-  metric,
-  title,
-  compact = false,
-}: {
+export function NginxTimelineChart(props: {
   result: NginxResult;
   metric: NginxMetric;
-  title?: ReactNode;
+  title?: JSX.Element;
   compact?: boolean;
 }) {
-  const c = useChartColors();
-  const { data, granularity, multiDay, toggle } = useTimeline(result, metric);
-  const panels: TimelinePanel[] = [
-    {
-      id: "requests",
-      label: "Requests",
-      kind: "stack",
-      height: compact ? 120 : 130,
-      format: formatNum,
-      tick: formatCompact,
-      totalLabel: "requests",
-      series: [
-        { key: "ok", label: "Below 400", color: c.accent.nginx },
-        { key: "client", label: "4xx", color: c.warn },
-        { key: "server", label: "5xx", color: c.error },
-      ],
-    },
-  ];
-  if (measuredCount(result, metric) > 0)
-    panels.push({
-      id: "latency",
-      label: metric === "request" ? "Request time" : "Upstream time",
-      kind: "lines",
-      height: compact ? 100 : 110,
-      format: formatMs,
-      tick: formatMsTick,
-      series: [
-        { key: "p50", label: "p50", color: c.pct[0]! },
-        { key: "p95", label: "p95", color: c.pct[1]! },
-        { key: "p99", label: "p99", color: c.pct[2]! },
-      ],
-    });
-  if (!compact)
-    panels.push({
-      id: "bandwidth",
-      label: "Bandwidth",
-      kind: "area",
-      height: 80,
-      format: formatBytes,
-      tick: compactBytes,
-      series: [{ key: "bytes", label: "Body bytes", color: c.accent.nginx }],
-    });
+  const c = chartColors;
+  const { data, granularity, multiDay, toggle } = createTimeline(props);
+  const panels = createMemo(() => {
+    const colors = c();
+    const compact = props.compact === true;
+    const out: TimelinePanel[] = [
+      {
+        id: "requests",
+        label: "Requests",
+        kind: "stack",
+        height: compact ? 120 : 130,
+        format: formatNum,
+        tick: formatCompact,
+        totalLabel: "requests",
+        series: [
+          { key: "ok", label: "Below 400", color: colors.accent.nginx },
+          { key: "client", label: "4xx", color: colors.warn },
+          { key: "server", label: "5xx", color: colors.error },
+        ],
+      },
+    ];
+    if (measuredCount(props.result, props.metric) > 0)
+      out.push({
+        id: "latency",
+        label: props.metric === "request" ? "Request time" : "Upstream time",
+        kind: "lines",
+        height: compact ? 100 : 110,
+        format: formatMs,
+        tick: formatMsTick,
+        series: [
+          { key: "p50", label: "p50", color: colors.pct[0]! },
+          { key: "p95", label: "p95", color: colors.pct[1]! },
+          { key: "p99", label: "p99", color: colors.pct[2]! },
+        ],
+      });
+    if (!compact)
+      out.push({
+        id: "bandwidth",
+        label: "Bandwidth",
+        kind: "area",
+        height: 80,
+        format: formatBytes,
+        tick: compactBytes,
+        series: [{ key: "bytes", label: "Body bytes", color: colors.accent.nginx }],
+      });
+    return out;
+  });
   return (
     <ChartCard
       testId="nginx-timeline"
-      title={title ?? "Traffic over time"}
-      meta={title ? undefined : granularity === "day" ? "per day" : "per hour"}
-      controls={toggle}
+      title={props.title ?? "Traffic over time"}
+      meta={props.title ? undefined : granularity() === "day" ? "per day" : "per hour"}
+      controls={toggle()}
     >
-      {data.length === 0 ? (
-        <ChartEmpty height={240}>No requests match these filters.</ChartEmpty>
-      ) : (
-        <SyncedTimeline data={data} granularity={granularity} multiDay={multiDay} panels={panels} />
-      )}
+      <Show
+        when={data().length > 0}
+        fallback={<ChartEmpty height={240}>No requests match these filters.</ChartEmpty>}
+      >
+        <SyncedTimeline
+          data={data()}
+          granularity={granularity()}
+          multiDay={multiDay()}
+          panels={panels()}
+        />
+      </Show>
     </ChartCard>
   );
 }
 
-export function NginxLatencyDistribution({
-  result,
-  metric,
-}: {
-  result: NginxResult;
-  metric: NginxMetric;
-}) {
-  const c = useChartColors();
-  const s = result.summary;
-  const time = metric === "request" ? s.requestTime : s.upstreamTime;
+export function NginxLatencyDistribution(props: { result: NginxResult; metric: NginxMetric }) {
+  const c = chartColors;
+  const s = () => props.result.summary;
+  const time = () => (props.metric === "request" ? s().requestTime : s().upstreamTime);
   return (
     <ChartCard
       testId="nginx-latency-distribution"
       title="Latency distribution"
-      meta={`${formatNum(time.count)} timed · ${metric === "request" ? "request time" : "upstream time"}`}
+      meta={`${formatNum(time().count)} timed · ${props.metric === "request" ? "request time" : "upstream time"}`}
     >
       <LatencyHistogram
-        bins={metric === "request" ? s.requestBins : s.upstreamBins}
-        color={c.accent.nginx}
+        bins={props.metric === "request" ? s().requestBins : s().upstreamBins}
+        color={c().accent.nginx}
         unit="timed requests"
         height={220}
         markers={[
-          { label: "p50", ms: time.p50Ms },
-          { label: "p95", ms: time.p95Ms },
-          { label: "p99", ms: time.p99Ms },
+          { label: "p50", ms: time().p50Ms },
+          { label: "p95", ms: time().p95Ms },
+          { label: "p99", ms: time().p99Ms },
         ]}
       />
     </ChartCard>
@@ -249,21 +249,26 @@ export function NginxLatencyDistribution({
 type HeatBy = "count" | "errors" | "p95";
 
 /** Day × hour of day from the hourly buckets; worth showing from three days up. */
-function NginxHeatmap({ result, metric }: { result: NginxResult; metric: NginxMetric }) {
-  const c = useChartColors();
-  const [by, setBy] = useState<HeatBy>("count");
-  const measured = measuredCount(result, metric) > 0;
-  const view: HeatBy = by === "p95" && !measured ? "count" : by;
-  const { rows, cellOf } = useMemo(() => {
-    const byDate = new Map<string, (NginxTimeBucket | null)[]>();
-    for (const bucket of result.hourlyStats) {
+function NginxHeatmap(props: { result: NginxResult; metric: NginxMetric }) {
+  const c = chartColors;
+  const [by, setBy] = createSignal<HeatBy>("count");
+  const measured = () => measuredCount(props.result, props.metric) > 0;
+  const view = (): HeatBy => (by() === "p95" && !measured() ? "count" : by());
+  const byDate = createMemo(() => {
+    const map = new Map<string, (NginxTimeBucket | null)[]>();
+    for (const bucket of props.result.hourlyStats) {
       const date = bucket.label.slice(0, 10);
       const hour = Number(bucket.label.slice(11, 13));
-      let cells = byDate.get(date);
-      if (!cells) byDate.set(date, (cells = Array.from({ length: 24 }, () => null)));
+      let cells = map.get(date);
+      if (!cells) map.set(date, (cells = Array.from({ length: 24 }, () => null)));
       if (hour >= 0 && hour < 24) cells[hour] = bucket;
     }
-    const rows: HeatmapRow[] = [...byDate.entries()]
+    return map;
+  });
+  const rows = createMemo((): HeatmapRow[] => {
+    const shade = view();
+    const metric = props.metric;
+    return [...byDate().entries()]
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([date, cells]) => ({
         key: date,
@@ -271,204 +276,205 @@ function NginxHeatmap({ result, metric }: { result: NginxResult; metric: NginxMe
         cells: cells.map((b) =>
           !b || b.count === 0
             ? null
-            : view === "count"
+            : shade === "count"
               ? b.count
-              : view === "errors"
+              : shade === "errors"
                 ? b.errorCount / b.count
                 : bucketLatency(b, metric).p95Ms,
         ),
       }));
-    return { rows, cellOf: (date: string, hour: number) => byDate.get(date)?.[hour] ?? null };
-  }, [result.hourlyStats, view, metric]);
-  if (rows.length < 3) return null;
+  });
   return (
-    <ChartCard
-      testId="nginx-heatmap"
-      title="Day × hour"
-      controls={
-        <ChartTabs
-          label="Shade cells by"
-          mode="nginx"
-          value={view}
-          onChange={setBy}
-          options={[
-            { value: "count", label: "Requests" },
-            { value: "errors", label: "Error rate" },
-            ...(measured ? [{ value: "p95" as const, label: "p95" }] : []),
-          ]}
+    <Show when={rows().length >= 3}>
+      <ChartCard
+        testId="nginx-heatmap"
+        title="Day × hour"
+        controls={
+          <ChartTabs
+            label="Shade cells by"
+            mode="nginx"
+            value={view()}
+            onChange={setBy}
+            options={[
+              { value: "count", label: "Requests" },
+              { value: "errors", label: "Error rate" },
+              ...(measured() ? [{ value: "p95" as const, label: "p95" }] : []),
+            ]}
+          />
+        }
+      >
+        <Heatmap
+          rows={rows()}
+          color={view() === "errors" ? c().error : c().accent.nginx}
+          format={
+            view() === "count"
+              ? formatNum
+              : view() === "errors"
+                ? (v: number) => share(v, 1)
+                : formatMs
+          }
+          details={(row, hour) => {
+            const b = byDate().get(row.key)?.[hour] ?? null;
+            const time = b ? bucketLatency(b, props.metric) : null;
+            return {
+              title: `${row.label} · ${String(hour).padStart(2, "0")}:00`,
+              rows: b
+                ? [
+                    { name: "requests", value: formatNum(b.count) },
+                    {
+                      name: "4xx + 5xx",
+                      value: `${formatNum(b.errorCount)} (${share(b.errorCount, b.count)})`,
+                    },
+                    ...(time?.p95Ms != null ? [{ name: "p95", value: formatMs(time.p95Ms) }] : []),
+                  ]
+                : [{ name: "requests", value: "0" }],
+            };
+          }}
         />
-      }
-    >
-      <Heatmap
-        rows={rows}
-        color={view === "errors" ? c.error : c.accent.nginx}
-        format={view === "count" ? formatNum : view === "errors" ? (v) => share(v, 1) : formatMs}
-        details={(row, hour) => {
-          const b = cellOf(row.key, hour);
-          const time = b ? bucketLatency(b, metric) : null;
-          return {
-            title: `${row.label} · ${String(hour).padStart(2, "0")}:00`,
-            rows: b
-              ? [
-                  { name: "requests", value: formatNum(b.count) },
-                  {
-                    name: "4xx + 5xx",
-                    value: `${formatNum(b.errorCount)} (${share(b.errorCount, b.count)})`,
-                  },
-                  ...(time?.p95Ms != null ? [{ name: "p95", value: formatMs(time.p95Ms) }] : []),
-                ]
-              : [{ name: "requests", value: "0" }],
-          };
-        }}
-      />
-    </ChartCard>
+      </ChartCard>
+    </Show>
   );
 }
 
 /** HTTP status mix; clicking a family applies it as the status filter. */
-export function NginxStatusCard({ result }: { result: NginxResult }) {
-  const { statusFamily, statusCode, isParsing } = useNginxStore(
-    useShallow((s) => ({
-      statusFamily: s.filters.statusFamily,
-      statusCode: s.filters.statusCode,
-      isParsing: s.isParsing,
-    })),
-  );
-  const [showAll, setShowAll] = useState(false);
-  const total = result.summary.count;
-  const families = useMemo(() => {
+export function NginxStatusCard(props: { result: NginxResult }) {
+  const [showAll, setShowAll] = createSignal(false);
+  const total = () => props.result.summary.count;
+  const families = createMemo(() => {
     const sums = new Map<StatusTone, number>();
-    for (const row of result.statusCounts) {
+    for (const row of props.result.statusCounts) {
       const tone = statusTone(row.status);
       sums.set(tone, (sums.get(tone) ?? 0) + row.count);
     }
     return toneOrder.flatMap((tone) => {
       const count = sums.get(tone);
-      return count ? [[tone, count] as const] : [];
+      return count ? [{ tone, count }] : [];
     });
-  }, [result.statusCounts]);
-  const codes = useMemo(
-    () => [...result.statusCounts].sort((a, b) => b.count - a.count),
-    [result.statusCounts],
-  );
+  });
+  const codes = createMemo(() => [...props.result.statusCounts].sort((a, b) => b.count - a.count));
   return (
     <ChartCard testId="nginx-status-card" title="Status codes">
-      <div className="px-1.5 pt-1">
-        <div className="flex h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
-          {families.map(([tone, count]) => (
-            <span
-              key={tone}
-              title={`${toneLabel[tone]}: ${formatNum(count)}`}
-              style={{
-                width: `${(count * 100) / Math.max(1, total)}%`,
-                background: toneColor[tone],
-              }}
-            />
-          ))}
+      <div class="px-1.5 pt-1">
+        <div class="flex h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+          <For each={families()}>
+            {(f) => (
+              <span
+                title={`${toneLabel[f.tone]}: ${formatNum(f.count)}`}
+                style={{
+                  width: `${(f.count * 100) / Math.max(1, total())}%`,
+                  background: toneColor[f.tone],
+                }}
+              />
+            )}
+          </For>
         </div>
-        <div className="mt-2.5 grid grid-cols-2 gap-1.5">
-          {families.map(([tone, count]) => {
-            const family = familyOf[tone];
-            const active = statusFamily === family && family !== "all";
-            return (
-              <button
-                key={tone}
-                type="button"
-                disabled={isParsing || family === "all"}
-                aria-pressed={active}
-                onClick={() =>
-                  updateNginxFilters({ statusFamily: active ? "all" : family, statusCode: 0 })
-                }
-                className={cn(
-                  "flex items-center gap-2 rounded-md px-2 py-1 text-left text-[11px] ring-1 ring-transparent hover:bg-slate-50 dark:hover:bg-slate-800",
-                  active &&
-                    "bg-violet-50 ring-violet-200 dark:bg-violet-950/40 dark:ring-violet-800",
-                )}
-              >
-                <span
-                  className="size-2 shrink-0 rounded-full"
-                  style={{ background: toneColor[tone] }}
-                />
-                <span className="min-w-0 flex-1 truncate text-slate-600 dark:text-slate-300">
-                  {toneLabel[tone]}
-                </span>
-                <span className="font-semibold tabular-nums text-slate-800 dark:text-slate-100">
-                  {percent(count, total)}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-        <ul className="mt-2.5 flex flex-col divide-y divide-slate-100 border-t border-slate-100 text-xs dark:divide-slate-800 dark:border-slate-800">
-          {(showAll ? codes : codes.slice(0, 8)).map((row) => {
-            const active = statusCode === row.status;
-            return (
-              <li key={row.status}>
+        <div class="mt-2.5 grid grid-cols-2 gap-1.5">
+          <For each={families()}>
+            {(f) => {
+              const family = familyOf[f.tone];
+              const active = () => nginxState.filters.statusFamily === family && family !== "all";
+              return (
                 <button
                   type="button"
-                  disabled={isParsing}
-                  aria-pressed={active}
-                  title={active ? "Clear status filter" : `Show only ${row.status} responses`}
-                  onClick={() => filterNginxStatusCode(active ? 0 : row.status)}
-                  className={cn(
-                    "flex w-full items-center gap-2 rounded px-1 py-1 tabular-nums hover:bg-slate-50 dark:hover:bg-slate-800",
-                    active && "bg-violet-50 dark:bg-violet-950/40",
+                  disabled={nginxState.isParsing || family === "all"}
+                  aria-pressed={ariaBool(active())}
+                  onClick={() =>
+                    updateNginxFilters({ statusFamily: active() ? "all" : family, statusCode: 0 })
+                  }
+                  class={cn(
+                    "flex items-center gap-2 rounded-md px-2 py-1 text-left text-[11px] ring-1 ring-transparent hover:bg-slate-50 dark:hover:bg-slate-800",
+                    active() &&
+                      "bg-violet-50 ring-violet-200 dark:bg-violet-950/40 dark:ring-violet-800",
                   )}
                 >
                   <span
-                    className="w-9 rounded py-0.5 text-center text-[10px] font-semibold text-white"
-                    style={{ background: toneColor[statusTone(row.status)] }}
-                  >
-                    {row.status}
+                    class="size-2 shrink-0 rounded-full"
+                    style={{ background: toneColor[f.tone] }}
+                  />
+                  <span class="min-w-0 flex-1 truncate text-slate-600 dark:text-slate-300">
+                    {toneLabel[f.tone]}
                   </span>
-                  <span className="min-w-0 flex-1 truncate text-left text-[11px] text-slate-500 dark:text-slate-400">
-                    {statusText.get(row.status) ?? ""}
-                  </span>
-                  <span className="text-right text-slate-700 dark:text-slate-200">
-                    {formatNum(row.count)}
-                  </span>
-                  <span className="w-12 text-right text-[11px] text-slate-500">
-                    {percent(row.count, total)}
+                  <span class="font-semibold tabular-nums text-slate-800 dark:text-slate-100">
+                    {percent(f.count, total())}
                   </span>
                 </button>
-              </li>
-            );
-          })}
+              );
+            }}
+          </For>
+        </div>
+        <ul class="mt-2.5 flex flex-col divide-y divide-slate-100 border-t border-slate-100 text-xs dark:divide-slate-800 dark:border-slate-800">
+          <For each={showAll() ? codes() : codes().slice(0, 8)}>
+            {(row) => {
+              const active = () => nginxState.filters.statusCode === row.status;
+              return (
+                <li>
+                  <button
+                    type="button"
+                    disabled={nginxState.isParsing}
+                    aria-pressed={ariaBool(active())}
+                    title={active() ? "Clear status filter" : `Show only ${row.status} responses`}
+                    onClick={() => filterNginxStatusCode(active() ? 0 : row.status)}
+                    class={cn(
+                      "flex w-full items-center gap-2 rounded px-1 py-1 tabular-nums hover:bg-slate-50 dark:hover:bg-slate-800",
+                      active() && "bg-violet-50 dark:bg-violet-950/40",
+                    )}
+                  >
+                    <span
+                      class="w-9 rounded py-0.5 text-center text-[10px] font-semibold text-white"
+                      style={{ background: toneColor[statusTone(row.status)] }}
+                    >
+                      {row.status}
+                    </span>
+                    <span class="min-w-0 flex-1 truncate text-left text-[11px] text-slate-500 dark:text-slate-400">
+                      {statusText.get(row.status) ?? ""}
+                    </span>
+                    <span class="text-right text-slate-700 dark:text-slate-200">
+                      {formatNum(row.count)}
+                    </span>
+                    <span class="w-12 text-right text-[11px] text-slate-500">
+                      {percent(row.count, total())}
+                    </span>
+                  </button>
+                </li>
+              );
+            }}
+          </For>
         </ul>
-        {codes.length > 8 && (
+        <Show when={codes().length > 8}>
           <button
             type="button"
-            onClick={() => setShowAll(!showAll)}
-            className={cn(mutedClass, "mt-1 font-medium text-violet-700 dark:text-violet-300")}
+            onClick={() => setShowAll(!showAll())}
+            class={cn(mutedClass, "mt-1 font-medium text-violet-700 dark:text-violet-300")}
           >
-            {showAll ? "Show fewer codes" : `Show all ${codes.length} codes`}
+            {showAll() ? "Show fewer codes" : `Show all ${codes().length} codes`}
           </button>
-        )}
+        </Show>
       </div>
     </ChartCard>
   );
 }
 
-function Highlight({ label, value, detail }: { label: string; value: string; detail: string }) {
+function Highlight(props: { label: string; value: string; detail: string }) {
   return (
-    <div className="min-w-0 bg-white px-3 py-2 dark:bg-slate-900">
-      <div className="text-xs font-medium text-slate-500 dark:text-slate-400">{label}</div>
-      <div className="mt-0.5 flex min-w-0 items-baseline gap-2">
-        <span className="shrink-0 font-mono-data text-sm font-semibold text-slate-900 dark:text-slate-100">
-          {value}
+    <div class="min-w-0 bg-white px-3 py-2 dark:bg-slate-900">
+      <div class="text-xs font-medium text-slate-500 dark:text-slate-400">{props.label}</div>
+      <div class="mt-0.5 flex min-w-0 items-baseline gap-2">
+        <span class="shrink-0 font-mono-data text-sm font-semibold text-slate-900 dark:text-slate-100">
+          {props.value}
         </span>
-        <span className="truncate text-[10px] text-slate-500 dark:text-slate-400">{detail}</span>
+        <span class="truncate text-[10px] text-slate-500 dark:text-slate-400">{props.detail}</span>
       </div>
     </div>
   );
 }
 
-export function NginxTrafficView({ result, metric }: { result: NginxResult; metric: NginxMetric }) {
-  const highlights = useMemo(() => {
+export function NginxTrafficView(props: { result: NginxResult; metric: NginxMetric }) {
+  const highlights = createMemo(() => {
+    const metric = props.metric;
     let busiest: NginxTimeBucket | null = null;
     let slowest: NginxTimeBucket | null = null;
     let worstErrors: NginxTimeBucket | null = null;
-    for (const bucket of result.hourlyStats) {
+    for (const bucket of props.result.hourlyStats) {
       if (!busiest || bucket.count > busiest.count) busiest = bucket;
       const p95 = bucketLatency(bucket, metric).p95Ms;
       if (p95 != null && (!slowest || p95 > (bucketLatency(slowest, metric).p95Ms ?? -1)))
@@ -481,60 +487,72 @@ export function NginxTrafficView({ result, metric }: { result: NginxResult; metr
         worstErrors = bucket;
     }
     return { busiest, slowest, worstErrors };
-  }, [result.hourlyStats, metric]);
-  if (result.summary.count === 0) {
-    return (
-      <ChartCard title="Traffic">
-        <ChartEmpty height={160}>No requests match these filters.</ChartEmpty>
-      </ChartCard>
-    );
-  }
-  const { busiest, slowest, worstErrors } = highlights;
-  const measured = measuredCount(result, metric) > 0;
-  const profiled = result.summary.requestTime.count > 0 || result.summary.upstreamTime.count > 0;
+  });
+  const measured = () => measuredCount(props.result, props.metric) > 0;
+  const profiled = () =>
+    props.result.summary.requestTime.count > 0 || props.result.summary.upstreamTime.count > 0;
   return (
-    <div className="flex flex-col gap-3">
-      <div
-        className={cn(
-          "grid gap-px overflow-hidden rounded-lg border border-slate-200 bg-slate-200 dark:border-slate-800 dark:bg-slate-800",
-          slowest ? "sm:grid-cols-3" : "sm:grid-cols-2",
-        )}
-      >
-        {busiest && (
-          <Highlight
-            label="Busiest hour"
-            value={busiest.label}
-            detail={`${formatNum(busiest.count)} requests · ${formatBytes(busiest.bodyBytes)}`}
-          />
-        )}
-        {slowest && (
-          <Highlight
-            label="Slowest hour (p95)"
-            value={slowest.label}
-            detail={`p95 ${latency(bucketLatency(slowest, metric).p95Ms)} · avg ${latency(bucketLatency(slowest, metric).avgMs)}`}
-          />
-        )}
-        {worstErrors && (
-          <Highlight
-            label="Highest error rate"
-            value={worstErrors.label}
-            detail={`${percent(worstErrors.errorCount, worstErrors.count)} · ${formatNum(worstErrors.errorCount)} of ${formatNum(worstErrors.count)}`}
-          />
-        )}
-      </div>
-      <div className="grid items-start gap-3 xl:grid-cols-3">
-        <div className="min-w-0 xl:col-span-2">
-          <NginxTimelineChart result={result} metric={metric} />
+    <Show
+      when={props.result.summary.count > 0}
+      fallback={
+        <ChartCard title="Traffic">
+          <ChartEmpty height={160}>No requests match these filters.</ChartEmpty>
+        </ChartCard>
+      }
+    >
+      <div class="flex flex-col gap-3">
+        <div
+          class={cn(
+            "grid gap-px overflow-hidden rounded-lg border border-slate-200 bg-slate-200 dark:border-slate-800 dark:bg-slate-800",
+            highlights().slowest ? "sm:grid-cols-3" : "sm:grid-cols-2",
+          )}
+        >
+          <Show when={highlights().busiest}>
+            {(busiest) => (
+              <Highlight
+                label="Busiest hour"
+                value={busiest().label}
+                detail={`${formatNum(busiest().count)} requests · ${formatBytes(busiest().bodyBytes)}`}
+              />
+            )}
+          </Show>
+          <Show when={highlights().slowest}>
+            {(slowest) => (
+              <Highlight
+                label="Slowest hour (p95)"
+                value={slowest().label}
+                detail={`p95 ${latency(bucketLatency(slowest(), props.metric).p95Ms)} · avg ${latency(bucketLatency(slowest(), props.metric).avgMs)}`}
+              />
+            )}
+          </Show>
+          <Show when={highlights().worstErrors}>
+            {(worst) => (
+              <Highlight
+                label="Highest error rate"
+                value={worst().label}
+                detail={`${percent(worst().errorCount, worst().count)} · ${formatNum(worst().errorCount)} of ${formatNum(worst().count)}`}
+              />
+            )}
+          </Show>
         </div>
-        <NginxStatusCard result={result} />
-      </div>
-      {(measured || profiled) && (
-        <div className={cn("grid items-start gap-3", measured && profiled && "lg:grid-cols-2")}>
-          {measured && <NginxLatencyDistribution result={result} metric={metric} />}
-          {profiled && <NginxLatencyProfile result={result} />}
+        <div class="grid items-start gap-3 xl:grid-cols-3">
+          <div class="min-w-0 xl:col-span-2">
+            <NginxTimelineChart result={props.result} metric={props.metric} />
+          </div>
+          <NginxStatusCard result={props.result} />
         </div>
-      )}
-      <NginxHeatmap result={result} metric={metric} />
-    </div>
+        <Show when={measured() || profiled()}>
+          <div class={cn("grid items-start gap-3", measured() && profiled() && "lg:grid-cols-2")}>
+            <Show when={measured()}>
+              <NginxLatencyDistribution result={props.result} metric={props.metric} />
+            </Show>
+            <Show when={profiled()}>
+              <NginxLatencyProfile result={props.result} />
+            </Show>
+          </div>
+        </Show>
+        <NginxHeatmap result={props.result} metric={props.metric} />
+      </div>
+    </Show>
   );
 }

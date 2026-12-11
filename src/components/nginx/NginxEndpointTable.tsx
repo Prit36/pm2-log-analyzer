@@ -1,14 +1,16 @@
-import { ArrowDown, ArrowUp, Copy, Filter } from "lucide-react";
-import { List, type RowComponentProps } from "react-window";
-import { useShallow } from "zustand/react/shallow";
-import { useNginxStore } from "../../store/nginxStore";
+import { createMemo, For, Show } from "solid-js";
+import { Dynamic } from "@solidjs/web";
+import { ArrowDown, ArrowUp, Copy, Filter } from "@lucide/solid";
+import { nginxState, nginxStore } from "../../store/nginxStore";
 import type { NginxEndpoint, NginxMetric, NginxResult, NginxSortKey } from "../../nginx/types";
 import { formatBytes, formatNum } from "../../utils/format";
 import { cn } from "../../utils/cn";
+import { ariaBool } from "../../utils/aria";
+import { VirtualList } from "../ui/VirtualList";
 import { updateNginxFilters } from "./NginxFilterBar";
 import { errorTone, latency, panelClass, percent } from "./nginxUi";
 
-const { showToast } = useNginxStore.getState();
+const { showToast } = nginxStore.getState();
 export function getMethodClass(method: string): string {
   switch (method) {
     case "GET":
@@ -62,7 +64,7 @@ export async function copyNginxPath(path: string): Promise<void> {
 
 /** Narrows every report to one endpoint, keeping any exact client (`ip:`) filter. */
 export function filterNginxEndpoint(path: string): void {
-  const clients = useNginxStore
+  const clients = nginxStore
     .getState()
     .filters.query.split(/\s+/)
     .filter((part) => part.toLowerCase().startsWith("ip:"));
@@ -70,263 +72,245 @@ export function filterNginxEndpoint(path: string): void {
 }
 
 export function sortNginxEndpoints(sortKey: NginxSortKey): void {
-  const filters = useNginxStore.getState().filters;
+  const filters = nginxStore.getState().filters;
   updateNginxFilters({
     sortKey,
     sortDir: filters.sortKey === sortKey && filters.sortDir === "desc" ? "asc" : "desc",
   });
 }
 
-type EndpointRowProps = {
-  rows: NginxEndpoint[];
+const ROW_HEIGHT = 36;
+
+function EndpointRow(props: {
+  row: NginxEndpoint;
   metric: NginxMetric;
   maxCount: number;
   timed: boolean;
-};
-function EndpointRow({
-  index,
-  style,
-  rows,
-  metric,
-  maxCount,
-  timed,
-}: RowComponentProps<EndpointRowProps>) {
-  const row = rows[index];
-  if (!row) return null;
-  const time = metric === "request" ? row.requestTime : row.upstreamTime;
-  const timedTitle = `${formatNum(time.count)} / ${formatNum(row.count)} requests timed (${percent(time.count, row.count)})`;
+}) {
+  const row = () => props.row;
+  const time = () => (props.metric === "request" ? row().requestTime : row().upstreamTime);
+  const timedTitle = () =>
+    `${formatNum(time().count)} / ${formatNum(row().count)} requests timed (${percent(time().count, row().count)})`;
   return (
     <div
       role="row"
-      style={style}
-      className={`${endpointGrid(timed)} group/row border-b border-slate-100 text-[13px] tabular-nums text-slate-700 hover:bg-violet-50/40 dark:border-slate-800 dark:text-slate-200 dark:hover:bg-violet-950/20`}
+      class={`${endpointGrid(props.timed)} group/row h-full border-b border-slate-100 text-[13px] tabular-nums text-slate-700 hover:bg-violet-50/40 dark:border-slate-800 dark:text-slate-200 dark:hover:bg-violet-950/20`}
     >
-      <div role="cell" className="flex min-w-0 items-center gap-2">
+      <div role="cell" class="flex min-w-0 items-center gap-2">
         <span
-          className={cn(
+          class={cn(
             "inline-block w-11 shrink-0 rounded py-0.5 text-center text-[10px] font-bold uppercase tracking-wide ring-1 dark:ring-0",
-            getMethodClass(row.method),
+            getMethodClass(row().method),
           )}
         >
-          {row.method}
+          {row().method}
         </span>
         <button
           type="button"
-          title={`Filter the dashboard to ${row.path}`}
-          onClick={() => filterNginxEndpoint(row.path)}
-          className="min-w-0 truncate text-left font-mono-data text-[11px] text-slate-800 hover:text-violet-600 hover:underline dark:text-slate-200 dark:hover:text-violet-400"
+          title={`Filter the dashboard to ${row().path}`}
+          onClick={() => filterNginxEndpoint(row().path)}
+          class="min-w-0 truncate text-left font-mono-data text-[11px] text-slate-800 hover:text-violet-600 hover:underline dark:text-slate-200 dark:hover:text-violet-400"
         >
-          {row.path}
+          {row().path}
         </button>
-        <span className="flex shrink-0 items-center opacity-0 group-hover/row:opacity-100 focus-within:opacity-100">
+        <span class="flex shrink-0 items-center opacity-0 group-hover/row:opacity-100 focus-within:opacity-100">
           <button
             type="button"
             title="Filter to this endpoint"
-            aria-label={`Filter to ${row.path}`}
-            onClick={() => filterNginxEndpoint(row.path)}
-            className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-violet-700 dark:hover:bg-slate-800 dark:hover:text-violet-300"
+            aria-label={`Filter to ${row().path}`}
+            onClick={() => filterNginxEndpoint(row().path)}
+            class="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-violet-700 dark:hover:bg-slate-800 dark:hover:text-violet-300"
           >
-            <Filter className="size-3" aria-hidden />
+            <Filter class="size-3" aria-hidden="true" />
           </button>
           <button
             type="button"
             title="Copy path"
-            aria-label={`Copy ${row.path}`}
-            onClick={() => void copyNginxPath(row.path)}
-            className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-violet-700 dark:hover:bg-slate-800 dark:hover:text-violet-300"
+            aria-label={`Copy ${row().path}`}
+            onClick={() => void copyNginxPath(row().path)}
+            class="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-violet-700 dark:hover:bg-slate-800 dark:hover:text-violet-300"
           >
-            <Copy className="size-3" aria-hidden />
+            <Copy class="size-3" aria-hidden="true" />
           </button>
         </span>
       </div>
-      <div role="cell" className="flex items-center justify-end gap-2">
-        <span className="h-1.5 w-10 shrink-0 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+      <div role="cell" class="flex items-center justify-end gap-2">
+        <span class="h-1.5 w-10 shrink-0 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
           <span
-            className="block h-full rounded-full bg-violet-400"
-            style={{ width: `${maxCount > 0 ? Math.max(4, (row.count * 100) / maxCount) : 0}%` }}
+            class="block h-full rounded-full bg-violet-400"
+            style={{
+              width: `${props.maxCount > 0 ? Math.max(4, (row().count * 100) / props.maxCount) : 0}%`,
+            }}
           />
         </span>
-        <span>{formatNum(row.count)}</span>
+        <span>{formatNum(row().count)}</span>
       </div>
-      <div role="cell" className="text-right">
-        {row.errorCount === 0 ? (
-          <span className="text-slate-300 dark:text-slate-600">0</span>
-        ) : (
-          <>
-            <span>{formatNum(row.errorCount)}</span>{" "}
-            <span className={cn("text-[10px] font-semibold", errorTone(row.errorCount, row.count))}>
-              {percent(row.errorCount, row.count)}
-            </span>
-          </>
-        )}
+      <div role="cell" class="text-right">
+        <Show
+          when={row().errorCount > 0}
+          fallback={<span class="text-slate-300 dark:text-slate-600">0</span>}
+        >
+          <span>{formatNum(row().errorCount)}</span>{" "}
+          <span class={cn("text-[10px] font-semibold", errorTone(row().errorCount, row().count))}>
+            {percent(row().errorCount, row().count)}
+          </span>
+        </Show>
       </div>
-      {timed && (
-        <>
-          <div role="cell" className="text-right" title={timedTitle}>
-            {latency(time.avgMs)}
-          </div>
-          <div
-            role="cell"
-            className="text-right font-semibold text-violet-700 dark:text-violet-300"
-            title={timedTitle}
-          >
-            {latency(time.p95Ms)}
-          </div>
-          <div role="cell" className="text-right" title={timedTitle}>
-            {latency(time.p99Ms)}
-          </div>
-          <div role="cell" className="text-right" title={timedTitle}>
-            {latency(time.maxMs)}
-          </div>
-        </>
-      )}
-      <div role="cell" className="text-right text-slate-500 dark:text-slate-400">
-        {formatBytes(row.bodyBytes)}
+      <Show when={props.timed}>
+        <div role="cell" class="text-right" title={timedTitle()}>
+          {latency(time().avgMs)}
+        </div>
+        <div
+          role="cell"
+          class="text-right font-semibold text-violet-700 dark:text-violet-300"
+          title={timedTitle()}
+        >
+          {latency(time().p95Ms)}
+        </div>
+        <div role="cell" class="text-right" title={timedTitle()}>
+          {latency(time().p99Ms)}
+        </div>
+        <div role="cell" class="text-right" title={timedTitle()}>
+          {latency(time().maxMs)}
+        </div>
+      </Show>
+      <div role="cell" class="text-right text-slate-500 dark:text-slate-400">
+        {formatBytes(row().bodyBytes)}
       </div>
     </div>
   );
 }
 
-export function NginxEndpointTable({
-  result,
-  metric,
-}: {
-  result: NginxResult;
-  metric: NginxMetric;
-}) {
-  const { sortKey, sortDir, topN, isParsing } = useNginxStore(
-    useShallow((s) => ({
-      sortKey: s.filters.sortKey,
-      sortDir: s.filters.sortDir,
-      topN: s.filters.topN,
-      isParsing: s.isParsing,
-    })),
+const UNTIMED_KEYS: (NginxSortKey | null)[] = ["path", "count", "errorCount", "bodyBytes"];
+
+export function NginxEndpointTable(props: { result: NginxResult; metric: NginxMetric }) {
+  const filters = () => nginxState.filters;
+  const timed = () =>
+    (props.metric === "request"
+      ? props.result.summary.requestTime
+      : props.result.summary.upstreamTime
+    ).count > 0;
+  const visibleColumns = () =>
+    timed() ? columns : columns.filter((column) => UNTIMED_KEYS.includes(column.key));
+  const maxCount = createMemo(() =>
+    props.result.endpoints.reduce((max, row) => Math.max(max, row.count), 0),
   );
-  const timed =
-    (metric === "request" ? result.summary.requestTime : result.summary.upstreamTime).count > 0;
-  const visibleColumns = timed
-    ? columns
-    : columns.filter(
-        (column) =>
-          column.key === "path" ||
-          column.key === "count" ||
-          column.key === "errorCount" ||
-          column.key === "bodyBytes",
-      );
+  const limits = () => {
+    const topN = filters().topN;
+    return rowLimits.includes(topN) ? rowLimits : [topN, ...rowLimits];
+  };
   return (
-    <section className={panelClass}>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-3.5 py-2.5 dark:border-slate-800">
-        <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+    <section class={panelClass}>
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-3.5 py-2.5 dark:border-slate-800">
+        <h2 class="text-sm font-semibold text-slate-900 dark:text-slate-100">
           Endpoints{" "}
-          <span className="ml-1 text-xs font-normal text-slate-500 tabular-nums dark:text-slate-400">
-            {result.endpointCount > result.endpoints.length
-              ? `${formatNum(result.endpoints.length)} of ${formatNum(result.endpointCount)}`
-              : formatNum(result.endpoints.length)}
+          <span class="ml-1 text-xs font-normal text-slate-500 tabular-nums dark:text-slate-400">
+            {props.result.endpointCount > props.result.endpoints.length
+              ? `${formatNum(props.result.endpoints.length)} of ${formatNum(props.result.endpointCount)}`
+              : formatNum(props.result.endpoints.length)}
           </span>
         </h2>
         <fieldset
-          disabled={isParsing}
-          className="flex flex-wrap items-center gap-2 text-xs text-slate-500 disabled:opacity-50 dark:text-slate-400"
+          disabled={nginxState.isParsing}
+          class="flex flex-wrap items-center gap-2 text-xs text-slate-500 disabled:opacity-50 dark:text-slate-400"
         >
-          <div role="group" aria-label="Sort endpoints" className="flex flex-wrap gap-1">
-            {presets
-              .filter((preset) => timed || preset.key !== "p95Ms")
-              .map((preset) => (
+          <div role="group" aria-label="Sort endpoints" class="flex flex-wrap gap-1">
+            <For each={presets.filter((preset) => timed() || preset.key !== "p95Ms")}>
+              {(preset) => (
                 <button
-                  key={preset.key}
                   type="button"
-                  aria-pressed={sortKey === preset.key}
+                  aria-pressed={ariaBool(filters().sortKey === preset.key)}
                   onClick={() => updateNginxFilters({ sortKey: preset.key, sortDir: "desc" })}
-                  className={cn(
+                  class={cn(
                     "rounded-md px-2 py-0.5 text-xs font-medium transition-colors",
-                    sortKey === preset.key
+                    filters().sortKey === preset.key
                       ? "bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300"
                       : "text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800",
                   )}
                 >
                   {preset.label}
                 </button>
-              ))}
+              )}
+            </For>
           </div>
-          <label className="flex items-center gap-1">
+          <label class="flex items-center gap-1">
             Show
             <select
               aria-label="Endpoint row limit"
-              className="h-7 rounded-md border border-slate-200 bg-white px-1.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-              value={topN}
-              onChange={(event) => updateNginxFilters({ topN: Number(event.target.value) })}
+              class="h-7 rounded-md border border-slate-200 bg-white px-1.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+              value={filters().topN}
+              onChange={(event) => updateNginxFilters({ topN: Number(event.currentTarget.value) })}
             >
-              {(rowLimits.includes(topN) ? rowLimits : [topN, ...rowLimits]).map((limit) => (
-                <option key={limit} value={limit}>
-                  {limit}
-                </option>
-              ))}
+              <For each={limits()}>{(limit) => <option value={limit}>{limit}</option>}</For>
             </select>
           </label>
         </fieldset>
       </div>
-      <div className="overflow-x-auto" role="table" aria-label="Nginx endpoints">
-        <div className={timed ? "min-w-[750px]" : "min-w-[640px]"}>
+      <div class="overflow-x-auto" role="table" aria-label="Nginx endpoints">
+        <div class={timed() ? "min-w-[750px]" : "min-w-[640px]"}>
           <div
             role="row"
-            className={`${endpointGrid(timed)} h-9 border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-950/50 dark:text-slate-400`}
+            class={`${endpointGrid(timed())} h-9 border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-950/50 dark:text-slate-400`}
           >
-            {visibleColumns.map((column, index) =>
-              column.key ? (
-                <button
-                  role="columnheader"
-                  type="button"
-                  key={column.label}
-                  title={column.title}
-                  onClick={() => column.key && sortNginxEndpoints(column.key)}
-                  className={cn(
-                    "flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200",
-                    index > 0 && "justify-end",
-                    sortKey === column.key && "text-violet-700 dark:text-violet-300",
+            <For each={visibleColumns()}>
+              {(column, index) => (
+                <Show
+                  when={column.key}
+                  fallback={
+                    <span role="columnheader" title={column.title} class="text-right">
+                      {column.label}
+                    </span>
+                  }
+                >
+                  {(key) => (
+                    <button
+                      role="columnheader"
+                      type="button"
+                      title={column.title}
+                      onClick={() => sortNginxEndpoints(key())}
+                      class={cn(
+                        "flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200",
+                        index() > 0 && "justify-end",
+                        filters().sortKey === key() && "text-violet-700 dark:text-violet-300",
+                      )}
+                    >
+                      {column.label}
+                      <Show when={filters().sortKey === key()}>
+                        <Dynamic
+                          component={filters().sortDir === "desc" ? ArrowDown : ArrowUp}
+                          class="size-3"
+                        />
+                      </Show>
+                    </button>
                   )}
-                >
-                  {column.label}
-                  {sortKey === column.key &&
-                    (sortDir === "desc" ? (
-                      <ArrowDown className="size-3" />
-                    ) : (
-                      <ArrowUp className="size-3" />
-                    ))}
-                </button>
-              ) : (
-                <span
-                  role="columnheader"
-                  key={column.label}
-                  title={column.title}
-                  className="text-right"
-                >
-                  {column.label}
-                </span>
-              ),
-            )}
+                </Show>
+              )}
+            </For>
           </div>
-          {result.endpoints.length > 0 && (
-            <List
-              rowComponent={EndpointRow}
-              rowProps={{
-                rows: result.endpoints,
-                metric,
-                timed,
-                maxCount: result.endpoints.reduce((max, row) => Math.max(max, row.count), 0),
-              }}
-              rowCount={result.endpoints.length}
-              rowHeight={36}
-              overscanCount={8}
-              style={{ height: Math.min(36 * 14, result.endpoints.length * 36) }}
-            />
-          )}
+          <Show when={props.result.endpoints.length > 0}>
+            <VirtualList
+              items={props.result.endpoints}
+              rowHeight={ROW_HEIGHT}
+              overscan={8}
+              height={Math.min(ROW_HEIGHT * 14, props.result.endpoints.length * ROW_HEIGHT)}
+            >
+              {(row) => (
+                <EndpointRow
+                  row={row()}
+                  metric={props.metric}
+                  timed={timed()}
+                  maxCount={maxCount()}
+                />
+              )}
+            </VirtualList>
+          </Show>
         </div>
       </div>
-      {result.endpoints.length === 0 && (
-        <p className="px-3 py-8 text-center text-xs text-slate-500">
+      <Show when={props.result.endpoints.length === 0}>
+        <p class="px-3 py-8 text-center text-xs text-slate-500">
           No endpoints match these filters.
         </p>
-      )}
+      </Show>
     </section>
   );
 }

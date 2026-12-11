@@ -1,4 +1,5 @@
-import { create } from "zustand";
+import { reactive } from "./reactive";
+import { createStore } from "zustand/vanilla";
 import { persist } from "zustand/middleware";
 
 export type AppMode = "pm2" | "mongo" | "nginx";
@@ -9,7 +10,7 @@ type AppModeState = {
   toggleMode: () => void;
 };
 
-export const useAppModeStore = create<AppModeState>()(
+export const appModeStore = createStore<AppModeState>()(
   persist(
     (set, get) => ({
       mode: "pm2",
@@ -22,3 +23,5 @@ export const useAppModeStore = create<AppModeState>()(
     },
   ),
 );
+
+export const appModeState = reactive(appModeStore);

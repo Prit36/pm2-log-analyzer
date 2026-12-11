@@ -1,4 +1,4 @@
-import { Database, FileText, Network, type LucideIcon } from "lucide-react";
+import { Database, FileText, Network, type LucideIcon } from "@lucide/solid";
 import type { AppMode } from "../../store/appModeStore";
 
 /** Literal class strings per mode so Tailwind can see them. */

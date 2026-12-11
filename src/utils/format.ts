@@ -37,8 +37,10 @@ export function formatMsTick(ms: number) {
   return `${Number((ms / 1000).toFixed(1))}s`;
 }
 
+const numberFormat = new Intl.NumberFormat();
+
 export function formatNum(n: number) {
-  return new Intl.NumberFormat().format(n);
+  return numberFormat.format(n);
 }
 
 export function formatBytes(bytes: number): string {

@@ -1,8 +1,9 @@
-import type { ReactNode } from "react";
+import { For, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
 
 export type RankedItem = {
   key: string;
-  label: ReactNode;
+  label: JSX.Element;
   title: string;
   value: number;
   /** The bar's value, printed at its end. */
@@ -11,65 +12,78 @@ export type RankedItem = {
   detail?: string;
 };
 
+const ROW = "flex w-full flex-col gap-1 rounded-md px-1.5 py-1.5 text-left";
+
 /** Ranked horizontal bars as rows; selecting a row calls `onSelect` with its key. */
-export function RankedBars({
-  items,
-  color,
-  onSelect,
-  height,
-}: {
+export function RankedBars(props: {
   items: RankedItem[];
   color: string;
   onSelect?: (key: string) => void;
   height?: number;
 }) {
-  const max = Math.max(1e-9, ...items.map((item) => item.value));
+  const max = () => {
+    let max = 1e-9;
+    for (const item of props.items) if (item.value > max) max = item.value;
+    return max;
+  };
   return (
-    <ol className="overflow-y-auto" style={height ? { maxHeight: height } : undefined}>
-      {items.map((item) => {
-        const body = (
-          <>
-            <span className="flex items-center gap-3">
-              <span className="flex min-w-0 flex-1 items-center gap-2">{item.label}</span>
-              <span className="shrink-0 font-mono-data text-[12px] font-semibold text-slate-900 tabular-nums dark:text-slate-100">
-                {item.display}
-              </span>
-            </span>
-            <span className="flex items-center gap-3">
-              <span className="relative h-1.5 min-w-12 flex-1 rounded-full bg-slate-100 dark:bg-slate-800">
-                <span
-                  className="absolute inset-y-0 left-0 rounded-full"
-                  style={{ width: `${Math.max(1, (item.value / max) * 100)}%`, background: color }}
-                />
-              </span>
-              {item.detail && (
-                <span className="shrink-0 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
-                  {item.detail}
+    <ol
+      class="overflow-y-auto"
+      style={props.height ? { "max-height": `${props.height}px` } : undefined}
+    >
+      <For each={props.items}>
+        {(item) => {
+          const body = () => (
+            <>
+              <span class="flex items-center gap-3">
+                <span class="flex min-w-0 flex-1 items-center gap-2">{item.label}</span>
+                <span class="shrink-0 font-mono-data text-[12px] font-semibold text-slate-900 tabular-nums dark:text-slate-100">
+                  {item.display}
                 </span>
-              )}
-            </span>
-          </>
-        );
-        const cls = "flex w-full flex-col gap-1 rounded-md px-1.5 py-1.5 text-left";
-        return (
-          <li key={item.key}>
-            {onSelect ? (
-              <button
-                type="button"
-                title={item.title}
-                onClick={() => onSelect(item.key)}
-                className={`${cls} hover:bg-slate-50 dark:hover:bg-slate-800/60`}
+              </span>
+              <span class="flex items-center gap-3">
+                <span class="relative h-1.5 min-w-12 flex-1 rounded-full bg-slate-100 dark:bg-slate-800">
+                  <span
+                    class="absolute inset-y-0 left-0 rounded-full"
+                    style={{
+                      width: `${Math.max(1, (item.value / max()) * 100)}%`,
+                      background: props.color,
+                    }}
+                  />
+                </span>
+                <Show when={item.detail}>
+                  <span class="shrink-0 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                    {item.detail}
+                  </span>
+                </Show>
+              </span>
+            </>
+          );
+          return (
+            <li>
+              <Show
+                when={props.onSelect}
+                fallback={
+                  <div title={item.title} class={ROW}>
+                    {body()}
+                  </div>
+                }
               >
-                {body}
-              </button>
-            ) : (
-              <div title={item.title} className={cls}>
-                {body}
-              </div>
-            )}
-          </li>
-        );
-      })}
+                {(select) => (
+                  <button
+                    type="button"
+                    title={item.title}
+                    onClick={() => select()(item.key)}
+                    class={`${ROW} hover:bg-slate-50 dark:hover:bg-slate-800/60`}
+                  >
+                    {body()}
+                  </button>
+                )}
+              </Show>
+            </li>
+          );
+        }}
+      </For>
     </ol>
   );
 }

@@ -1,18 +1,18 @@
-import { useState } from "react";
-import { ChevronDown, RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
-import { useShallow } from "zustand/react/shallow";
-import { useNginxStore } from "../../store/nginxStore";
+import { createMemo, createSignal, For, Show } from "solid-js";
+import { ChevronDown, RotateCcw, Search, SlidersHorizontal, X } from "@lucide/solid";
+import { nginxState, nginxStore } from "../../store/nginxStore";
 import { reaggregateNginx } from "../../hooks/useNginxParserWorker";
 import { DEFAULT_NGINX_FILTERS } from "../../nginx/types";
 import type { NginxFilters, NginxStatusFamily, NginxView } from "../../nginx/types";
 import type { NormalizeMode } from "../../parser";
 import { formatNum } from "../../utils/format";
 import { cn } from "../../utils/cn";
+import { ariaBool } from "../../utils/aria";
 import { percent } from "./nginxUi";
 import { Field, inputClass, Segmented } from "../ui/primitives";
 import { MODE_THEME } from "../ui/theme";
 
-const { setFilters, resetFilters, setActiveView } = useNginxStore.getState();
+const { setFilters, resetFilters, setActiveView } = nginxStore.getState();
 const fieldClass = cn(inputClass, MODE_THEME.nginx.ring);
 const normalizeModes: NormalizeMode[] = ["collapseIds", "stripQuery", "exact"];
 const statusFamilies: NginxStatusFamily[] = ["all", "errors", "2xx", "3xx", "4xx", "5xx"];
@@ -77,226 +77,225 @@ function activeChips(filters: NginxFilters): Chip[] {
   return chips;
 }
 
-function ActiveFilters({
-  filters,
-  matched,
-  total,
-}: {
-  filters: NginxFilters;
-  matched: number;
-  total: number;
-}) {
-  const chips = activeChips(filters);
-  if (chips.length === 0) return null;
+function ActiveFilters() {
+  const chips = createMemo(() => activeChips(nginxState.filters));
+  const matched = () => nginxState.result?.summary.count ?? 0;
+  const total = () => nginxState.result?.diagnostics.matchedLines ?? 0;
   return (
-    <div data-testid="nginx-active-filters" className="flex flex-wrap items-center gap-1.5 pb-2.5">
-      <span className="mr-1 text-xs text-slate-500 dark:text-slate-400">
-        Showing{" "}
-        <span className="font-semibold text-slate-700 dark:text-slate-200">
-          {formatNum(matched)}
-        </span>{" "}
-        of {formatNum(total)} requests ({percent(matched, total)})
-      </span>
-      {chips.map((chip) => (
-        <span
-          key={chip.key}
-          className="inline-flex max-w-72 items-center gap-1 rounded-full bg-violet-50 py-0.5 pr-1 pl-2 text-[11px] font-medium text-violet-700 ring-1 ring-violet-200 dark:bg-violet-950/50 dark:text-violet-300 dark:ring-violet-900"
-        >
-          <span className="truncate">{chip.label}</span>
-          <button
-            type="button"
-            aria-label={`Remove filter ${chip.label}`}
-            onClick={() => updateNginxFilters(chip.clear)}
-            className="rounded-full p-0.5 hover:bg-violet-200 dark:hover:bg-violet-900"
-          >
-            <X className="size-3" aria-hidden />
-          </button>
+    <Show when={chips().length > 0}>
+      <div data-testid="nginx-active-filters" class="flex flex-wrap items-center gap-1.5 pb-2.5">
+        <span class="mr-1 text-xs text-slate-500 dark:text-slate-400">
+          Showing{" "}
+          <span class="font-semibold text-slate-700 dark:text-slate-200">
+            {formatNum(matched())}
+          </span>{" "}
+          of {formatNum(total())} requests ({percent(matched(), total())})
         </span>
-      ))}
-    </div>
+        <For each={chips()}>
+          {(chip) => (
+            <span class="inline-flex max-w-72 items-center gap-1 rounded-full bg-violet-50 py-0.5 pr-1 pl-2 text-[11px] font-medium text-violet-700 ring-1 ring-violet-200 dark:bg-violet-950/50 dark:text-violet-300 dark:ring-violet-900">
+              <span class="truncate">{chip.label}</span>
+              <button
+                type="button"
+                aria-label={`Remove filter ${chip.label}`}
+                onClick={() => updateNginxFilters(chip.clear)}
+                class="rounded-full p-0.5 hover:bg-violet-200 dark:hover:bg-violet-900"
+              >
+                <X class="size-3" aria-hidden="true" />
+              </button>
+            </span>
+          )}
+        </For>
+      </div>
+    </Show>
   );
 }
 
+const VIEWS: { value: NginxView; label: string; count?: () => number }[] = [
+  { value: "endpoints", label: "Endpoints", count: () => nginxState.result?.endpointCount ?? 0 },
+  { value: "traffic", label: "Traffic" },
+  { value: "clients", label: "Clients", count: () => nginxState.result?.clientCount ?? 0 },
+  { value: "referrers", label: "Referrers", count: () => nginxState.result?.referrerCount ?? 0 },
+  {
+    value: "userAgents",
+    label: "User agents",
+    count: () => nginxState.result?.userAgentCount ?? 0,
+  },
+];
+
 function ViewTabs() {
-  const { activeView, endpointCount, clientCount, referrerCount, userAgentCount } = useNginxStore(
-    useShallow((s) => ({
-      activeView: s.activeView,
-      endpointCount: s.result?.endpointCount ?? 0,
-      clientCount: s.result?.clientCount ?? 0,
-      referrerCount: s.result?.referrerCount ?? 0,
-      userAgentCount: s.result?.userAgentCount ?? 0,
-    })),
-  );
-  const views: { value: NginxView; label: string; count?: number }[] = [
-    { value: "endpoints", label: "Endpoints", count: endpointCount },
-    { value: "traffic", label: "Traffic" },
-    { value: "clients", label: "Clients", count: clientCount },
-    { value: "referrers", label: "Referrers", count: referrerCount },
-    { value: "userAgents", label: "User agents", count: userAgentCount },
-  ];
   return (
     <nav
       aria-label="Nginx analysis views"
-      className="-mx-1 flex gap-1 overflow-x-auto border-b border-slate-200 [scrollbar-width:none] lg:hidden dark:border-slate-800"
+      class="-mx-1 flex gap-1 overflow-x-auto border-b border-slate-200 [scrollbar-width:none] lg:hidden dark:border-slate-800"
     >
-      {views.map((view) => {
-        const active = activeView === view.value;
-        return (
-          <button
-            key={view.value}
-            type="button"
-            data-testid={`nginx-view-${view.value}`}
-            aria-current={active ? "page" : undefined}
-            onClick={() => setActiveView(view.value)}
-            className={cn(
-              "flex shrink-0 items-center gap-1.5 px-2.5 py-2.5 text-[13px] font-medium",
-              active
-                ? MODE_THEME.nginx.tabActive
-                : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200",
-            )}
-          >
-            {view.label}
-            {view.count != null && (
-              <span
-                className={cn(
-                  "rounded-full px-1.5 text-[10px] font-medium tabular-nums",
-                  active
-                    ? "bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300"
-                    : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400",
+      <For each={VIEWS}>
+        {(view) => {
+          const active = () => nginxState.activeView === view.value;
+          return (
+            <button
+              type="button"
+              data-testid={`nginx-view-${view.value}`}
+              aria-current={active() ? "page" : undefined}
+              onClick={() => setActiveView(view.value)}
+              class={cn(
+                "flex shrink-0 items-center gap-1.5 px-2.5 py-2.5 text-[13px] font-medium",
+                active()
+                  ? MODE_THEME.nginx.tabActive
+                  : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200",
+              )}
+            >
+              {view.label}
+              <Show when={view.count}>
+                {(count) => (
+                  <span
+                    class={cn(
+                      "rounded-full px-1.5 text-[10px] font-medium tabular-nums",
+                      active()
+                        ? "bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300"
+                        : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400",
+                    )}
+                  >
+                    {formatNum(count()())}
+                  </span>
                 )}
-              >
-                {formatNum(view.count)}
-              </span>
-            )}
-          </button>
-        );
-      })}
+              </Show>
+            </button>
+          );
+        }}
+      </For>
     </nav>
   );
 }
 
+function toggleMethod(filters: NginxFilters, method: string): string[] {
+  if (method === "All") return [];
+  if (filters.methods.length === 0) return [method];
+  return filters.methods.includes(method)
+    ? filters.methods.filter((value) => value !== method)
+    : [...filters.methods, method];
+}
+
 export function NginxFilterBar() {
-  const { filters, dates, methods, isParsing, requestTimed, upstreamTimed, matched, total } =
-    useNginxStore(
-      useShallow((s) => ({
-        matched: s.result?.summary.count ?? 0,
-        total: s.result?.diagnostics.matchedLines ?? 0,
-        filters: s.filters,
-        dates: s.result?.dates,
-        methods: s.result?.methods,
-        isParsing: s.isParsing,
-        requestTimed: s.result?.summary.requestTime.count ?? 0,
-        upstreamTimed: s.result?.summary.upstreamTime.count ?? 0,
-      })),
+  const filters = () => nginxState.filters;
+  const dates = () => nginxState.result?.dates;
+  const methods = () => nginxState.result?.methods;
+  const extraCount = () => countMoreFilters(filters());
+  const [expanded, setExpanded] = createSignal(countMoreFilters(nginxStore.getState().filters) > 0);
+  const hasTiming = () =>
+    (nginxState.result?.summary.requestTime.count ?? 0) > 0 ||
+    (nginxState.result?.summary.upstreamTime.count ?? 0) > 0 ||
+    filters().minMs > 0 ||
+    filters().metric !== "request";
+  const changed = () => {
+    const f = filters();
+    return (
+      extraCount() > 0 ||
+      f.query !== "" ||
+      f.statusFamily !== "all" ||
+      f.statusCode !== 0 ||
+      f.metric !== "request" ||
+      f.sortKey !== "count" ||
+      f.sortDir !== "desc" ||
+      f.topN !== 50
     );
-  const extraCount = countMoreFilters(filters);
-  const [expanded, setExpanded] = useState(extraCount > 0);
-  const hasTiming =
-    requestTimed > 0 || upstreamTimed > 0 || filters.minMs > 0 || filters.metric !== "request";
-  const changed =
-    extraCount > 0 ||
-    filters.query !== "" ||
-    filters.statusFamily !== "all" ||
-    filters.statusCode !== 0 ||
-    filters.metric !== "request" ||
-    filters.sortKey !== "count" ||
-    filters.sortDir !== "desc" ||
-    filters.topN !== 50;
+  };
   return (
     <section
       aria-label="Nginx filters"
-      className="z-20 -mx-4 border-b border-slate-200 bg-slate-50/90 px-4 backdrop-blur md:sticky md:top-0 lg:-mx-8 lg:px-8 dark:border-slate-800 dark:bg-slate-950/85"
+      class="z-20 -mx-4 border-b border-slate-200 bg-slate-50/90 px-4 backdrop-blur md:sticky md:top-0 lg:-mx-8 lg:px-8 dark:border-slate-800 dark:bg-slate-950/85"
     >
       <ViewTabs />
       <fieldset
-        disabled={isParsing}
-        className="flex flex-wrap items-center gap-2 py-2.5 disabled:opacity-50"
+        disabled={nginxState.isParsing}
+        class="flex flex-wrap items-center gap-2 py-2.5 disabled:opacity-50"
       >
-        <label className="relative min-w-[14rem] flex-1">
-          <span className="sr-only">Search paths or client IPs</span>
+        <label class="relative min-w-[14rem] flex-1">
+          <span class="sr-only">Search paths or client IPs</span>
           <Search
-            className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-slate-400"
-            aria-hidden
+            class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-slate-400"
+            aria-hidden="true"
           />
           <input
             type="search"
             data-testid="nginx-filter-search"
-            className={cn(fieldClass, "w-full pl-8")}
+            class={cn(fieldClass, "w-full pl-8")}
             placeholder="Search paths or client IPs"
             title="Search a path or IP. Use ip:ADDRESS /path to combine an exact client with a path."
-            value={filters.query}
-            onChange={(event) => updateNginxFilters({ query: event.target.value })}
+            value={filters().query}
+            onInput={(event) => updateNginxFilters({ query: event.currentTarget.value })}
           />
         </label>
         <Segmented
           label="Status"
           testId="nginx-filter-status"
           activeClass={MODE_THEME.nginx.segActive}
-          value={filters.statusFamily}
+          value={filters().statusFamily}
           options={statusFamilies.map((value) => ({
             value,
             label: value === "all" ? "All status" : value === "errors" ? "Errors" : value,
           }))}
           onChange={(statusFamily) => updateNginxFilters({ statusFamily, statusCode: 0 })}
         />
-        {hasTiming && (
+        <Show when={hasTiming()}>
           <Segmented
             label="Timing metric"
             testId="nginx-filter-metric"
             activeClass={MODE_THEME.nginx.segActive}
-            value={filters.metric}
+            value={filters().metric}
             options={[
               { value: "request", label: "Request time" },
               { value: "upstream", label: "Upstream time" },
             ]}
             onChange={(metric) => updateNginxFilters({ metric })}
           />
-        )}
+        </Show>
         <button
           type="button"
           data-testid="nginx-more-filters"
-          aria-expanded={expanded}
+          aria-expanded={ariaBool(expanded())}
           aria-controls="nginx-extra-filters"
-          onClick={() => setExpanded(!expanded)}
-          className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-[13px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          onClick={() => setExpanded(!expanded())}
+          class="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-[13px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
         >
-          <SlidersHorizontal className="size-3.5" aria-hidden />
+          <SlidersHorizontal class="size-3.5" aria-hidden="true" />
           More
-          {extraCount > 0 && (
-            <span className="rounded-full bg-violet-100 px-1.5 text-[10px] text-violet-700 dark:bg-violet-950 dark:text-violet-300">
-              {extraCount}
+          <Show when={extraCount() > 0}>
+            <span class="rounded-full bg-violet-100 px-1.5 text-[10px] text-violet-700 dark:bg-violet-950 dark:text-violet-300">
+              {extraCount()}
             </span>
-          )}
+          </Show>
           <ChevronDown
-            className={"size-3 transition-transform" + (expanded ? " rotate-180" : "")}
-            aria-hidden
+            class={cn("size-3 transition-transform", expanded() && "rotate-180")}
+            aria-hidden="true"
           />
         </button>
-        {changed && (
+        <Show when={changed()}>
           <button
             type="button"
             data-testid="nginx-reset-filters"
             onClick={resetNginxFilters}
-            className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-800"
+            class="ml-auto inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-800"
           >
-            <RotateCcw className="size-3.5" aria-hidden />
+            <RotateCcw class="size-3.5" aria-hidden="true" />
             Reset
           </button>
-        )}
+        </Show>
       </fieldset>
-      <ActiveFilters filters={filters} matched={matched} total={total} />
-      {expanded && (
+      <ActiveFilters />
+      <Show when={expanded()}>
         <fieldset
           id="nginx-extra-filters"
-          disabled={isParsing}
-          className="flex flex-wrap items-end gap-4 border-t border-slate-200/70 py-2.5 disabled:opacity-50 dark:border-slate-800"
+          disabled={nginxState.isParsing}
+          class="flex flex-wrap items-end gap-4 border-t border-slate-200/70 py-2.5 disabled:opacity-50 dark:border-slate-800"
         >
           <Field label="Group paths">
             <select
-              className={fieldClass}
-              value={filters.normalizeMode}
+              class={fieldClass}
+              value={filters().normalizeMode}
               onChange={(event) => {
-                const mode = normalizeModes.find((value) => value === event.target.value);
+                const value = event.currentTarget.value;
+                const mode = normalizeModes.find((entry) => entry === value);
                 if (mode) updateNginxFilters({ normalizeMode: mode });
               }}
             >
@@ -305,81 +304,75 @@ export function NginxFilterBar() {
               <option value="exact">Exact path</option>
             </select>
           </Field>
-          {hasTiming && (
+          <Show when={hasTiming()}>
             <Field label="Slower than (ms)">
               <input
                 data-testid="nginx-filter-min-ms"
-                className={fieldClass + " w-24"}
+                class={cn(fieldClass, "w-24")}
                 type="number"
                 min={0}
-                value={filters.minMs}
+                value={filters().minMs}
                 onChange={(event) =>
-                  updateNginxFilters({ minMs: Math.max(0, Number(event.target.value) || 0) })
+                  updateNginxFilters({
+                    minMs: Math.max(0, Number(event.currentTarget.value) || 0),
+                  })
                 }
               />
             </Field>
-          )}
-          {dates && (dates.length > 1 || filters.dateFilter !== "all") && (
+          </Show>
+          <Show
+            when={dates()?.length && ((dates()?.length ?? 0) > 1 || filters().dateFilter !== "all")}
+          >
             <Field label="Day · log-local time">
               <select
                 data-testid="nginx-filter-date"
-                className={fieldClass}
-                value={filters.dateFilter}
-                onChange={(event) => updateNginxFilters({ dateFilter: event.target.value })}
+                class={fieldClass}
+                value={filters().dateFilter}
+                onChange={(event) => updateNginxFilters({ dateFilter: event.currentTarget.value })}
               >
-                <option value="all">All days ({dates.length})</option>
-                {dates.map((date) => (
-                  <option key={date} value={date}>
-                    {date}
-                  </option>
-                ))}
+                <option value="all">All days ({dates()?.length ?? 0})</option>
+                <For each={dates() ?? []}>{(date) => <option value={date}>{date}</option>}</For>
               </select>
             </Field>
-          )}
-          {methods && (methods.length > 1 || filters.methods.length > 0) && (
-            <div className="flex flex-col gap-1">
-              <span className="text-[11px] font-semibold tracking-wider text-slate-500 uppercase dark:text-slate-400">
+          </Show>
+          <Show when={(methods()?.length ?? 0) > 1 || filters().methods.length > 0}>
+            <div class="flex flex-col gap-1">
+              <span class="text-[11px] font-semibold tracking-wider text-slate-500 uppercase dark:text-slate-400">
                 Methods
               </span>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {["All", ...methods].map((method) => {
-                  const active =
-                    method === "All"
-                      ? filters.methods.length === 0
-                      : filters.methods.length === 0 || filters.methods.includes(method);
-                  return (
-                    <button
-                      type="button"
-                      key={method}
-                      aria-pressed={active}
-                      onClick={() =>
-                        updateNginxFilters({
-                          methods:
-                            method === "All"
-                              ? []
-                              : filters.methods.length === 0
-                                ? [method]
-                                : filters.methods.includes(method)
-                                  ? filters.methods.filter((value) => value !== method)
-                                  : [...filters.methods, method],
-                        })
-                      }
-                      className={
-                        "h-7 rounded-md px-2 font-mono-data text-[11px] font-semibold ring-1 " +
-                        (active
-                          ? "bg-violet-50 text-violet-700 ring-violet-200 dark:bg-violet-950/60 dark:text-violet-300 dark:ring-violet-800"
-                          : "text-slate-500 ring-slate-200 dark:text-slate-400 dark:ring-slate-700")
-                      }
-                    >
-                      {method}
-                    </button>
-                  );
-                })}
+              <div class="flex flex-wrap items-center gap-1.5">
+                <For each={["All", ...(methods() ?? [])]}>
+                  {(method) => {
+                    const active = () => {
+                      const selected = filters().methods;
+                      return method === "All"
+                        ? selected.length === 0
+                        : selected.length === 0 || selected.includes(method);
+                    };
+                    return (
+                      <button
+                        type="button"
+                        aria-pressed={ariaBool(active())}
+                        onClick={() =>
+                          updateNginxFilters({ methods: toggleMethod(filters(), method) })
+                        }
+                        class={cn(
+                          "h-7 rounded-md px-2 font-mono-data text-[11px] font-semibold ring-1",
+                          active()
+                            ? "bg-violet-50 text-violet-700 ring-violet-200 dark:bg-violet-950/60 dark:text-violet-300 dark:ring-violet-800"
+                            : "text-slate-500 ring-slate-200 dark:text-slate-400 dark:ring-slate-700",
+                        )}
+                      >
+                        {method}
+                      </button>
+                    );
+                  }}
+                </For>
               </div>
             </div>
-          )}
+          </Show>
         </fieldset>
-      )}
+      </Show>
     </section>
   );
 }

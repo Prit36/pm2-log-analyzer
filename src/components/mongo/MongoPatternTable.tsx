@@ -1,3 +1,5 @@
+import { createMemo, createSignal, For, Show } from "solid-js";
+import { Dynamic } from "@solidjs/web";
 import {
   ArrowDown,
   ArrowUp,
@@ -8,21 +10,24 @@ import {
   Flame,
   Lightbulb,
   RotateCcw,
-} from "lucide-react";
-import { useMemo, useState } from "react";
-import { List, type RowComponentProps } from "react-window";
-import { useShallow } from "zustand/react/shallow";
+} from "@lucide/solid";
 import {
   countActiveMongoFilters,
   type MongoQueryPattern,
   type MongoSortField,
 } from "../../mongo/types";
-import { useMongoStore } from "../../store/mongoStore";
+import { mongoState, mongoStore } from "../../store/mongoStore";
 import { resetMongoFilters } from "../../hooks/useMongoParserWorker";
 import { formatDuration, formatMs, formatNum, formatRatio } from "../../utils/format";
 import { cn } from "../../utils/cn";
+import { VirtualList } from "../ui/VirtualList";
 
-const { setActiveSlowQuery, setSort, showToast } = useMongoStore.getState();
+const { setActiveSlowQuery, setSort, showToast } = mongoStore.getState();
+
+const GRID =
+  "grid grid-cols-[minmax(0,2.2fr)_80px_90px_70px_75px_75px_85px_1.6fr_40px] items-center gap-x-2 px-4";
+const ROW_HEIGHT = 56;
+const NO_PATTERNS: MongoQueryPattern[] = [];
 
 function getOpBadge(op: string) {
   switch (op) {
@@ -44,308 +49,248 @@ function getOpBadge(op: string) {
   }
 }
 
-type PatternRowProps = {
-  patterns: MongoQueryPattern[];
-  copiedIndex: string | null;
-  setCopiedIndex: (id: string | null) => void;
-};
+function inspect(p: MongoQueryPattern) {
+  const { userFilter } = mongoStore.getState().filters;
+  setActiveSlowQuery(
+    userFilter !== "all" && !p.exampleQuery.user
+      ? { ...p.exampleQuery, user: userFilter }
+      : p.exampleQuery,
+  );
+}
 
-function PatternRow({
-  index,
-  style,
-  patterns,
-  copiedIndex,
-  setCopiedIndex,
-}: RowComponentProps<PatternRowProps>) {
-  const p = patterns[index];
-  if (!p) return null;
+function compare(a: MongoQueryPattern, b: MongoQueryPattern, field: MongoSortField): number {
+  switch (field) {
+    case "count":
+      return a.count - b.count;
+    case "avgDurationMs":
+      return a.avgDurationMs - b.avgDurationMs;
+    case "p95DurationMs":
+      return a.p95DurationMs - b.p95DurationMs;
+    case "maxDurationMs":
+      return a.maxDurationMs - b.maxDurationMs;
+    case "scanRatio":
+      return a.scanRatio - b.scanRatio;
+    case "collection":
+      return a.collection.localeCompare(b.collection);
+    default:
+      return a.totalDurationMs - b.totalDurationMs;
+  }
+}
 
-  const isCopied = copiedIndex === p.id;
-
-  const copyIndex = (e: React.MouseEvent) => {
+function PatternRow(props: {
+  p: MongoQueryPattern;
+  copied: boolean;
+  onCopied: (id: string | null) => void;
+}) {
+  const p = () => props.p;
+  const copyIndex = (e: MouseEvent) => {
     e.stopPropagation();
-    if (!p.indexSuggestion) return;
-    void navigator.clipboard.writeText(p.indexSuggestion);
-    setCopiedIndex(p.id);
-    showToast(`Copied index: ${p.indexSuggestion}`);
-    setTimeout(() => setCopiedIndex(null), 2000);
-  };
-
-  const handleInspect = () => {
-    const { userFilter } = useMongoStore.getState().filters;
-    const exampleQuery =
-      userFilter !== "all" && !p.exampleQuery.user
-        ? { ...p.exampleQuery, user: userFilter }
-        : p.exampleQuery;
-    setActiveSlowQuery(exampleQuery);
+    const index = p().indexSuggestion;
+    if (!index) return;
+    void navigator.clipboard.writeText(index);
+    const id = p().id;
+    props.onCopied(id);
+    showToast(`Copied index: ${index}`);
+    setTimeout(() => props.onCopied(null), 2000);
   };
 
   return (
     <div
-      style={style}
-      onClick={handleInspect}
-      className={cn(
-        "grid cursor-pointer grid-cols-[minmax(0,2.2fr)_80px_90px_70px_75px_75px_85px_1.6fr_40px] items-center gap-x-2 border-b border-slate-100 px-4 text-[13px] transition-colors hover:bg-emerald-50/40 dark:border-slate-800/70 dark:hover:bg-emerald-950/20",
+      onClick={() => inspect(p())}
+      class={cn(
+        GRID,
+        "h-full cursor-pointer border-b border-slate-100 text-[13px] transition-colors hover:bg-emerald-50/40 dark:border-slate-800/70 dark:hover:bg-emerald-950/20",
       )}
     >
-      <div className="flex min-w-0 flex-col gap-0.5 pr-2">
-        <div className="flex items-center gap-1.5">
+      <div class="flex min-w-0 flex-col gap-0.5 pr-2">
+        <div class="flex items-center gap-1.5">
           <span
-            className={cn(
+            class={cn(
               "inline-block shrink-0 rounded px-1.5 py-0.5 font-mono-data text-[10.5px] font-semibold",
-              getOpBadge(p.op),
+              getOpBadge(p().op),
             )}
           >
-            {p.op}
+            {p().op}
           </span>
-          <span className="truncate font-semibold text-slate-900 dark:text-slate-100" title={p.ns}>
-            {p.collection}
+          <span class="truncate font-semibold text-slate-900 dark:text-slate-100" title={p().ns}>
+            {p().collection}
           </span>
-          {p.isCollscan && (
-            <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1 py-0.2 text-[10px] font-bold text-amber-800 dark:bg-amber-950/80 dark:text-amber-300">
-              <Flame className="size-2.5" />
+          <Show when={p().isCollscan}>
+            <span class="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1 py-0.2 text-[10px] font-bold text-amber-800 dark:bg-amber-950/80 dark:text-amber-300">
+              <Flame class="size-2.5" />
               COLLSCAN
             </span>
-          )}
+          </Show>
         </div>
         <p
-          className="truncate font-mono-data text-[11.5px] text-slate-500 dark:text-slate-400"
-          title={p.fingerprint}
+          class="truncate font-mono-data text-[11.5px] text-slate-500 dark:text-slate-400"
+          title={p().fingerprint}
         >
-          {p.fingerprint}
+          {p().fingerprint}
         </p>
       </div>
-      <div className="text-right font-medium tabular-nums text-slate-700 dark:text-slate-300">
-        {formatNum(p.count)}
+      <div class="text-right font-medium tabular-nums text-slate-700 dark:text-slate-300">
+        {formatNum(p().count)}
       </div>
-      <div className="text-right font-bold tabular-nums text-slate-900 dark:text-slate-100">
-        {formatDuration(p.totalDurationMs)}
+      <div class="text-right font-bold tabular-nums text-slate-900 dark:text-slate-100">
+        {formatDuration(p().totalDurationMs)}
       </div>
-      <div className="text-right tabular-nums text-slate-600 dark:text-slate-400">
-        {formatMs(p.avgDurationMs)}
+      <div class="text-right tabular-nums text-slate-600 dark:text-slate-400">
+        {formatMs(p().avgDurationMs)}
       </div>
-      <div className="text-right font-semibold tabular-nums text-slate-900 dark:text-white">
-        {formatMs(p.p95DurationMs)}
+      <div class="text-right font-semibold tabular-nums text-slate-900 dark:text-white">
+        {formatMs(p().p95DurationMs)}
       </div>
-      <div className="text-right tabular-nums text-slate-600 dark:text-slate-400">
-        {formatMs(p.maxDurationMs)}
+      <div class="text-right tabular-nums text-slate-600 dark:text-slate-400">
+        {formatMs(p().maxDurationMs)}
       </div>
       <div
-        className={cn(
+        class={cn(
           "text-right font-medium tabular-nums",
-          p.scanRatio > 100
+          p().scanRatio > 100
             ? "text-rose-600 dark:text-rose-400"
             : "text-slate-600 dark:text-slate-400",
         )}
-        title={`Examined avg ${formatNum(p.avgDocsExamined)} docs to return ${p.avgReturned}`}
+        title={`Examined avg ${formatNum(p().avgDocsExamined)} docs to return ${p().avgReturned}`}
       >
-        {formatRatio(p.scanRatio)}
+        {formatRatio(p().scanRatio)}
       </div>
-      <div className="min-w-0 px-2">
-        {p.indexSuggestion ? (
+      <div class="min-w-0 px-2">
+        <Show
+          when={p().indexSuggestion}
+          fallback={<span class="text-xs text-slate-400 dark:text-slate-500">uses an index</span>}
+        >
           <button
             type="button"
             onClick={copyIndex}
-            title={`Click to copy: ${p.indexSuggestion}`}
-            className="group flex w-full items-center justify-between gap-2 rounded-md bg-slate-900 px-2 py-1 text-left font-mono-data text-[11px] text-emerald-300 hover:bg-slate-800 dark:bg-slate-950"
+            title={`Click to copy: ${p().indexSuggestion}`}
+            class="group flex w-full items-center justify-between gap-2 rounded-md bg-slate-900 px-2 py-1 text-left font-mono-data text-[11px] text-emerald-300 hover:bg-slate-800 dark:bg-slate-950"
           >
-            <span className="truncate flex-1">{p.indexSuggestion}</span>
-            {isCopied ? (
-              <Check className="size-3 shrink-0 text-emerald-400" />
-            ) : (
-              <Copy className="size-3 shrink-0 text-slate-400 group-hover:text-white" />
-            )}
+            <span class="flex-1 truncate">{p().indexSuggestion}</span>
+            <Show
+              when={props.copied}
+              fallback={<Copy class="size-3 shrink-0 text-slate-400 group-hover:text-white" />}
+            >
+              <Check class="size-3 shrink-0 text-emerald-400" />
+            </Show>
           </button>
-        ) : (
-          <span className="text-xs text-slate-400 dark:text-slate-500">uses an index</span>
-        )}
+        </Show>
       </div>
-      <div className="flex justify-center text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400">
-        <ExternalLink className="size-3.5" />
+      <div class="flex justify-center text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400">
+        <ExternalLink class="size-3.5" />
       </div>
     </div>
   );
 }
 
-export function MongoPatternTable() {
-  const [copiedIndex, setCopiedIndex] = useState<string | null>(null);
+const HEADERS: { field: MongoSortField; label: string }[] = [
+  { field: "collection", label: "Collection / query shape" },
+  { field: "count", label: "Count" },
+  { field: "totalDurationMs", label: "Total time" },
+  { field: "avgDurationMs", label: "Avg" },
+  { field: "p95DurationMs", label: "p95" },
+  { field: "maxDurationMs", label: "Max" },
+  { field: "scanRatio", label: "Scanned ÷ returned" },
+];
 
-  const { patterns, sortField, sortDirection, filters } = useMongoStore(
-    useShallow((s) => ({
-      patterns: s.result?.patterns ?? [],
-      sortField: s.filters.sortField,
-      sortDirection: s.filters.sortDirection,
-      filters: s.filters,
-    })),
-  );
-
-  const activeFilterCount = countActiveMongoFilters(filters);
-
-  const sortedPatterns = useMemo(() => {
-    if (!patterns.length) return [];
-    return [...patterns].sort((a, b) => {
-      let cmp = 0;
-      switch (sortField) {
-        case "count":
-          cmp = a.count - b.count;
-          break;
-        case "avgDurationMs":
-          cmp = a.avgDurationMs - b.avgDurationMs;
-          break;
-        case "p95DurationMs":
-          cmp = a.p95DurationMs - b.p95DurationMs;
-          break;
-        case "maxDurationMs":
-          cmp = a.maxDurationMs - b.maxDurationMs;
-          break;
-        case "scanRatio":
-          cmp = a.scanRatio - b.scanRatio;
-          break;
-        case "collection":
-          cmp = a.collection.localeCompare(b.collection);
-          break;
-        case "totalDurationMs":
-        default:
-          cmp = a.totalDurationMs - b.totalDurationMs;
-          break;
+function SortIcon(props: { field: MongoSortField }) {
+  const active = () => mongoState.filters.sortField === props.field;
+  return (
+    <Dynamic
+      component={
+        active() ? (mongoState.filters.sortDirection === "asc" ? ArrowUp : ArrowDown) : ArrowUpDown
       }
-      return sortDirection === "asc" ? cmp : -cmp;
-    });
-  }, [patterns, sortField, sortDirection]);
+      class={cn(
+        "size-3",
+        active() ? "text-slate-900 dark:text-white" : "text-slate-400 opacity-60",
+      )}
+    />
+  );
+}
 
-  const handleHeaderSort = (field: MongoSortField) => {
-    setSort(field);
-  };
+export function MongoPatternTable() {
+  const [copiedId, setCopiedId] = createSignal<string | null>(null);
+  const activeFilterCount = () => countActiveMongoFilters(mongoState.filters);
 
-  const renderSortIcon = (field: MongoSortField) => {
-    if (sortField !== field) return <ArrowUpDown className="size-3 text-slate-400 opacity-60" />;
-    return sortDirection === "asc" ? (
-      <ArrowUp className="size-3 text-slate-900 dark:text-white" />
-    ) : (
-      <ArrowDown className="size-3 text-slate-900 dark:text-white" />
-    );
-  };
-
-  if (sortedPatterns.length === 0) {
-    return (
-      <div className="flex h-64 flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center dark:border-slate-700 dark:bg-slate-900">
-        <Lightbulb className="size-8 text-slate-400" />
-        <p className="mt-2 text-sm font-semibold text-slate-700 dark:text-slate-300">
-          No query patterns found
-        </p>
-        <p className="text-xs text-slate-500 dark:text-slate-400">
-          Try adjusting the search query, duration, or plan filters.
-        </p>
-        {activeFilterCount > 0 && (
-          <button
-            type="button"
-            data-testid="mongo-pattern-empty-reset"
-            onClick={() => void resetMongoFilters()}
-            className="mt-3 flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300 dark:hover:bg-rose-900/60"
-          >
-            <RotateCcw className="size-3.5" />
-            <span>Reset all filters ({activeFilterCount})</span>
-          </button>
-        )}
-      </div>
-    );
-  }
-
-  const ROW_HEIGHT = 56;
-  const TABLE_HEIGHT = Math.min(620, Math.max(280, patterns.length * ROW_HEIGHT));
+  const sortedPatterns = createMemo(() => {
+    const patterns = mongoState.result?.patterns ?? NO_PATTERNS;
+    const field = mongoState.filters.sortField;
+    const asc = mongoState.filters.sortDirection === "asc";
+    return [...patterns].sort((a, b) => (asc ? compare(a, b, field) : -compare(a, b, field)));
+  });
 
   return (
-    <section className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-      <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-slate-100 px-3.5 py-2.5 dark:border-slate-800">
-        <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Query shapes</h2>
-        <span className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
-          {formatNum(sortedPatterns.length)}
-        </span>
-        <span className="text-xs text-slate-500 dark:text-slate-400">
-          · select a row to see an example query
-        </span>
-      </header>
-      <div className="overflow-x-auto">
-        <div className="min-w-[1040px]">
-          {/* Table Header */}
-          <div className="grid grid-cols-[minmax(0,2.2fr)_80px_90px_70px_75px_75px_85px_1.6fr_40px] items-center gap-x-2 border-b border-slate-200 bg-slate-50 px-4 h-9 text-xs font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-950/50 dark:text-slate-400">
+    <Show
+      when={sortedPatterns().length > 0}
+      fallback={
+        <div class="flex h-64 flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center dark:border-slate-700 dark:bg-slate-900">
+          <Lightbulb class="size-8 text-slate-400" />
+          <p class="mt-2 text-sm font-semibold text-slate-700 dark:text-slate-300">
+            No query patterns found
+          </p>
+          <p class="text-xs text-slate-500 dark:text-slate-400">
+            Try adjusting the search query, duration, or plan filters.
+          </p>
+          <Show when={activeFilterCount() > 0}>
             <button
               type="button"
-              onClick={() => handleHeaderSort("collection")}
-              className="flex items-center gap-1 text-left hover:text-slate-900 dark:hover:text-slate-200"
+              data-testid="mongo-pattern-empty-reset"
+              onClick={() => void resetMongoFilters()}
+              class="mt-3 flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300 dark:hover:bg-rose-900/60"
             >
-              <span>Collection / query shape</span>
-              {renderSortIcon("collection")}
+              <RotateCcw class="size-3.5" />
+              <span>Reset all filters ({activeFilterCount()})</span>
             </button>
-
-            <button
-              type="button"
-              onClick={() => handleHeaderSort("count")}
-              className="flex items-center justify-end gap-1 text-right hover:text-slate-900 dark:hover:text-slate-200"
-            >
-              <span>Count</span>
-              {renderSortIcon("count")}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleHeaderSort("totalDurationMs")}
-              className="flex items-center justify-end gap-1 text-right hover:text-slate-900 dark:hover:text-slate-200"
-            >
-              <span>Total time</span>
-              {renderSortIcon("totalDurationMs")}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleHeaderSort("avgDurationMs")}
-              className="flex items-center justify-end gap-1 text-right hover:text-slate-900 dark:hover:text-slate-200"
-            >
-              <span>Avg</span>
-              {renderSortIcon("avgDurationMs")}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleHeaderSort("p95DurationMs")}
-              className="flex items-center justify-end gap-1 text-right hover:text-slate-900 dark:hover:text-slate-200"
-            >
-              <span>p95</span>
-              {renderSortIcon("p95DurationMs")}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleHeaderSort("maxDurationMs")}
-              className="flex items-center justify-end gap-1 text-right hover:text-slate-900 dark:hover:text-slate-200"
-            >
-              <span>Max</span>
-              {renderSortIcon("maxDurationMs")}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleHeaderSort("scanRatio")}
-              className="flex items-center justify-end gap-1 text-right hover:text-slate-900 dark:hover:text-slate-200"
-            >
-              <span>Scanned ÷ returned</span>
-              {renderSortIcon("scanRatio")}
-            </button>
-
-            <div>Suggested index</div>
-            <div />
-          </div>
-
-          {/* Virtualized Pattern Rows */}
-          <List
-            rowCount={sortedPatterns.length}
-            rowHeight={ROW_HEIGHT}
-            style={{ height: TABLE_HEIGHT }}
-            rowComponent={PatternRow}
-            rowProps={{ patterns: sortedPatterns, copiedIndex, setCopiedIndex }}
-          />
+          </Show>
         </div>
-      </div>
-    </section>
+      }
+    >
+      <section class="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+        <header class="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-slate-100 px-3.5 py-2.5 dark:border-slate-800">
+          <h2 class="text-sm font-semibold text-slate-900 dark:text-slate-100">Query shapes</h2>
+          <span class="text-xs text-slate-500 tabular-nums dark:text-slate-400">
+            {formatNum(sortedPatterns().length)}
+          </span>
+          <span class="text-xs text-slate-500 dark:text-slate-400">
+            · select a row to see an example query
+          </span>
+        </header>
+        <div class="overflow-x-auto">
+          <div class="min-w-[1040px]">
+            <div
+              class={cn(
+                GRID,
+                "h-9 border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-950/50 dark:text-slate-400",
+              )}
+            >
+              <For each={HEADERS}>
+                {(h) => (
+                  <button
+                    type="button"
+                    onClick={() => setSort(h.field)}
+                    class={cn(
+                      "flex items-center gap-1 hover:text-slate-900 dark:hover:text-slate-200",
+                      h.field === "collection" ? "text-left" : "justify-end text-right",
+                    )}
+                  >
+                    <span>{h.label}</span>
+                    <SortIcon field={h.field} />
+                  </button>
+                )}
+              </For>
+              <div>Suggested index</div>
+              <div />
+            </div>
+            <VirtualList
+              items={sortedPatterns()}
+              rowHeight={ROW_HEIGHT}
+              height={Math.min(620, Math.max(280, sortedPatterns().length * ROW_HEIGHT))}
+            >
+              {(p) => <PatternRow p={p()} copied={copiedId() === p().id} onCopied={setCopiedId} />}
+            </VirtualList>
+          </div>
+        </div>
+      </section>
+    </Show>
   );
 }

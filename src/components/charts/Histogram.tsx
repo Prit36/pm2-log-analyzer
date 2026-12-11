@@ -1,51 +1,42 @@
-import { useMemo } from "react";
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ReferenceLine,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { formatCompact, formatMs, formatNum } from "../../utils/format";
 import { binLabel, binOf, LATENCY_BIN_COUNT, LATENCY_BIN_EDGES_MS } from "../../utils/latencyBins";
 import {
-  axisProps,
-  BAR_TOP,
   CHART_MARGIN,
   ChartEmpty,
   ChartLegend,
+  chartColors,
+  FloatingTooltip,
   share,
   TooltipCard,
-  useChartColors,
-  xAxisProps,
+  X_AXIS_HEIGHT,
+  type TooltipRow,
 } from "./kit";
+import { band, barsPath, createSize, labelIndices, niceTicks, textWidth } from "./svg";
 
 export type HistogramMarker = { label: string; ms: number | null | undefined };
 
-type BinRow = { i: number; count: number; share: number; below: number };
+type BinRow = { i: number; count: number; below: number };
+
+const Y_WIDTH = 44;
 
 /**
  * Latency histogram over the shared log-scale bins. Markers (p50/p95/p99) are drawn as
  * lines through the bin that holds them, keyed in the legend with their values.
  */
-export function LatencyHistogram({
-  bins,
-  color,
-  unit,
-  markers = [],
-  height,
-}: {
+export function LatencyHistogram(props: {
   bins: ArrayLike<number>;
   color: string;
   unit: string;
   markers?: HistogramMarker[];
   height: number;
 }) {
-  const c = useChartColors();
-  const { rows, total } = useMemo(() => {
+  const c = chartColors;
+  const size = createSize();
+  const [hover, setHover] = createSignal<number | null>(null);
+
+  const table = createMemo(() => {
+    const bins = props.bins;
     let total = 0;
     let first = -1;
     let last = -1;
@@ -67,84 +58,195 @@ export function LatencyHistogram({
     for (let i = lo; i <= hi; i++) {
       const count = bins[i] ?? 0;
       below += count;
-      rows.push({ i, count, share: count / total, below: below / total });
+      rows.push({ i, count, below: below / total });
     }
     return { rows, total };
-  }, [bins]);
+  });
 
-  const shown = markers.filter(
-    (m): m is { label: string; ms: number } => m.ms != null && Number.isFinite(m.ms),
-  );
-  if (rows.length === 0) return <ChartEmpty height={height}>No timed {unit}.</ChartEmpty>;
+  const markers = () =>
+    (props.markers ?? []).filter(
+      (m): m is { label: string; ms: number } => m.ms != null && Number.isFinite(m.ms),
+    );
+  const markerColor = (index: number) => c().pct[Math.min(index, c().pct.length - 1)]!;
+
+  const plotWidth = () => Math.max(0, size.width() - Y_WIDTH - CHART_MARGIN.right);
+  const plotHeight = () => Math.max(0, size.height() - CHART_MARGIN.top - X_AXIS_HEIGHT);
+  const bottom = () => CHART_MARGIN.top + plotHeight();
+
+  const geometry = createMemo(() => {
+    const { rows } = table();
+    const slots = band(rows.length, plotWidth(), 0.14, 40);
+    let max = 0;
+    for (const row of rows) if (row.count > max) max = row.count;
+    const ticks = niceTicks(max, 4);
+    const top = ticks[ticks.length - 1]!;
+    const h = plotHeight();
+    const y = (v: number) => CHART_MARGIN.top + h - (v / top) * h;
+    const bars = barsPath(
+      rows.map((row, k) =>
+        row.count > 0
+          ? { x: Y_WIDTH + slots.x(k), y: y(row.count), w: slots.bar, h: y(0) - y(row.count) }
+          : null,
+      ),
+      4,
+    );
+    const labels = labelIndices(
+      rows.length,
+      slots.step,
+      (k) => textWidth(binLabel(rows[k]!.i)),
+      6,
+    ).map((k) => ({ x: Y_WIDTH + slots.center(k), text: binLabel(rows[k]!.i) }));
+    // A marker sits at the center of its bin, when that bin is on the chart.
+    const first = rows[0]?.i ?? 0;
+    const lines = markers().map((m) => {
+      const k = binOf(m.ms) - first;
+      return k >= 0 && k < rows.length ? Y_WIDTH + slots.center(k) : null;
+    });
+    return { slots, ticks, y, bars, labels, lines };
+  });
+
+  const tip = createMemo(() => {
+    const k = hover();
+    const { rows, total } = table();
+    const row = k == null ? undefined : rows[k];
+    if (k == null || !row) return null;
+    const upper = LATENCY_BIN_EDGES_MS[row.i];
+    const tipRows: TooltipRow[] = [
+      { name: props.unit, value: formatNum(row.count), color: props.color, kind: "bar" },
+      { name: `of ${formatNum(total)}`, value: share(row.count, total) },
+    ];
+    if (upper) tipRows.push({ name: `under ${formatMs(upper)}`, value: share(row.below, 1) });
+    return { k, title: binLabel(row.i), rows: tipRows };
+  });
+
+  const move = (e: PointerEvent & { currentTarget: SVGRectElement }) => {
+    const box = e.currentTarget.getBoundingClientRect();
+    setHover(geometry().slots.index(e.clientX - box.left));
+  };
 
   return (
-    <div className="flex flex-1 flex-col gap-1">
-      {shown.length > 0 && (
-        <div className="pl-1.5">
-          <ChartLegend
-            items={shown.map((m, index) => ({
-              label: `${m.label} ${formatMs(m.ms)}`,
-              color: c.pct[Math.min(index, c.pct.length - 1)]!,
-              kind: "line",
-            }))}
-          />
-        </div>
-      )}
-      <div className="relative flex-1" style={{ minHeight: height }}>
-        <div className="absolute inset-0">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={rows} margin={CHART_MARGIN} barCategoryGap="14%">
-              <CartesianGrid stroke={c.grid} vertical={false} />
-              <XAxis
-                dataKey="i"
-                {...xAxisProps(c)}
-                tickFormatter={(i: number) => binLabel(i)}
-                interval="preserveStartEnd"
-                minTickGap={6}
-              />
-              <YAxis width={44} {...axisProps(c)} tickFormatter={(v: number) => formatCompact(v)} />
-              <Tooltip
-                isAnimationActive={false}
-                cursor={{ fill: c.grid, opacity: 0.6 }}
-                content={({ active, payload }) => {
-                  if (!active || !payload?.length) return null;
-                  // SAFETY: the payload is one of the BinRow entries built above.
-                  const row = payload[0]!.payload as BinRow;
-                  const upper = LATENCY_BIN_EDGES_MS[row.i];
-                  return (
-                    <TooltipCard
-                      title={binLabel(row.i)}
-                      rows={[
-                        { name: unit, value: formatNum(row.count), color, kind: "bar" },
-                        { name: `of ${formatNum(total)}`, value: share(row.count, total) },
-                        ...(upper
-                          ? [{ name: `under ${formatMs(upper)}`, value: share(row.below, 1) }]
-                          : []),
-                      ]}
+    <Show
+      when={table().rows.length > 0}
+      fallback={<ChartEmpty height={props.height}>No timed {props.unit}.</ChartEmpty>}
+    >
+      <div class="flex flex-1 flex-col gap-1">
+        <Show when={markers().length > 0}>
+          <div class="pl-1.5">
+            <ChartLegend
+              items={markers().map((m, index) => ({
+                label: `${m.label} ${formatMs(m.ms)}`,
+                color: markerColor(index),
+                kind: "line",
+              }))}
+            />
+          </div>
+        </Show>
+        <div class="relative flex-1" style={{ "min-height": `${props.height}px` }}>
+          <div ref={size.ref} class="absolute inset-0" onPointerLeave={() => setHover(null)}>
+            <Show when={size.width() > 0 && size.height() > 0}>
+              <svg
+                width={size.width()}
+                height={size.height()}
+                class="block overflow-visible"
+                role="img"
+                aria-label={`Latency distribution of ${props.unit}`}
+              >
+                <For each={geometry().ticks}>
+                  {(v) => (
+                    <>
+                      <line
+                        x1={Y_WIDTH}
+                        x2={Y_WIDTH + plotWidth()}
+                        y1={geometry().y(v)}
+                        y2={geometry().y(v)}
+                        stroke={c().grid}
+                      />
+                      <text
+                        x={Y_WIDTH - 8}
+                        y={geometry().y(v)}
+                        dy="0.32em"
+                        text-anchor="end"
+                        font-size="11"
+                        fill={c().tick}
+                      >
+                        {formatCompact(v)}
+                      </text>
+                    </>
+                  )}
+                </For>
+                <Show when={tip()}>
+                  {(t) => (
+                    <rect
+                      x={Y_WIDTH + t().k * geometry().slots.step}
+                      y={CHART_MARGIN.top}
+                      width={geometry().slots.step}
+                      height={plotHeight()}
+                      fill={c().grid}
+                      opacity="0.6"
                     />
-                  );
-                }}
-              />
-              <Bar
-                dataKey="count"
-                fill={color}
-                radius={BAR_TOP}
-                maxBarSize={40}
-                isAnimationActive={false}
-              />
-              {shown.map((m, index) => (
-                <ReferenceLine
-                  key={m.label}
-                  x={binOf(m.ms)}
-                  stroke={c.pct[Math.min(index, c.pct.length - 1)]}
-                  strokeWidth={2}
-                  ifOverflow="hidden"
+                  )}
+                </Show>
+                <path d={geometry().bars} fill={props.color} />
+                <For each={geometry().lines}>
+                  {(x, index) => (
+                    <Show when={x != null}>
+                      <line
+                        x1={x ?? 0}
+                        x2={x ?? 0}
+                        y1={CHART_MARGIN.top}
+                        y2={bottom()}
+                        stroke={markerColor(index())}
+                        stroke-width="2"
+                      />
+                    </Show>
+                  )}
+                </For>
+                <line
+                  x1={Y_WIDTH}
+                  x2={Y_WIDTH + plotWidth()}
+                  y1={bottom()}
+                  y2={bottom()}
+                  stroke={c().axis}
                 />
-              ))}
-            </BarChart>
-          </ResponsiveContainer>
+                <For each={geometry().labels}>
+                  {(label) => (
+                    <text
+                      x={label.x}
+                      y={bottom() + 6}
+                      dy="0.71em"
+                      text-anchor="middle"
+                      font-size="11"
+                      fill={c().tick}
+                    >
+                      {label.text}
+                    </text>
+                  )}
+                </For>
+                <rect
+                  x={Y_WIDTH}
+                  y={CHART_MARGIN.top}
+                  width={plotWidth()}
+                  height={plotHeight()}
+                  fill="transparent"
+                  onPointerMove={move}
+                  onPointerDown={move}
+                />
+              </svg>
+              <Show when={tip()}>
+                {(t) => (
+                  <FloatingTooltip
+                    x={Y_WIDTH + geometry().slots.center(t().k)}
+                    y={8}
+                    width={size.width()}
+                  >
+                    <TooltipCard title={t().title} rows={t().rows} />
+                  </FloatingTooltip>
+                )}
+              </Show>
+            </Show>
+          </div>
         </div>
       </div>
-    </div>
+    </Show>
   );
 }

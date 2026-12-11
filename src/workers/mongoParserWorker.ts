@@ -5,7 +5,7 @@ import {
   type MongoAggregationResult,
   type MongoFilters,
 } from "../mongo/types";
-import MongoShardWorkerCtor from "./mongoShardWorker.ts?worker&inline";
+import MongoShardWorkerCtor from "./mongoShardWorker.ts?worker";
 import type { MongoShardParsed, MongoShardRequest, MongoShardResponse } from "./mongoShardWorker";
 
 export type MongoWorkerMessage =

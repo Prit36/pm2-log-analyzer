@@ -1,4 +1,5 @@
-import { create } from "zustand";
+import { reactive } from "./reactive";
+import { createStore } from "zustand/vanilla";
 import { persist } from "zustand/middleware";
 import type {
   MongoAggregationResult,
@@ -65,7 +66,7 @@ type MongoStoreState = {
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
-export const useMongoStore = create<MongoStoreState>()(
+export const mongoStore = createStore<MongoStoreState>()(
   persist(
     (set, get) => ({
       sourceKind: "none",
@@ -273,3 +274,5 @@ export const useMongoStore = create<MongoStoreState>()(
 );
 
 export { EMPTY_MONGO_RESULT };
+
+export const mongoState = reactive(mongoStore);

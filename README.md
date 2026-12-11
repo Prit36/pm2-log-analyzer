@@ -8,7 +8,7 @@ Runs 100% locally with zero backend dependencies. Logs never leave your machine.
 
 ## Dual Targets
 
-The analyzer supports two first-class runtime targets sharing a unified React 19 UI:
+The analyzer supports two first-class runtime targets sharing a unified SolidJS 2 UI:
 
 1. **Browser Web Application (WebAssembly + Web Workers)**:
    - Zero-install, client-side Single Page Application (SPA).
@@ -75,7 +75,7 @@ The analyzer supports two first-class runtime targets sharing a unified React 19
 
 | Layer | Technology | Details |
 |---|---|---|
-| **UI** | React 19, Tailwind CSS 4, Zustand, Recharts, react-window | Reactive UI with grouped shallow selectors, dark/light theme, virtualized data tables |
+| **UI** | SolidJS 2, Tailwind CSS 4, Zustand (vanilla stores), hand-written SVG charts | Fine-grained signals (no virtual DOM), dark/light theme, virtualized data tables, worker bundles loaded as separate files |
 | **App Shell** | TypeScript 7 (strict), Vite 8 | Fast build, scoped Tailwind styles, zero network dependencies |
 | **Desktop Shell** | Tauri v2, WebView2, Rayon | Native OS integration, background progress streaming, loopback payload server |
 | **Tooling** | oxlint, oxfmt, Playwright | High-speed linting, formatting, and automated browser/CDP benchmarks |
@@ -209,7 +209,7 @@ File Drop / Pick (logs, archives, folders)
        Compact binary wire format (encode_shard + merge_shard_bytes)
        Immediate post-parse worker termination (reclaims 50% RSS)
   → RelHist logarithmic histogram sketch merge
-  → Zustand reactive store → React 19 UI (virtualized tables)
+  → Zustand store → per-key Solid signals → SolidJS UI (virtualized tables)
 
 [ Native Desktop Target (Tauri v2) ]
 File Drop / Pick / Directory Picker
@@ -330,13 +330,13 @@ Benchmark histories and stage breakdowns are appended to `scripts/bench/*_histor
 
 ```text
 ├── src/
-│   ├── components/        # React components (ApiTable, FilterBar, LatencyChart, KpiRow)
+│   ├── components/        # SolidJS components (ApiTable, FilterBar, KpiRow, charts/ SVG kit)
 │   │   └── mongo/         # Mongo views (Patterns, SlowQueries, Diagnostics, UserActivity)
 │   ├── hooks/             # Worker and store bridge hooks
 │   ├── mongo/             # MongoDB domain types, formatting, and Excel export
 │   ├── nginx/             # Nginx report types, filters, and Excel export
 │   ├── services/          # Native Tauri IPC bridge (nativeBridge.ts)
-│   ├── store/             # Zustand state stores (analysisStore, mongoStore, appModeStore)
+│   ├── store/             # Zustand vanilla stores + reactive() Solid views (analysisStore, mongoStore, appModeStore)
 │   ├── utils/             # Formatters, RelHist sketches, ZIP extractor (zipExtractor.ts)
 │   ├── wasm/              # Embedded Wasm bytes, lazy RAR asset, wasm-bindgen glue
 │   └── workers/           # Web Workers (logParserWorker, mongoParserWorker, zipExtractWorker)

@@ -39,7 +39,7 @@ import type {
   ShardStreamEnded,
   ShardTiming,
 } from "./shardParserWorker";
-import ShardWorkerCtor from "./shardParserWorker.ts?worker&inline";
+import ShardWorkerCtor from "./shardParserWorker.ts?worker";
 
 export type {
   AggregatedEndpoint,
