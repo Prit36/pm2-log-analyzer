@@ -21,6 +21,7 @@ impl Writer {
     fn counts(&mut self, value: &Counts) {
         self.u64(value.count);
         self.u64(value.errors);
+        self.u64(value.server_errors);
         self.u64(value.bytes);
     }
     fn timing(&mut self, value: &TimingAcc) {
@@ -104,6 +105,7 @@ impl<'a> Reader<'a> {
         Ok(Counts {
             count: self.u64()?,
             errors: self.u64()?,
+            server_errors: self.u64()?,
             bytes: self.u64()?,
         })
     }

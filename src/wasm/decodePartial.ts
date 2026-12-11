@@ -2,6 +2,7 @@ import type { HourlyBucketPartial, HourlyPartial } from "../parser/aggregate";
 import type { AggregatedEndpoint, CronEventCompact, LogMethod, LogSummary } from "../parser";
 import { bucketValue, RelHist, type RelHistWire } from "../parser/relHist";
 import { METHODS } from "../parser";
+import { LATENCY_BIN_COUNT } from "../utils/latencyBins";
 
 const MAGIC = 0x504d3250; // PM2P
 
@@ -83,6 +84,8 @@ export type ApiColumns = {
   paths: string;
   /** API_FIELDS numbers per row, in the order `apiFromColumns` reads them. */
   numbers: Float64Array<ArrayBuffer>;
+  /** LATENCY_BIN_COUNT latency histogram counts per row. */
+  bins: Uint32Array<ArrayBuffer>;
 };
 
 const API_FIELDS = 9;
@@ -91,10 +94,16 @@ export const EMPTY_API_COLUMNS: ApiColumns = {
   methods: new Uint8Array(0),
   paths: "",
   numbers: new Float64Array(0),
+  bins: new Uint32Array(0),
 };
 
 /** Rebuild API rows from columns. */
-export function apiFromColumns({ methods, paths, numbers }: ApiColumns): AggregatedEndpoint[] {
+export function apiFromColumns({
+  methods,
+  paths,
+  numbers,
+  bins,
+}: ApiColumns): AggregatedEndpoint[] {
   const api: AggregatedEndpoint[] = [];
   let start = 0;
   for (let row = 0; row < methods.length; row++) {
@@ -117,6 +126,7 @@ export function apiFromColumns({ methods, paths, numbers }: ApiColumns): Aggrega
       minMs: numbers[n + 6]!,
       maxMs: numbers[n + 7]!,
       errorCount: numbers[n + 8]!,
+      latencyBins: bins.subarray(row * LATENCY_BIN_COUNT, (row + 1) * LATENCY_BIN_COUNT),
     });
   }
   return api;
@@ -153,7 +163,11 @@ export function apiColumnsFromMerge(merged: Uint8Array): ApiColumns {
     numbers[n + 7] = c ? f32(view, o + 28) : 0;
     numbers[n + 8] = f64(view, o + 32);
   }
-  return { methods, paths: pathsDecoder.decode(merged.subarray(o)), numbers };
+  // Each row's latency bins follow the rows, then the paths.
+  // A slice is aligned for the typed view; Wasm and every browser are little-endian.
+  const bins = new Uint32Array(merged.slice(o, o + rows * LATENCY_BIN_COUNT * 4).buffer);
+  o += bins.byteLength;
+  return { methods, paths: pathsDecoder.decode(merged.subarray(o)), numbers, bins };
 }
 
 /** Summary over every PM2P partial, or null when none carries one or `withSummary` is off. */

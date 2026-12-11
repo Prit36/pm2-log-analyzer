@@ -1,179 +1,124 @@
-import { AlertTriangle, Clock, Database, Flame, Network, ShieldAlert } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useMongoStore } from "../../store/mongoStore";
-import { formatMs, formatNum } from "../../utils/format";
+import { formatCompact, formatMs, formatNum } from "../../utils/format";
 import { cn } from "../../utils/cn";
+import type { MongoTimeBucket } from "../../mongo/types";
+import { Sparkline } from "../ui/primitives";
 
+type Item = {
+  label: string;
+  value: string;
+  detail: string;
+  tone?: string | undefined;
+  title?: string;
+};
+
+const EMPTY: MongoTimeBucket[] = [];
+
+/** Headline slow-query figures: one lead tile with the load curve, then the supporting numbers. */
 export function MongoKpiRow() {
-  const { summary, connections, errorTypesCount, totalErrorEvents } = useMongoStore(
+  const { summary, connections, errorEvents, buckets } = useMongoStore(
     useShallow((s) => ({
       summary: s.result?.summary,
       connections: s.result?.connections,
-      errorTypesCount: s.result?.errors.length ?? 0,
-      totalErrorEvents: s.result?.errors.reduce((sum, e) => sum + e.count, 0) ?? 0,
+      errorEvents: s.result?.errors.reduce((sum, e) => sum + e.count, 0) ?? 0,
+      buckets: s.result?.timeBuckets ?? EMPTY,
     })),
   );
-
   if (!summary) return null;
 
-  const isHighCollscan = summary.collscanCount > 0;
-  const collscanPercent =
-    summary.slowQueryCount > 0
-      ? Math.round((summary.collscanCount / summary.slowQueryCount) * 100)
-      : 0;
+  const collscanShare =
+    summary.slowQueryCount > 0 ? (summary.collscanCount / summary.slowQueryCount) * 100 : 0;
+
+  const items: Item[] = [
+    {
+      label: "Collection scans",
+      value: formatNum(summary.collscanCount),
+      detail:
+        summary.collscanCount > 0
+          ? `${collscanShare < 1 && collscanShare > 0 ? "<1" : Math.round(collscanShare)}% of slow queries`
+          : "every query used an index",
+      tone:
+        summary.collscanCount > 0
+          ? "text-amber-600 dark:text-amber-400"
+          : "text-emerald-600 dark:text-emerald-400",
+    },
+    {
+      label: "p95 duration",
+      value: formatMs(summary.p95DurationMs),
+      detail: `p50 ${formatMs(summary.p50DurationMs)} · p99 ${formatMs(summary.p99DurationMs)}`,
+    },
+    {
+      label: "Slowest query",
+      value: formatMs(summary.maxDurationMs),
+      detail: `avg ${formatMs(summary.avgDurationMs)}`,
+    },
+    {
+      label: "Scan ratio",
+      value:
+        summary.overallScanRatio >= 1
+          ? `${formatNum(Math.round(summary.overallScanRatio))}×`
+          : "≤1×",
+      detail: `${formatCompact(summary.totalDocsExamined)} docs examined`,
+      tone: summary.overallScanRatio >= 100 ? "text-rose-600 dark:text-rose-400" : undefined,
+      title: `${formatNum(summary.totalDocsExamined)} examined / ${formatNum(summary.totalReturned)} returned`,
+    },
+    {
+      label: "Peak connections",
+      value: connections?.peakConcurrent ? formatNum(connections.peakConcurrent) : "—",
+      detail: errorEvents > 0 ? `${formatNum(errorEvents)} engine events` : "no engine errors",
+    },
+  ];
 
   return (
     <section
       data-testid="mongo-kpi-row"
-      aria-label="MongoDB Key Performance Indicators"
-      className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6"
+      aria-label="MongoDB key metrics"
+      className="grid overflow-hidden rounded-xl border border-slate-200 bg-white lg:grid-cols-[minmax(16rem,1.2fr)_3fr] dark:border-slate-800 dark:bg-slate-900"
     >
-      {/* 1. Total Slow Queries */}
-      <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Slow Queries
-          </span>
-          <Database className="size-4 text-emerald-600 dark:text-emerald-400" aria-hidden />
-        </div>
-        <div className="mt-2">
-          <div className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-            {formatNum(summary.slowQueryCount)}
-          </div>
-          <div className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
-            {summary.uniquePatterns} patterns · {summary.uniqueCollections} colls
-          </div>
+      <div className="flex flex-col border-b border-slate-200 bg-emerald-50/60 px-4 py-3 lg:border-r lg:border-b-0 dark:border-slate-800 dark:bg-emerald-950/20">
+        <span className="text-xs font-medium text-emerald-800 dark:text-emerald-300">
+          Slow queries
+        </span>
+        <span className="mt-1 font-mono-data text-2xl font-semibold tracking-tight tabular-nums text-slate-900 dark:text-white">
+          {formatNum(summary.slowQueryCount)}
+        </span>
+        <span className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+          {formatNum(summary.uniquePatterns)} query shapes · {formatNum(summary.uniqueCollections)}{" "}
+          collections
+        </span>
+        <div className="mt-auto pt-2">
+          <Sparkline
+            values={buckets.map((b) => b.queryCount)}
+            strokeClass="stroke-emerald-600 dark:stroke-emerald-400"
+            fillClass="fill-emerald-500/15"
+            className="h-7"
+          />
         </div>
       </div>
-
-      {/* 2. COLLSCAN Alerts */}
-      <div
-        className={cn(
-          "flex flex-col justify-between rounded-xl border p-3.5 shadow-xs",
-          isHighCollscan
-            ? "border-amber-300/80 bg-amber-50/50 dark:border-amber-500/30 dark:bg-amber-950/20"
-            : "border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900",
-        )}
-      >
-        <div className="flex items-center justify-between">
-          <span
-            className={cn(
-              "text-xs font-semibold",
-              isHighCollscan
-                ? "text-amber-700 dark:text-amber-400"
-                : "text-slate-500 dark:text-slate-400",
-            )}
-          >
-            COLLSCANs
-          </span>
-          {isHighCollscan ? (
-            <Flame
-              className="size-4 animate-pulse text-amber-600 dark:text-amber-400"
-              aria-hidden
-            />
-          ) : (
-            <AlertTriangle className="size-4 text-slate-400" aria-hidden />
-          )}
-        </div>
-        <div className="mt-2">
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5">
+        {items.map((item) => (
           <div
-            className={cn(
-              "text-xl font-bold tracking-tight",
-              isHighCollscan
-                ? "text-amber-700 dark:text-amber-400"
-                : "text-slate-900 dark:text-slate-100",
-            )}
+            key={item.label}
+            title={item.title}
+            className="flex min-w-0 flex-col border-slate-100 px-3.5 py-3 not-last:border-r max-xl:border-b dark:border-slate-800"
           >
-            {formatNum(summary.collscanCount)}
+            <span className="truncate text-xs text-slate-500 dark:text-slate-400">
+              {item.label}
+            </span>
+            <span
+              className={cn(
+                "mt-1 font-mono-data text-xl font-semibold tabular-nums text-slate-900 dark:text-slate-100",
+                item.tone,
+              )}
+            >
+              {item.value}
+            </span>
+            <span className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+              {item.detail}
+            </span>
           </div>
-          <div className="mt-0.5 truncate text-[11px] text-amber-600/90 dark:text-amber-400/90">
-            {isHighCollscan ? `${collscanPercent}% unindexed scans` : "Zero table scans"}
-          </div>
-        </div>
-      </div>
-
-      {/* 3. Latency: P95 */}
-      <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            P95 Latency
-          </span>
-          <Clock className="size-4 text-blue-600 dark:text-blue-400" aria-hidden />
-        </div>
-        <div className="mt-2">
-          <div className="text-xl font-bold tracking-tight text-blue-600 dark:text-blue-400">
-            {formatMs(summary.p95DurationMs)}
-          </div>
-          <div className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
-            Avg: {formatMs(summary.avgDurationMs)} · P99: {formatMs(summary.p99DurationMs)}
-          </div>
-        </div>
-      </div>
-
-      {/* 4. Max Duration */}
-      <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Max Duration
-          </span>
-          <Flame className="size-4 text-rose-600 dark:text-rose-400" aria-hidden />
-        </div>
-        <div className="mt-2">
-          <div className="text-xl font-bold tracking-tight text-rose-600 dark:text-rose-400">
-            {formatMs(summary.maxDurationMs)}
-          </div>
-          <div className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
-            P50: {formatMs(summary.p50DurationMs)}
-          </div>
-        </div>
-      </div>
-
-      {/* 5. Total Docs Scanned */}
-      <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Docs Examined
-          </span>
-          <Network className="size-4 text-emerald-600 dark:text-emerald-400" aria-hidden />
-        </div>
-        <div className="mt-2">
-          <div className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-            {formatNum(summary.totalDocsExamined)}
-          </div>
-          <div
-            className={cn(
-              "mt-0.5 truncate text-[11px] font-medium",
-              summary.overallScanRatio > 100
-                ? "text-rose-600 dark:text-rose-400"
-                : "text-slate-500 dark:text-slate-400",
-            )}
-            title={`Scan:Return ratio = ${summary.overallScanRatio}:1`}
-          >
-            {summary.overallScanRatio > 1
-              ? `${summary.overallScanRatio}x scan ratio`
-              : "Direct index hits"}
-          </div>
-        </div>
-      </div>
-
-      {/* 6. Peak Connections & Errors */}
-      <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Diagnostics
-          </span>
-          <ShieldAlert className="size-4 text-amber-500 dark:text-amber-400" aria-hidden />
-        </div>
-        <div className="mt-2">
-          <div className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-            {connections?.peakConcurrent ? `${connections.peakConcurrent} peak` : "Normal"}
-          </div>
-          <div className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
-            {totalErrorEvents > 0
-              ? `${formatNum(totalErrorEvents)} events (${errorTypesCount} types)`
-              : "No engine errors"}
-          </div>
-        </div>
+        ))}
       </div>
     </section>
   );

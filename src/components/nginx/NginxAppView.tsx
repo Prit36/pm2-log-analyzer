@@ -2,11 +2,11 @@ import { AlertTriangle, Info } from "lucide-react";
 import { lazy, Suspense, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useNginxStore } from "../../store/nginxStore";
-import type { NginxResult } from "../../nginx/types";
+import type { NginxResult, NginxView } from "../../nginx/types";
 import { formatNum } from "../../utils/format";
 import { cn } from "../../utils/cn";
-import { NginxIngestPanel } from "./NginxIngestPanel";
-import { NginxEmptyState } from "./NginxEmptyState";
+import { Welcome } from "../ui/Welcome";
+import { MODE_THEME } from "../ui/theme";
 import { NginxFilterBar } from "./NginxFilterBar";
 import { NginxEndpointTable } from "./NginxEndpointTable";
 import { NginxReferrersView, NginxUserAgentsView } from "./NginxBreakdowns";
@@ -22,7 +22,7 @@ function Diagnostics({ result }: { result: NginxResult }) {
   return (
     <details
       className={cn(
-        "rounded-lg border px-3 py-2 text-xs",
+        "rounded-xl border px-3.5 py-2.5 text-[13px]",
         warn
           ? "border-amber-200 bg-amber-50/60 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/20 dark:text-amber-300"
           : "border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400",
@@ -70,7 +70,7 @@ function SidePanel({ result, metric }: { result: NginxResult; metric: "request" 
     <div
       role="tablist"
       aria-label="Overview panels"
-      className="flex items-center gap-1 rounded bg-slate-100 p-0.5 text-xs dark:bg-slate-950"
+      className="flex items-center gap-1 rounded-lg bg-slate-100 p-0.5 text-xs dark:bg-slate-800/80"
     >
       {tabs.map((item) => (
         <button
@@ -80,9 +80,9 @@ function SidePanel({ result, metric }: { result: NginxResult; metric: "request" 
           aria-selected={tab === item.key}
           onClick={() => setSelected(item.key)}
           className={cn(
-            "whitespace-nowrap rounded px-2 py-1 font-medium transition-colors",
+            "whitespace-nowrap rounded-md px-2 py-0.5 font-medium transition-colors",
             tab === item.key
-              ? "bg-white text-violet-700 shadow-xs dark:bg-violet-600 dark:text-white"
+              ? MODE_THEME.nginx.segActive
               : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200",
           )}
         >
@@ -93,13 +93,13 @@ function SidePanel({ result, metric }: { result: NginxResult; metric: "request" 
   );
   if (tab === "errors") return <NginxFailingPanel result={result} title={strip} />;
   if (tab === "slowest") return <NginxSlowestPanel result={result} metric={metric} title={strip} />;
-  return <NginxTimelineChart result={result} metric={metric} height={300} title={strip} />;
+  return <NginxTimelineChart result={result} metric={metric} compact title={strip} />;
 }
 
 function Overview({ result, metric }: { result: NginxResult; metric: "request" | "upstream" }) {
   if (result.summary.count === 0) return <NginxEndpointTable result={result} metric={metric} />;
   return (
-    <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+    <div className="grid items-start gap-3 2xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
       <div className="min-w-0">
         <NginxEndpointTable result={result} metric={metric} />
       </div>
@@ -110,39 +110,74 @@ function Overview({ result, metric }: { result: NginxResult; metric: "request" |
   );
 }
 
+const NGINX_EXAMPLE =
+  '203.0.113.7 - - [13/Oct/2026:12:33:59 +0400] "GET /api/orders HTTP/1.1" 200 866 "-" "Mozilla/5.0" rt=0.845 urt=0.842';
+
+const VIEW_TITLES = {
+  endpoints: "Endpoints",
+  traffic: "Traffic",
+  clients: "Clients",
+  referrers: "Referrers",
+  userAgents: "User agents",
+} satisfies Record<NginxView, string>;
+
+/** Progress lives here, not in the dashboard: each tick would re-render every chart. */
+function NginxUpdating() {
+  const percent = useNginxStore((s) => (s.isParsing ? (s.progress?.percent ?? 0) : null));
+  if (percent === null) return null;
+  return (
+    <span className="text-xs font-medium text-violet-600 tabular-nums dark:text-violet-400">
+      Updating… {percent}%
+    </span>
+  );
+}
+
+function NginxWelcome() {
+  const { isParsing, progress } = useNginxStore(
+    useShallow((s) => ({ isParsing: s.isParsing, progress: s.progress })),
+  );
+  return (
+    <Welcome
+      mode="nginx"
+      title="Nginx access logs"
+      formats="Combined-format access logs, optionally with rt= and urt= timings, as plain files or archives. Rotated and gzipped logs can be dropped together."
+      example={NGINX_EXAMPLE}
+      panels={["Endpoints", "Requests over time"]}
+      isParsing={isParsing}
+      progress={progress}
+    />
+  );
+}
+
 export function NginxAppView() {
-  const { result, activeView, metric, isParsing } = useNginxStore(
+  const { result, activeView, metric } = useNginxStore(
     useShallow((s) => ({
       result: s.result,
       activeView: s.activeView,
       metric: s.filters.metric,
-      isParsing: s.isParsing,
     })),
   );
+  if (!result) return <NginxWelcome />;
   return (
-    <div className="flex flex-col gap-3">
-      <NginxIngestPanel />
-      {!result && !isParsing && <NginxEmptyState />}
-      {result && (
-        <>
-          <NginxKpiRow result={result} />
-          <NginxFilterBar />
-          {activeView === "endpoints" && <Overview result={result} metric={metric} />}
-          {activeView === "traffic" && <NginxTrafficView result={result} metric={metric} />}
-          {activeView === "clients" && (
-            <Suspense fallback={<p className="p-4 text-xs text-slate-500">Loading clients…</p>}>
-              <NginxClientsView result={result} />
-            </Suspense>
-          )}
-          {activeView === "referrers" && <NginxReferrersView result={result} />}
-          {activeView === "userAgents" && <NginxUserAgentsView result={result} />}
-          <Diagnostics result={result} />
-        </>
+    <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-3 px-3 pb-8 lg:px-6">
+      <div className="flex items-center justify-between gap-3 pt-4">
+        <h1 className="text-lg font-semibold tracking-tight text-slate-900 dark:text-white">
+          {VIEW_TITLES[activeView]}
+        </h1>
+        <NginxUpdating />
+      </div>
+      <NginxKpiRow result={result} />
+      <NginxFilterBar />
+      {activeView === "endpoints" && <Overview result={result} metric={metric} />}
+      {activeView === "traffic" && <NginxTrafficView result={result} metric={metric} />}
+      {activeView === "clients" && (
+        <Suspense fallback={<p className="p-4 text-xs text-slate-500">Loading clients…</p>}>
+          <NginxClientsView result={result} />
+        </Suspense>
       )}
-      <footer className="pb-6 pt-2 text-center text-[11px] text-slate-400">
-        Nginx combined access logs · Parsed locally · The Clients tab sends public client IPs to
-        country.is for location lookups
-      </footer>
+      {activeView === "referrers" && <NginxReferrersView result={result} />}
+      {activeView === "userAgents" && <NginxUserAgentsView result={result} />}
+      <Diagnostics result={result} />
     </div>
   );
 }

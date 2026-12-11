@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { ChevronDown, RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useNginxStore } from "../../store/nginxStore";
@@ -9,10 +9,11 @@ import type { NormalizeMode } from "../../parser";
 import { formatNum } from "../../utils/format";
 import { cn } from "../../utils/cn";
 import { percent } from "./nginxUi";
+import { Field, inputClass, Segmented } from "../ui/primitives";
+import { MODE_THEME } from "../ui/theme";
 
 const { setFilters, resetFilters, setActiveView } = useNginxStore.getState();
-const fieldClass =
-  "rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 focus:border-violet-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100";
+const fieldClass = cn(inputClass, MODE_THEME.nginx.ring);
 const normalizeModes: NormalizeMode[] = ["collapseIds", "stripQuery", "exact"];
 const statusFamilies: NginxStatusFamily[] = ["all", "errors", "2xx", "3xx", "4xx", "5xx"];
 const normalizeLabels = {
@@ -42,56 +43,6 @@ function countMoreFilters(filters: NginxFilters): number {
     Number(filters.minMs > 0) +
     Number(filters.methods.length > 0) +
     Number(filters.dateFilter !== "all")
-  );
-}
-
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <label className="flex flex-col gap-1">
-      <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-        {label}
-      </span>
-      {children}
-    </label>
-  );
-}
-
-function Segmented<T extends string>({
-  label,
-  options,
-  value,
-  onChange,
-  testId,
-}: {
-  label: string;
-  options: { value: T; label: string }[];
-  value: T;
-  onChange: (value: T) => void;
-  testId?: string;
-}) {
-  return (
-    <div
-      role="group"
-      aria-label={label}
-      data-testid={testId}
-      className="inline-flex rounded-md bg-slate-100 p-0.5 dark:bg-slate-800"
-    >
-      {options.map((option) => (
-        <button
-          key={option.value}
-          type="button"
-          aria-pressed={value === option.value}
-          onClick={() => onChange(option.value)}
-          className={cn(
-            "rounded px-2.5 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100",
-            value === option.value &&
-              "bg-white text-violet-700 shadow-xs dark:bg-slate-950 dark:text-violet-300",
-          )}
-        >
-          {option.label}
-        </button>
-      ))}
-    </div>
   );
 }
 
@@ -138,11 +89,8 @@ function ActiveFilters({
   const chips = activeChips(filters);
   if (chips.length === 0) return null;
   return (
-    <div
-      data-testid="nginx-active-filters"
-      className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 px-3 py-1.5 dark:border-slate-800"
-    >
-      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+    <div data-testid="nginx-active-filters" className="flex flex-wrap items-center gap-1.5 pb-2.5">
+      <span className="mr-1 text-xs text-slate-500 dark:text-slate-400">
         Showing{" "}
         <span className="font-semibold text-slate-700 dark:text-slate-200">
           {formatNum(matched)}
@@ -189,7 +137,7 @@ function ViewTabs() {
   return (
     <nav
       aria-label="Nginx analysis views"
-      className="flex gap-1 overflow-x-auto border-b border-slate-200 px-2 [scrollbar-width:none] dark:border-slate-800"
+      className="-mx-1 flex gap-1 overflow-x-auto border-b border-slate-200 [scrollbar-width:none] lg:hidden dark:border-slate-800"
     >
       {views.map((view) => {
         const active = activeView === view.value;
@@ -201,9 +149,9 @@ function ViewTabs() {
             aria-current={active ? "page" : undefined}
             onClick={() => setActiveView(view.value)}
             className={cn(
-              "flex shrink-0 items-center gap-1.5 px-3 py-2 text-xs font-semibold",
+              "flex shrink-0 items-center gap-1.5 px-2.5 py-2.5 text-[13px] font-medium",
               active
-                ? "text-violet-700 shadow-[inset_0_-2px_0_var(--color-violet-600)] dark:text-violet-300 dark:shadow-[inset_0_-2px_0_var(--color-violet-400)]"
+                ? MODE_THEME.nginx.tabActive
                 : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200",
             )}
           >
@@ -257,12 +205,12 @@ export function NginxFilterBar() {
   return (
     <section
       aria-label="Nginx filters"
-      className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
+      className="z-20 -mx-4 border-b border-slate-200 bg-slate-50/90 px-4 backdrop-blur md:sticky md:top-0 lg:-mx-8 lg:px-8 dark:border-slate-800 dark:bg-slate-950/85"
     >
       <ViewTabs />
       <fieldset
         disabled={isParsing}
-        className="flex flex-wrap items-center gap-2 px-3 py-2 disabled:opacity-50"
+        className="flex flex-wrap items-center gap-2 py-2.5 disabled:opacity-50"
       >
         <label className="relative min-w-[14rem] flex-1">
           <span className="sr-only">Search paths or client IPs</span>
@@ -274,7 +222,7 @@ export function NginxFilterBar() {
             type="search"
             data-testid="nginx-filter-search"
             className={cn(fieldClass, "w-full pl-8")}
-            placeholder="Search paths or client IPs…"
+            placeholder="Search paths or client IPs"
             title="Search a path or IP. Use ip:ADDRESS /path to combine an exact client with a path."
             value={filters.query}
             onChange={(event) => updateNginxFilters({ query: event.target.value })}
@@ -283,6 +231,7 @@ export function NginxFilterBar() {
         <Segmented
           label="Status"
           testId="nginx-filter-status"
+          activeClass={MODE_THEME.nginx.segActive}
           value={filters.statusFamily}
           options={statusFamilies.map((value) => ({
             value,
@@ -294,6 +243,7 @@ export function NginxFilterBar() {
           <Segmented
             label="Timing metric"
             testId="nginx-filter-metric"
+            activeClass={MODE_THEME.nginx.segActive}
             value={filters.metric}
             options={[
               { value: "request", label: "Request time" },
@@ -308,7 +258,7 @@ export function NginxFilterBar() {
           aria-expanded={expanded}
           aria-controls="nginx-extra-filters"
           onClick={() => setExpanded(!expanded)}
-          className="inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+          className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-[13px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
         >
           <SlidersHorizontal className="size-3.5" aria-hidden />
           More
@@ -327,7 +277,7 @@ export function NginxFilterBar() {
             type="button"
             data-testid="nginx-reset-filters"
             onClick={resetNginxFilters}
-            className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+            className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-800"
           >
             <RotateCcw className="size-3.5" aria-hidden />
             Reset
@@ -339,7 +289,7 @@ export function NginxFilterBar() {
         <fieldset
           id="nginx-extra-filters"
           disabled={isParsing}
-          className="flex flex-wrap items-end gap-4 border-t border-slate-100 px-3 py-2.5 disabled:opacity-50 dark:border-slate-800"
+          className="flex flex-wrap items-end gap-4 border-t border-slate-200/70 py-2.5 disabled:opacity-50 dark:border-slate-800"
         >
           <Field label="Group paths">
             <select
@@ -388,7 +338,7 @@ export function NginxFilterBar() {
           )}
           {methods && (methods.length > 1 || filters.methods.length > 0) && (
             <div className="flex flex-col gap-1">
-              <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              <span className="text-[11px] font-semibold tracking-wider text-slate-500 uppercase dark:text-slate-400">
                 Methods
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -415,7 +365,7 @@ export function NginxFilterBar() {
                         })
                       }
                       className={
-                        "rounded px-2 py-1 text-[10px] font-semibold ring-1 " +
+                        "h-7 rounded-md px-2 font-mono-data text-[11px] font-semibold ring-1 " +
                         (active
                           ? "bg-violet-50 text-violet-700 ring-violet-200 dark:bg-violet-950/60 dark:text-violet-300 dark:ring-violet-800"
                           : "text-slate-500 ring-slate-200 dark:text-slate-400 dark:ring-slate-700")

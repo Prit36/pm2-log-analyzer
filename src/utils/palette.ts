@@ -4,7 +4,6 @@
 export const PALETTE = {
   grid: { dark: "#1e293b", light: "#f1f5f9" },
   tick: { dark: "#94a3b8", light: "#64748b" },
-  categoryTick: { dark: "#cbd5e1", light: "#334155" },
   tooltip: {
     dark: { bg: "#0f172a", border: "#334155", text: "#f8fafc" },
     light: { border: "#cbd5e1" },

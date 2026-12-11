@@ -47,6 +47,9 @@ export type NginxSummary = {
   uniqueClients: number;
   requestTime: NginxLatency;
   upstreamTime: NginxLatency;
+  /** Timed requests per latency bin (`LATENCY_BIN_EDGES_MS`); empty when untimed. */
+  requestBins: number[];
+  upstreamBins: number[];
 };
 
 export type NginxEndpoint = {
@@ -80,7 +83,9 @@ export type NginxBreakdown = {
 export type NginxTimeBucket = {
   label: string;
   count: number;
+  /** 4xx + 5xx. */
   errorCount: number;
+  serverErrorCount: number;
   bodyBytes: number;
   requestTime: NginxLatency;
   upstreamTime: NginxLatency;

@@ -1,21 +1,12 @@
-import {
-  BarChart3,
-  Database,
-  FileText,
-  Filter,
-  Flame,
-  RotateCcw,
-  Search,
-  ShieldAlert,
-  User,
-  X,
-} from "lucide-react";
+import { RotateCcw, Search, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useMongoStore, type MongoActiveView } from "../../store/mongoStore";
 import { reaggregateMongo, resetMongoFilters } from "../../hooks/useMongoParserWorker";
 import { countActiveMongoFilters, type MongoPlanFilter } from "../../mongo/types";
 import { cn } from "../../utils/cn";
 import { formatNum } from "../../utils/format";
+import { MODE_THEME } from "../ui/theme";
+import { inputClass, Segmented } from "../ui/primitives";
 
 const {
   setActiveView,
@@ -28,13 +19,16 @@ const {
   toggleHighScanRatio,
 } = useMongoStore.getState();
 
-const VIEW_TABS: { id: MongoActiveView; label: string; icon: typeof FileText }[] = [
-  { id: "patterns", label: "Query Patterns", icon: Database },
-  { id: "slow_queries", label: "Slow Query Log", icon: FileText },
-  { id: "users", label: "User Activity", icon: User },
-  { id: "charts", label: "Latency Charts", icon: BarChart3 },
-  { id: "diagnostics", label: "Diagnostics", icon: ShieldAlert },
+const VIEW_TABS: { id: MongoActiveView; label: string }[] = [
+  { id: "patterns", label: "Query patterns" },
+  { id: "slow_queries", label: "Slow query log" },
+  { id: "users", label: "Users & clients" },
+  { id: "charts", label: "Latency charts" },
+  { id: "diagnostics", label: "Diagnostics" },
 ];
+
+const ring = MODE_THEME.mongo.ring;
+const selectClass = cn(inputClass, ring, "max-w-56 pr-7");
 
 const DURATION_PRESETS = [
   { label: "All", ms: 0 },
@@ -108,257 +102,172 @@ export function MongoFilterBar() {
     void reaggregateMongo();
   };
 
+  const tabCounts = {
+    patterns: patternCount,
+    slow_queries: slowQueryCount,
+    users: userCount > 0 ? userCount : null,
+    charts: null,
+    diagnostics: totalErrors > 0 ? totalErrors : null,
+  } satisfies Record<MongoActiveView, number | null>;
+
   return (
-    <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-      {/* Top row: View tabs & Search */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-100 pb-3 dark:border-slate-800">
-        {/* View Switcher Tabs */}
-        <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800/80">
-          {VIEW_TABS.map((tab) => {
-            const Icon = tab.icon;
-            const isActive = activeView === tab.id;
-            let badgeText: string | null = null;
-            if (tab.id === "patterns") badgeText = formatNum(patternCount);
-            if (tab.id === "slow_queries") badgeText = formatNum(slowQueryCount);
-            if (tab.id === "users" && userCount > 0) badgeText = formatNum(userCount);
-            if (tab.id === "diagnostics" && totalErrors > 0) badgeText = formatNum(totalErrors);
+    <div className="z-20 -mx-4 border-b border-slate-200 bg-slate-50/90 px-4 backdrop-blur md:sticky md:top-0 lg:-mx-8 lg:px-8 dark:border-slate-800 dark:bg-slate-950/85">
+      <nav
+        aria-label="MongoDB analysis views"
+        className="-mx-1 flex gap-1 overflow-x-auto border-b border-slate-200 [scrollbar-width:none] lg:hidden dark:border-slate-800"
+      >
+        {VIEW_TABS.map((tab) => {
+          const active = activeView === tab.id;
+          const count = tabCounts[tab.id];
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              aria-current={active ? "page" : undefined}
+              onClick={() => setActiveView(tab.id)}
+              className={cn(
+                "flex shrink-0 items-center gap-1.5 px-2.5 py-2.5 text-[13px] font-medium",
+                active
+                  ? MODE_THEME.mongo.tabActive
+                  : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200",
+              )}
+            >
+              {tab.label}
+              {count != null && (
+                <span className="text-xs text-slate-400 tabular-nums">{formatNum(count)}</span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
 
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveView(tab.id)}
-                className={cn(
-                  "flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-all",
-                  isActive
-                    ? "bg-white text-emerald-700 shadow-xs dark:bg-slate-900 dark:text-emerald-400"
-                    : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200",
-                )}
-              >
-                <Icon
-                  className={cn(
-                    "size-3.5",
-                    isActive ? "text-emerald-600 dark:text-emerald-400" : "text-slate-400",
-                  )}
-                />
-                <span>{tab.label}</span>
-                {badgeText && (
-                  <span
-                    className={cn(
-                      "rounded-full px-1.5 py-0.2 text-[10px] font-bold",
-                      isActive
-                        ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300"
-                        : "bg-slate-200/80 text-slate-700 dark:bg-slate-700 dark:text-slate-300",
-                    )}
-                  >
-                    {badgeText}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Search Input */}
-        <div className="relative min-w-[240px] flex-1 sm:max-w-xs">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-slate-400" />
+      <div className="flex flex-wrap items-center gap-2 py-2.5">
+        <label className="relative min-w-52 flex-1">
+          <span className="sr-only">Search collection, plan or IP</span>
+          <Search
+            className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-slate-400"
+            aria-hidden
+          />
           <input
             type="text"
             value={filters.searchQuery}
             onChange={(e) => handleSearchChange(e.target.value)}
-            placeholder="Search collection, plan, IP..."
-            className="w-full rounded-lg border border-slate-200 bg-slate-50/50 py-1.5 pl-8 pr-7 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-hidden dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900"
+            placeholder="Search collection, plan, client IP"
+            className={cn(inputClass, ring, "w-full pr-8 pl-8")}
           />
           {filters.searchQuery && (
             <button
               type="button"
               onClick={() => handleSearchChange("")}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
               aria-label="Clear search"
             >
-              <X className="size-3.5" />
+              <X className="size-3.5" aria-hidden />
             </button>
           )}
-        </div>
+        </label>
+        <Segmented
+          label="Query plan"
+          value={filters.planFilter}
+          onChange={handlePlanChange}
+          activeClass={MODE_THEME.mongo.segActive}
+          options={[
+            { value: "all", label: "All plans", testId: "mongo-filter-plan-all" },
+            {
+              value: "collscan_only",
+              label: `COLLSCAN ${formatNum(collscanCount)}`,
+              testId: "mongo-filter-plan-collscan",
+            },
+            { value: "ixscan_only", label: "IXSCAN", testId: "mongo-filter-plan-ixscan" },
+          ]}
+        />
+        <Segmented
+          label="Minimum duration"
+          value={String(filters.minDurationMs)}
+          onChange={(v) => handleMinDuration(Number(v))}
+          activeClass={MODE_THEME.mongo.segActive}
+          options={DURATION_PRESETS.map((preset) => ({
+            value: String(preset.ms),
+            label: preset.label,
+            testId: `mongo-filter-duration-${preset.ms}`,
+          }))}
+        />
       </div>
 
-      {/* Filter Options Row */}
-      <div className="flex flex-wrap items-center gap-3 text-xs">
-        {/* Plan Filter: COLLSCAN vs IXSCAN */}
-        <div className="flex items-center gap-1">
-          <span className="text-[11px] font-medium text-slate-400">Plan:</span>
-          <button
-            type="button"
-            data-testid="mongo-filter-plan-all"
-            onClick={() => handlePlanChange("all")}
-            className={cn(
-              "rounded px-2 py-0.5 text-xs font-medium transition-colors",
-              filters.planFilter === "all"
-                ? "bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900"
-                : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-400",
-            )}
-          >
-            All Plans
-          </button>
-          <button
-            type="button"
-            data-testid="mongo-filter-plan-collscan"
-            onClick={() =>
-              handlePlanChange(filters.planFilter === "collscan_only" ? "all" : "collscan_only")
-            }
-            className={cn(
-              "flex items-center gap-1 rounded px-2 py-0.5 text-xs font-semibold transition-colors",
-              filters.planFilter === "collscan_only"
-                ? "bg-amber-600 text-white dark:bg-amber-500 dark:text-slate-950"
-                : "bg-amber-50 text-amber-700 ring-1 ring-amber-300 hover:bg-amber-100 dark:bg-amber-950/40 dark:text-amber-400 dark:ring-amber-500/30",
-            )}
-          >
-            <Flame className="size-3 text-amber-500" />
-            COLLSCAN Only ({collscanCount})
-          </button>
-          <button
-            type="button"
-            data-testid="mongo-filter-plan-ixscan"
-            onClick={() =>
-              handlePlanChange(filters.planFilter === "ixscan_only" ? "all" : "ixscan_only")
-            }
-            className={cn(
-              "rounded px-2 py-0.5 text-xs font-medium transition-colors",
-              filters.planFilter === "ixscan_only"
-                ? "bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950"
-                : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-400",
-            )}
-          >
-            IXSCAN
-          </button>
-        </div>
-
-        <div className="h-4 w-px bg-slate-200 dark:bg-slate-800" />
-
-        {/* Operation Filter */}
-        <div className="flex items-center gap-1">
-          <span className="text-[11px] font-medium text-slate-400">Op:</span>
+      <div className="flex flex-wrap items-center gap-2 pb-2.5">
+        <select
+          aria-label="Operation"
+          value={filters.operation}
+          onChange={(e) => handleOpChange(e.target.value)}
+          className={selectClass}
+        >
+          <option value="all">All operations</option>
+          {operations.map((op) => (
+            <option key={op} value={op}>
+              {op}
+            </option>
+          ))}
+        </select>
+        {collections.length > 0 && (
           <select
-            value={filters.operation}
-            onChange={(e) => handleOpChange(e.target.value)}
-            className="rounded border border-slate-200 bg-white px-2 py-0.5 text-xs text-slate-800 focus:border-emerald-500 focus:outline-hidden dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            aria-label="Collection"
+            value={filters.collection}
+            onChange={(e) => handleCollectionChange(e.target.value)}
+            className={selectClass}
           >
-            <option value="all">All Operations</option>
-            {operations.map((op) => (
-              <option key={op} value={op}>
-                {op}
+            <option value="all">All {collections.length} collections</option>
+            {collections.map((c) => (
+              <option key={c.ns} value={c.ns}>
+                {c.collection} ({formatNum(c.queryCount)})
               </option>
             ))}
           </select>
-        </div>
-
-        {/* Collection Filter */}
-        {collections.length > 0 && (
-          <div className="flex items-center gap-1">
-            <span className="text-[11px] font-medium text-slate-400">Collection:</span>
-            <select
-              value={filters.collection}
-              onChange={(e) => handleCollectionChange(e.target.value)}
-              className="max-w-[180px] truncate rounded border border-slate-200 bg-white px-2 py-0.5 text-xs text-slate-800 focus:border-emerald-500 focus:outline-hidden dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-            >
-              <option value="all">All Collections ({collections.length})</option>
-              {collections.map((c) => (
-                <option key={c.ns} value={c.ns}>
-                  {c.collection} ({c.queryCount})
-                </option>
-              ))}
-            </select>
-          </div>
         )}
-
-        {/* User Filter */}
         {userNames.length > 0 && (
-          <div className="flex items-center gap-1">
-            <span className="text-[11px] font-medium text-slate-400">User:</span>
-            <select
-              value={filters.userFilter}
-              onChange={(e) => handleUserChange(e.target.value)}
-              className={cn(
-                "max-w-[170px] truncate rounded border px-2 py-0.5 text-xs focus:outline-hidden",
-                filters.userFilter !== "all"
-                  ? "border-emerald-500 bg-emerald-50 font-semibold text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
-                  : "border-slate-200 bg-white text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200",
-              )}
-            >
-              <option value="all">All Users ({userNames.length})</option>
-              {userNames.map((u) => (
-                <option key={u} value={u}>
-                  {u}
-                </option>
-              ))}
-            </select>
-          </div>
+          <select
+            aria-label="User"
+            value={filters.userFilter}
+            onChange={(e) => handleUserChange(e.target.value)}
+            className={selectClass}
+          >
+            <option value="all">All {userNames.length} users</option>
+            {userNames.map((u) => (
+              <option key={u} value={u}>
+                {u}
+              </option>
+            ))}
+          </select>
         )}
-
-        <div className="h-4 w-px bg-slate-200 dark:bg-slate-800" />
-
-        {/* Min Duration Presets */}
-        <div className="flex items-center gap-1">
-          <span className="text-[11px] font-medium text-slate-400">Duration:</span>
-          {DURATION_PRESETS.map((preset) => (
-            <button
-              key={preset.ms}
-              type="button"
-              data-testid={`mongo-filter-duration-${preset.ms}`}
-              onClick={() => handleMinDuration(preset.ms)}
-              className={cn(
-                "rounded px-2 py-0.5 text-xs font-medium transition-colors",
-                filters.minDurationMs === preset.ms
-                  ? "bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900"
-                  : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-400",
-              )}
-            >
-              {preset.label}
-            </button>
-          ))}
-        </div>
-
-        {/* Scan Ratio Filter */}
         <button
           type="button"
+          aria-pressed={filters.highScanRatioOnly}
           onClick={handleScanRatioToggle}
           className={cn(
-            "flex items-center gap-1 rounded border px-2 py-0.5 text-xs font-medium transition-colors",
+            "h-8 rounded-md border px-2.5 text-[13px] font-medium",
             filters.highScanRatioOnly
-              ? "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-600 dark:bg-rose-950/40 dark:text-rose-300"
-              : "border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800",
+              ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200"
+              : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800",
           )}
+          title="Only queries that examined more than 100 documents per document returned"
         >
-          <Filter className="size-3" />
-          Scan Ratio &gt;100x
+          Scanned &gt; 100× returned
         </button>
-
-        {/* Reset All Filters Button */}
-        <div className="ml-auto flex items-center">
-          <button
-            type="button"
-            data-testid="mongo-reset-filters"
-            onClick={() => void resetMongoFilters()}
-            disabled={activeFilterCount === 0}
-            className={cn(
-              "flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition-all",
-              activeFilterCount > 0
-                ? "border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 hover:text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300 dark:hover:bg-rose-900/60"
-                : "border border-transparent text-slate-400 opacity-40 cursor-not-allowed dark:text-slate-500",
-            )}
-            title={
-              activeFilterCount > 0 ? "Reset all filters to defaults" : "No active filters to reset"
-            }
-          >
-            <RotateCcw className="size-3" />
-            <span>Reset all filters</span>
-            {activeFilterCount > 0 && (
-              <span className="rounded-full bg-rose-200/80 px-1.5 py-0.2 text-[10px] font-bold text-rose-800 dark:bg-rose-900 dark:text-rose-200">
-                {activeFilterCount}
-              </span>
-            )}
-          </button>
-        </div>
+        <button
+          type="button"
+          data-testid="mongo-reset-filters"
+          onClick={() => void resetMongoFilters()}
+          disabled={activeFilterCount === 0}
+          className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium text-slate-600 hover:bg-slate-200/70 disabled:pointer-events-none disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-800"
+          title="Reset all filters"
+        >
+          <RotateCcw className="size-3.5" aria-hidden />
+          Reset
+          {activeFilterCount > 0 && (
+            <span className="rounded-full bg-slate-900 px-1.5 text-[10px] font-bold text-white dark:bg-white dark:text-slate-900">
+              {activeFilterCount}
+            </span>
+          )}
+        </button>
       </div>
     </div>
   );

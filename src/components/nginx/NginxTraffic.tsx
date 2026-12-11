@@ -1,36 +1,31 @@
-import { useMemo, useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import {
-  Area,
-  AreaChart,
-  Bar,
-  CartesianGrid,
-  ComposedChart,
-  Legend,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
 import { useShallow } from "zustand/react/shallow";
-import { useAnalysisStore } from "../../store/analysisStore";
 import { useNginxStore } from "../../store/nginxStore";
 import type { NginxMetric, NginxResult, NginxTimeBucket } from "../../nginx/types";
 import type { StatusFamily } from "../../parser";
-import { formatBytes, formatNum } from "../../utils/format";
+import { formatBytes, formatCompact, formatMs, formatMsTick, formatNum } from "../../utils/format";
 import { cn } from "../../utils/cn";
+import { ChartCard, ChartEmpty, ChartTabs, share, useChartColors } from "../charts/kit";
+import { Heatmap, type HeatmapRow } from "../charts/Heatmap";
+import { LatencyHistogram } from "../charts/Histogram";
+import { SyncedTimeline, type TimelinePanel, type TimelinePoint } from "../charts/SyncedTimeline";
+import {
+  bucketTime,
+  DAY_MS,
+  defaultGranularity,
+  fillGaps,
+  formatWeekdayDay,
+  HOUR_MS,
+  MAX_HOURLY_SPAN,
+  type Granularity,
+} from "../charts/time";
 import { filterNginxStatusCode, updateNginxFilters } from "./NginxFilterBar";
 import { NginxLatencyProfile } from "./NginxOverview";
 import {
-  bucketLabelFormatter,
   compactBytes,
-  compactNum,
   latency,
   mutedClass,
-  panelClass,
-  panelTitleClass,
   percent,
   statusTone,
   toneColor,
@@ -38,7 +33,6 @@ import {
   type StatusTone,
 } from "./nginxUi";
 
-type Granularity = "hourly" | "daily";
 const statusText = new Map([
   [200, "OK"],
   [201, "Created"],
@@ -82,174 +76,252 @@ const familyOf = {
   other: "all",
 } satisfies Record<StatusTone, StatusFamily>;
 
-function useChartTheme() {
-  const isDark = useAnalysisStore((s) => s.theme === "dark");
-  const grid = isDark ? "#1e293b" : "#e2e8f0";
-  return {
-    tick: { fontSize: 10, fill: isDark ? "#94a3b8" : "#64748b" },
-    grid,
-    tooltip: {
-      fontSize: 12,
-      backgroundColor: isDark ? "#0f172a" : "#fff",
-      color: isDark ? "#e2e8f0" : "#334155",
-      border: `1px solid ${grid}`,
-      borderRadius: 6,
-    },
-  };
-}
-
-function bucketTime(bucket: NginxTimeBucket, metric: NginxMetric) {
+function bucketLatency(bucket: NginxTimeBucket, metric: NginxMetric) {
   return metric === "request" ? bucket.requestTime : bucket.upstreamTime;
 }
 
-function GranularityToggle({
-  value,
-  onChange,
-}: {
-  value: Granularity;
-  onChange: (value: Granularity) => void;
-}) {
-  return (
-    <div
-      role="group"
-      aria-label="Traffic interval"
-      className="inline-flex rounded-md bg-slate-100 p-0.5 dark:bg-slate-800"
-    >
-      {(["hourly", "daily"] as const).map((option) => (
-        <button
-          key={option}
-          type="button"
-          aria-pressed={value === option}
-          onClick={() => onChange(option)}
-          className={cn(
-            "rounded px-2 py-0.5 text-[11px] font-medium capitalize text-slate-600 dark:text-slate-400",
-            value === option &&
-              "bg-white text-violet-700 shadow-xs dark:bg-slate-950 dark:text-violet-300",
-          )}
-        >
-          {option}
-        </button>
-      ))}
-    </div>
-  );
+function measuredCount(result: NginxResult, metric: NginxMetric): number {
+  return metric === "request"
+    ? result.summary.requestTime.count
+    : result.summary.upstreamTime.count;
 }
 
-function useBuckets(result: NginxResult) {
-  const [granularity, setGranularity] = useState<Granularity>("hourly");
-  const canDaily = result.dailyStats.length > 1;
-  const buckets = granularity === "daily" && canDaily ? result.dailyStats : result.hourlyStats;
-  const formatLabel = useMemo(
-    () => bucketLabelFormatter(buckets.map((bucket) => bucket.label)),
-    [buckets],
-  );
-  const toggle = canDaily ? (
-    <GranularityToggle value={granularity} onChange={setGranularity} />
-  ) : null;
-  return { buckets, formatLabel, toggle };
+/** Timeline points for the chosen interval, with quiet periods filled in. */
+function useTimeline(result: NginxResult, metric: NginxMetric) {
+  const hourly = useDeferredValue(result.hourlyStats);
+  const daily = useDeferredValue(result.dailyStats);
+  const firstT = bucketTime(hourly[0]?.label ?? "") ?? 0;
+  const lastT = (bucketTime(hourly[hourly.length - 1]?.label ?? "") ?? 0) + HOUR_MS;
+  const canHourly = lastT - firstT <= MAX_HOURLY_SPAN;
+  const [picked, setPicked] = useState<Granularity | null>(null);
+  const granularity: Granularity = !canHourly
+    ? "day"
+    : (picked ?? defaultGranularity(firstT, lastT));
+  const data = useMemo(() => {
+    const buckets = granularity === "day" ? daily : hourly;
+    const points: TimelinePoint[] = [];
+    for (const bucket of buckets) {
+      const t = bucketTime(bucket.label);
+      if (t == null) continue;
+      const time = bucketLatency(bucket, metric);
+      points.push({
+        t,
+        ok: bucket.count - bucket.errorCount,
+        client: bucket.errorCount - bucket.serverErrorCount,
+        server: bucket.serverErrorCount,
+        p50: time.p50Ms,
+        p95: time.p95Ms,
+        p99: time.p99Ms,
+        bytes: bucket.bodyBytes,
+      });
+    }
+    return fillGaps(points, granularity === "day" ? DAY_MS : HOUR_MS, (t) => ({
+      t,
+      ok: 0,
+      client: 0,
+      server: 0,
+      p50: null,
+      p95: null,
+      p99: null,
+      bytes: 0,
+    }));
+  }, [hourly, daily, granularity, metric]);
+  const toggle =
+    canHourly && daily.length > 1 ? (
+      <ChartTabs
+        label="Interval"
+        mode="nginx"
+        value={granularity}
+        onChange={setPicked}
+        options={[
+          { value: "hour", label: "Hourly" },
+          { value: "day", label: "Daily" },
+        ]}
+      />
+    ) : null;
+  return { data, granularity, multiDay: daily.length > 1, toggle };
 }
 
-/** Requests split into successful vs 4xx/5xx bars, with p95 latency on a second axis. */
+/**
+ * Requests by status class, then latency (and bandwidth), on one time axis. `compact`
+ * is the overview's side panel; the Traffic view shows bandwidth too.
+ */
 export function NginxTimelineChart({
   result,
   metric,
-  height = 220,
-  shared,
   title,
+  compact = false,
 }: {
   result: NginxResult;
   metric: NginxMetric;
-  height?: number;
-  shared?: ReturnType<typeof useBuckets>;
   title?: ReactNode;
+  compact?: boolean;
 }) {
-  const theme = useChartTheme();
-  const own = useBuckets(result);
-  const { buckets, formatLabel, toggle } = shared ?? own;
-  const measured =
-    metric === "request" ? result.summary.requestTime.count : result.summary.upstreamTime.count;
-  const data = useMemo(
-    () =>
-      buckets.map((bucket) => ({
-        label: bucket.label,
-        OK: bucket.count - bucket.errorCount,
-        Errors: bucket.errorCount,
-        p95: bucketTime(bucket, metric).p95Ms,
-      })),
-    [buckets, metric],
-  );
+  const c = useChartColors();
+  const { data, granularity, multiDay, toggle } = useTimeline(result, metric);
+  const panels: TimelinePanel[] = [
+    {
+      id: "requests",
+      label: "Requests",
+      kind: "stack",
+      height: compact ? 120 : 130,
+      format: formatNum,
+      tick: formatCompact,
+      totalLabel: "requests",
+      series: [
+        { key: "ok", label: "Below 400", color: c.accent.nginx },
+        { key: "client", label: "4xx", color: c.warn },
+        { key: "server", label: "5xx", color: c.error },
+      ],
+    },
+  ];
+  if (measuredCount(result, metric) > 0)
+    panels.push({
+      id: "latency",
+      label: metric === "request" ? "Request time" : "Upstream time",
+      kind: "lines",
+      height: compact ? 100 : 110,
+      format: formatMs,
+      tick: formatMsTick,
+      series: [
+        { key: "p50", label: "p50", color: c.pct[0]! },
+        { key: "p95", label: "p95", color: c.pct[1]! },
+        { key: "p99", label: "p99", color: c.pct[2]! },
+      ],
+    });
+  if (!compact)
+    panels.push({
+      id: "bandwidth",
+      label: "Bandwidth",
+      kind: "area",
+      height: 80,
+      format: formatBytes,
+      tick: compactBytes,
+      series: [{ key: "bytes", label: "Body bytes", color: c.accent.nginx }],
+    });
   return (
-    <section className={panelClass}>
-      <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2 dark:border-slate-800">
-        {title ?? <h2 className={panelTitleClass}>Requests over time</h2>}
-        {toggle}
-      </div>
-      <div className="p-3" style={{ height }}>
-        <ResponsiveContainer width="100%" height="100%">
-          <ComposedChart data={data} margin={{ top: 8, right: 4, bottom: 0, left: 0 }}>
-            <CartesianGrid stroke={theme.grid} strokeDasharray="3 3" vertical={false} />
-            <XAxis
-              dataKey="label"
-              tick={theme.tick}
-              tickFormatter={formatLabel}
-              minTickGap={24}
-              tickLine={false}
-            />
-            <YAxis
-              yAxisId="count"
-              width={44}
-              tick={theme.tick}
-              tickFormatter={compactNum}
-              axisLine={false}
-              tickLine={false}
-            />
-            {measured > 0 && (
-              <YAxis
-                yAxisId="ms"
-                orientation="right"
-                width={52}
-                tick={theme.tick}
-                tickFormatter={(value: number) => latency(value)}
-                axisLine={false}
-                tickLine={false}
-              />
-            )}
-            <Tooltip
-              contentStyle={theme.tooltip}
-              labelFormatter={(label) => String(label)}
-              formatter={(value, name) =>
-                name === "p95" ? latency(Number(value)) : formatNum(Number(value))
-              }
-            />
-            <Legend wrapperStyle={{ fontSize: 11 }} iconSize={10} />
-            <Bar
-              yAxisId="count"
-              dataKey="OK"
-              stackId="requests"
-              fill="#8b5cf6"
-              isAnimationActive={false}
-            />
-            <Bar
-              yAxisId="count"
-              dataKey="Errors"
-              stackId="requests"
-              fill="#f43f5e"
-              isAnimationActive={false}
-            />
-            {measured > 0 && (
-              <Line
-                yAxisId="ms"
-                dataKey="p95"
-                stroke="#f59e0b"
-                strokeWidth={2}
-                dot={false}
-                connectNulls
-                isAnimationActive={false}
-              />
-            )}
-          </ComposedChart>
-        </ResponsiveContainer>
-      </div>
-    </section>
+    <ChartCard
+      testId="nginx-timeline"
+      title={title ?? "Traffic over time"}
+      meta={title ? undefined : granularity === "day" ? "per day" : "per hour"}
+      controls={toggle}
+    >
+      {data.length === 0 ? (
+        <ChartEmpty height={240}>No requests match these filters.</ChartEmpty>
+      ) : (
+        <SyncedTimeline data={data} granularity={granularity} multiDay={multiDay} panels={panels} />
+      )}
+    </ChartCard>
+  );
+}
+
+export function NginxLatencyDistribution({
+  result,
+  metric,
+}: {
+  result: NginxResult;
+  metric: NginxMetric;
+}) {
+  const c = useChartColors();
+  const s = result.summary;
+  const time = metric === "request" ? s.requestTime : s.upstreamTime;
+  return (
+    <ChartCard
+      testId="nginx-latency-distribution"
+      title="Latency distribution"
+      meta={`${formatNum(time.count)} timed · ${metric === "request" ? "request time" : "upstream time"}`}
+    >
+      <LatencyHistogram
+        bins={metric === "request" ? s.requestBins : s.upstreamBins}
+        color={c.accent.nginx}
+        unit="timed requests"
+        height={220}
+        markers={[
+          { label: "p50", ms: time.p50Ms },
+          { label: "p95", ms: time.p95Ms },
+          { label: "p99", ms: time.p99Ms },
+        ]}
+      />
+    </ChartCard>
+  );
+}
+
+type HeatBy = "count" | "errors" | "p95";
+
+/** Day × hour of day from the hourly buckets; worth showing from three days up. */
+function NginxHeatmap({ result, metric }: { result: NginxResult; metric: NginxMetric }) {
+  const c = useChartColors();
+  const [by, setBy] = useState<HeatBy>("count");
+  const measured = measuredCount(result, metric) > 0;
+  const view: HeatBy = by === "p95" && !measured ? "count" : by;
+  const { rows, cellOf } = useMemo(() => {
+    const byDate = new Map<string, (NginxTimeBucket | null)[]>();
+    for (const bucket of result.hourlyStats) {
+      const date = bucket.label.slice(0, 10);
+      const hour = Number(bucket.label.slice(11, 13));
+      let cells = byDate.get(date);
+      if (!cells) byDate.set(date, (cells = Array.from({ length: 24 }, () => null)));
+      if (hour >= 0 && hour < 24) cells[hour] = bucket;
+    }
+    const rows: HeatmapRow[] = [...byDate.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([date, cells]) => ({
+        key: date,
+        label: formatWeekdayDay(bucketTime(date) ?? 0),
+        cells: cells.map((b) =>
+          !b || b.count === 0
+            ? null
+            : view === "count"
+              ? b.count
+              : view === "errors"
+                ? b.errorCount / b.count
+                : bucketLatency(b, metric).p95Ms,
+        ),
+      }));
+    return { rows, cellOf: (date: string, hour: number) => byDate.get(date)?.[hour] ?? null };
+  }, [result.hourlyStats, view, metric]);
+  if (rows.length < 3) return null;
+  return (
+    <ChartCard
+      testId="nginx-heatmap"
+      title="Day × hour"
+      controls={
+        <ChartTabs
+          label="Shade cells by"
+          mode="nginx"
+          value={view}
+          onChange={setBy}
+          options={[
+            { value: "count", label: "Requests" },
+            { value: "errors", label: "Error rate" },
+            ...(measured ? [{ value: "p95" as const, label: "p95" }] : []),
+          ]}
+        />
+      }
+    >
+      <Heatmap
+        rows={rows}
+        color={view === "errors" ? c.error : c.accent.nginx}
+        format={view === "count" ? formatNum : view === "errors" ? (v) => share(v, 1) : formatMs}
+        details={(row, hour) => {
+          const b = cellOf(row.key, hour);
+          const time = b ? bucketLatency(b, metric) : null;
+          return {
+            title: `${row.label} · ${String(hour).padStart(2, "0")}:00`,
+            rows: b
+              ? [
+                  { name: "requests", value: formatNum(b.count) },
+                  {
+                    name: "4xx + 5xx",
+                    value: `${formatNum(b.errorCount)} (${share(b.errorCount, b.count)})`,
+                  },
+                  ...(time?.p95Ms != null ? [{ name: "p95", value: formatMs(time.p95Ms) }] : []),
+                ]
+              : [{ name: "requests", value: "0" }],
+          };
+        }}
+      />
+    </ChartCard>
   );
 }
 
@@ -280,11 +352,8 @@ export function NginxStatusCard({ result }: { result: NginxResult }) {
     [result.statusCounts],
   );
   return (
-    <section className={cn(panelClass, "flex flex-col")}>
-      <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2 dark:border-slate-800">
-        <h2 className={panelTitleClass}>Status codes</h2>
-      </div>
-      <div className="p-3">
+    <ChartCard testId="nginx-status-card" title="Status codes">
+      <div className="px-1.5 pt-1">
         <div className="flex h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
           {families.map(([tone, count]) => (
             <span
@@ -376,16 +445,14 @@ export function NginxStatusCard({ result }: { result: NginxResult }) {
           </button>
         )}
       </div>
-    </section>
+    </ChartCard>
   );
 }
 
 function Highlight({ label, value, detail }: { label: string; value: string; detail: string }) {
   return (
     <div className="min-w-0 bg-white px-3 py-2 dark:bg-slate-900">
-      <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-        {label}
-      </div>
+      <div className="text-xs font-medium text-slate-500 dark:text-slate-400">{label}</div>
       <div className="mt-0.5 flex min-w-0 items-baseline gap-2">
         <span className="shrink-0 font-mono-data text-sm font-semibold text-slate-900 dark:text-slate-100">
           {value}
@@ -397,34 +464,14 @@ function Highlight({ label, value, detail }: { label: string; value: string; det
 }
 
 export function NginxTrafficView({ result, metric }: { result: NginxResult; metric: NginxMetric }) {
-  const theme = useChartTheme();
-  const shared = useBuckets(result);
-  const { buckets, formatLabel } = shared;
-  const measured =
-    metric === "request" ? result.summary.requestTime.count : result.summary.upstreamTime.count;
-  const data = useMemo(
-    () =>
-      buckets.map((bucket) => {
-        const time = bucketTime(bucket, metric);
-        return {
-          label: bucket.label,
-          avg: time.avgMs,
-          p50: time.p50Ms,
-          p95: time.p95Ms,
-          p99: time.p99Ms,
-          bytes: bucket.bodyBytes,
-        };
-      }),
-    [buckets, metric],
-  );
   const highlights = useMemo(() => {
     let busiest: NginxTimeBucket | null = null;
     let slowest: NginxTimeBucket | null = null;
     let worstErrors: NginxTimeBucket | null = null;
-    for (const bucket of buckets) {
+    for (const bucket of result.hourlyStats) {
       if (!busiest || bucket.count > busiest.count) busiest = bucket;
-      const p95 = bucketTime(bucket, metric).p95Ms;
-      if (p95 != null && (!slowest || p95 > (bucketTime(slowest, metric).p95Ms ?? -1)))
+      const p95 = bucketLatency(bucket, metric).p95Ms;
+      if (p95 != null && (!slowest || p95 > (bucketLatency(slowest, metric).p95Ms ?? -1)))
         slowest = bucket;
       if (
         bucket.count > 0 &&
@@ -434,15 +481,16 @@ export function NginxTrafficView({ result, metric }: { result: NginxResult; metr
         worstErrors = bucket;
     }
     return { busiest, slowest, worstErrors };
-  }, [buckets, metric]);
+  }, [result.hourlyStats, metric]);
   if (result.summary.count === 0) {
     return (
-      <section className={panelClass}>
-        <p className="p-8 text-center text-xs text-slate-500">No requests match these filters.</p>
-      </section>
+      <ChartCard title="Traffic">
+        <ChartEmpty height={160}>No requests match these filters.</ChartEmpty>
+      </ChartCard>
     );
   }
   const { busiest, slowest, worstErrors } = highlights;
+  const measured = measuredCount(result, metric) > 0;
   const profiled = result.summary.requestTime.count > 0 || result.summary.upstreamTime.count > 0;
   return (
     <div className="flex flex-col gap-3">
@@ -454,16 +502,16 @@ export function NginxTrafficView({ result, metric }: { result: NginxResult; metr
       >
         {busiest && (
           <Highlight
-            label="Busiest period"
+            label="Busiest hour"
             value={busiest.label}
             detail={`${formatNum(busiest.count)} requests · ${formatBytes(busiest.bodyBytes)}`}
           />
         )}
         {slowest && (
           <Highlight
-            label="Slowest period (p95)"
+            label="Slowest hour (p95)"
             value={slowest.label}
-            detail={`p95 ${latency(bucketTime(slowest, metric).p95Ms)} · avg ${latency(bucketTime(slowest, metric).avgMs)}`}
+            detail={`p95 ${latency(bucketLatency(slowest, metric).p95Ms)} · avg ${latency(bucketLatency(slowest, metric).avgMs)}`}
           />
         )}
         {worstErrors && (
@@ -474,130 +522,19 @@ export function NginxTrafficView({ result, metric }: { result: NginxResult; metr
           />
         )}
       </div>
-      <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-        <NginxTimelineChart result={result} metric={metric} height={262} shared={shared} />
+      <div className="grid items-start gap-3 xl:grid-cols-3">
+        <div className="min-w-0 xl:col-span-2">
+          <NginxTimelineChart result={result} metric={metric} />
+        </div>
         <NginxStatusCard result={result} />
       </div>
-      <div
-        className={cn(
-          "grid items-start gap-3",
-          measured > 0 && profiled
-            ? "lg:grid-cols-3"
-            : measured > 0 || profiled
-              ? "lg:grid-cols-2"
-              : "",
-        )}
-      >
-        {measured > 0 && (
-          <section className={cn(panelClass, "flex flex-col")}>
-            <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2 dark:border-slate-800">
-              <h2 className={panelTitleClass}>Latency percentiles</h2>
-              <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                {metric === "request" ? "Request time" : "Upstream time"}
-              </span>
-            </div>
-            <div className="p-3">
-              <div className="h-44">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={data} margin={{ top: 8, right: 4, bottom: 0, left: 0 }}>
-                    <CartesianGrid stroke={theme.grid} strokeDasharray="3 3" vertical={false} />
-                    <XAxis
-                      dataKey="label"
-                      tick={theme.tick}
-                      tickFormatter={formatLabel}
-                      minTickGap={24}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      width={52}
-                      tick={theme.tick}
-                      tickFormatter={(value: number) => latency(value)}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <Tooltip
-                      contentStyle={theme.tooltip}
-                      formatter={(value) => latency(value == null ? null : Number(value))}
-                    />
-                    <Legend wrapperStyle={{ fontSize: 11 }} iconSize={10} />
-                    <Line
-                      dataKey="p50"
-                      stroke="#a78bfa"
-                      dot={false}
-                      connectNulls
-                      isAnimationActive={false}
-                    />
-                    <Line
-                      dataKey="avg"
-                      stroke="#64748b"
-                      strokeDasharray="4 3"
-                      dot={false}
-                      connectNulls
-                      isAnimationActive={false}
-                    />
-                    <Line
-                      dataKey="p95"
-                      stroke="#f59e0b"
-                      strokeWidth={2}
-                      dot={false}
-                      connectNulls
-                      isAnimationActive={false}
-                    />
-                    <Line
-                      dataKey="p99"
-                      stroke="#f43f5e"
-                      dot={false}
-                      connectNulls
-                      isAnimationActive={false}
-                    />
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-          </section>
-        )}
-        <section className={cn(panelClass, "flex flex-col")}>
-          <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2 dark:border-slate-800">
-            <h2 className={panelTitleClass}>Bandwidth</h2>
-          </div>
-          <div className="p-3">
-            <div className="h-44">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={data} margin={{ top: 8, right: 4, bottom: 0, left: 0 }}>
-                  <CartesianGrid stroke={theme.grid} strokeDasharray="3 3" vertical={false} />
-                  <XAxis
-                    dataKey="label"
-                    tick={theme.tick}
-                    tickFormatter={formatLabel}
-                    minTickGap={24}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    width={52}
-                    tick={theme.tick}
-                    tickFormatter={compactBytes}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <Tooltip
-                    contentStyle={theme.tooltip}
-                    formatter={(value) => formatBytes(Number(value))}
-                  />
-                  <Area
-                    dataKey="bytes"
-                    name="Body bytes"
-                    fill="#8b5cf6"
-                    fillOpacity={0.15}
-                    stroke="#8b5cf6"
-                    isAnimationActive={false}
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-        </section>
-        {profiled && <NginxLatencyProfile result={result} />}
-      </div>
+      {(measured || profiled) && (
+        <div className={cn("grid items-start gap-3", measured && profiled && "lg:grid-cols-2")}>
+          {measured && <NginxLatencyDistribution result={result} metric={metric} />}
+          {profiled && <NginxLatencyProfile result={result} />}
+        </div>
+      )}
+      <NginxHeatmap result={result} metric={metric} />
     </div>
   );
 }

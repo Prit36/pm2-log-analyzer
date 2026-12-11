@@ -159,6 +159,17 @@ export type MongoTimeBucket = {
   ops: Record<string, number>;
 };
 
+/** One UTC hour or day of matched slow queries; `t` is its start in epoch ms. */
+export type MongoTimelineBucket = {
+  t: number;
+  queryCount: number;
+  collscanCount: number;
+  totalDurationMs: number;
+  avgDurationMs: number;
+  p95DurationMs: number;
+  maxDurationMs: number;
+};
+
 export type MongoDriverInfo = {
   driverName: string;
   driverVersion: string;
@@ -217,6 +228,10 @@ export type MongoAggregationResult = {
   slowQueries: MongoSlowQuery[];
   collections: MongoCollectionMetric[];
   timeBuckets: MongoTimeBucket[];
+  hourlyTimeline: MongoTimelineBucket[];
+  dailyTimeline: MongoTimelineBucket[];
+  /** Matched queries per duration bin (`LATENCY_BIN_EDGES_MS`). */
+  durationBins: number[];
   connections: MongoConnectionStats;
   errors: MongoErrorInfo[];
   checkpoints: MongoCheckpointInfo[];
@@ -313,6 +328,9 @@ export const EMPTY_MONGO_RESULT: MongoAggregationResult = {
   slowQueries: [],
   collections: [],
   timeBuckets: [],
+  hourlyTimeline: [],
+  dailyTimeline: [],
+  durationBins: [],
   connections: {
     accepted: 0,
     ended: 0,

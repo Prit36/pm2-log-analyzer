@@ -4,7 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useMongoStore } from "../../store/mongoStore";
 import { reaggregateMongo } from "../../hooks/useMongoParserWorker";
 import { cn } from "../../utils/cn";
-import { formatBytes, formatDateTime, formatMs, formatNum } from "../../utils/format";
+import { formatBytes, formatDateTime, formatMs, formatNum, formatRatio } from "../../utils/format";
 
 const { setActiveSlowQuery, setUserFilter, showToast } = useMongoStore.getState();
 
@@ -36,14 +36,28 @@ export function MongoQueryDetailModal() {
     setTimeout(() => setCopiedIdx(false), 2000);
   };
 
+  const isTemplate = activeQuery.indexSuggestion?.includes("/*") ?? false;
   const formattedCommand = JSON.stringify(activeQuery.command, null, 2);
   const formattedOriginating = activeQuery.originatingCommand
     ? JSON.stringify(activeQuery.originatingCommand, null, 2)
     : null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs animate-in fade-in duration-150">
-      <div className="relative flex max-h-[90vh] w-full max-w-4xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs animate-in fade-in duration-150"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) handleClose();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") handleClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Slow query on ${activeQuery.ns}`}
+        className="relative flex max-h-[90vh] w-full max-w-4xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+      >
         {/* Modal Header */}
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
@@ -66,6 +80,7 @@ export function MongoQueryDetailModal() {
 
           <button
             type="button"
+            autoFocus
             onClick={handleClose}
             className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
             aria-label="Close modal"
@@ -78,12 +93,21 @@ export function MongoQueryDetailModal() {
         <div className="flex-1 overflow-y-auto p-6 space-y-5 text-xs">
           {/* Smart Index Recommendation Banner */}
           {activeQuery.indexSuggestion && (
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-300 bg-emerald-50/80 p-3.5 dark:border-emerald-800/80 dark:bg-emerald-950/30">
+            <div
+              className={cn(
+                "flex items-center justify-between gap-3 rounded-xl border p-3.5",
+                isTemplate
+                  ? "border-amber-300 bg-amber-50/80 dark:border-amber-800/80 dark:bg-amber-950/30"
+                  : "border-emerald-300 bg-emerald-50/80 dark:border-emerald-800/80 dark:bg-emerald-950/30",
+              )}
+            >
               <div className="flex items-center gap-2 min-w-0">
                 <Lightbulb className="size-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
                 <div className="min-w-0">
                   <p className="font-semibold text-emerald-900 dark:text-emerald-200">
-                    Recommended Index
+                    {isTemplate
+                      ? "Index template: the log does not show which fields were filtered"
+                      : "Recommended index"}
                   </p>
                   <code className="block truncate font-mono text-[11px] text-emerald-800 dark:text-emerald-300">
                     {activeQuery.indexSuggestion}
@@ -96,7 +120,7 @@ export function MongoQueryDetailModal() {
                 className="flex shrink-0 items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-emerald-500"
               >
                 {copiedIdx ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-                <span>{copiedIdx ? "Copied" : "Copy Index"}</span>
+                <span>{copiedIdx ? "Copied" : isTemplate ? "Copy template" : "Copy index"}</span>
               </button>
             </div>
           )}
@@ -104,34 +128,34 @@ export function MongoQueryDetailModal() {
           {/* Diagnostic Metrics Grid */}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/50">
-              <span className="text-slate-500 dark:text-slate-400">Execution Plan</span>
+              <span className="text-slate-500 dark:text-slate-400">Plan</span>
               <p
                 className="mt-1 font-semibold text-slate-900 dark:text-slate-100 truncate"
                 title={activeQuery.planSummary}
               >
-                {activeQuery.planSummary || "Unknown"}
+                {activeQuery.planSummary || "Not logged"}
               </p>
             </div>
 
             <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/50">
-              <span className="text-slate-500 dark:text-slate-400">Docs Examined / Returned</span>
+              <span className="text-slate-500 dark:text-slate-400">Docs examined / returned</span>
               <p className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
                 {formatNum(activeQuery.docsExamined)} / {formatNum(activeQuery.nreturned)}
               </p>
               <span className="text-[10px] text-slate-500">
-                Ratio: {Math.round(activeQuery.scanRatio * 10) / 10}x
+                Ratio: {formatRatio(activeQuery.scanRatio)}
               </span>
             </div>
 
             <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/50">
-              <span className="text-slate-500 dark:text-slate-400">Keys Examined</span>
+              <span className="text-slate-500 dark:text-slate-400">Keys examined</span>
               <p className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
                 {formatNum(activeQuery.keysExamined)}
               </p>
             </div>
 
             <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/50">
-              <span className="text-slate-500 dark:text-slate-400">Yields &amp; Payload Size</span>
+              <span className="text-slate-500 dark:text-slate-400">Yields &amp; response size</span>
               <p className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
                 {activeQuery.numYields} yields · {formatBytes(activeQuery.reslen)}
               </p>
@@ -139,7 +163,7 @@ export function MongoQueryDetailModal() {
 
             {activeQuery.planningTimeMicros !== undefined && (
               <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/50">
-                <span className="text-slate-500 dark:text-slate-400">Planning Time</span>
+                <span className="text-slate-500 dark:text-slate-400">Planning time</span>
                 <p className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
                   {activeQuery.planningTimeMicros} µs
                 </p>
@@ -148,7 +172,7 @@ export function MongoQueryDetailModal() {
 
             {activeQuery.remote && (
               <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/50">
-                <span className="text-slate-500 dark:text-slate-400">Remote Client</span>
+                <span className="text-slate-500 dark:text-slate-400">Client</span>
                 <p
                   className="mt-1 font-mono font-semibold text-slate-900 dark:text-slate-100 truncate"
                   title={activeQuery.remote}
@@ -160,7 +184,7 @@ export function MongoQueryDetailModal() {
 
             {activeQuery.queryHash && (
               <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/50">
-                <span className="text-slate-500 dark:text-slate-400">Query Hash</span>
+                <span className="text-slate-500 dark:text-slate-400">Query hash</span>
                 <p className="mt-1 font-mono font-semibold text-slate-900 dark:text-slate-100">
                   {activeQuery.queryHash}
                 </p>
@@ -169,7 +193,7 @@ export function MongoQueryDetailModal() {
 
             <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/50">
               <span className="flex items-center gap-1 text-slate-500 dark:text-slate-400">
-                <User className="size-3" /> Executing User
+                <User className="size-3" /> User
               </span>
               <div className="mt-1 flex items-center justify-between gap-1">
                 <span
@@ -218,7 +242,7 @@ export function MongoQueryDetailModal() {
           <div className="rounded-xl border border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950">
             <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2.5 dark:border-slate-800">
               <span className="font-semibold text-slate-700 dark:text-slate-300">
-                Command Details (JSON)
+                Command (JSON)
               </span>
               <button
                 type="button"
@@ -255,6 +279,7 @@ export function MongoQueryDetailModal() {
         <div className="flex items-center justify-end border-t border-slate-200 px-6 py-3 dark:border-slate-800">
           <button
             type="button"
+            autoFocus
             onClick={handleClose}
             className="rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
           >

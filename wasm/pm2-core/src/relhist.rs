@@ -6,6 +6,32 @@ const GAMMA: f64 = (1.0 + RELATIVE_ACCURACY) / (1.0 - RELATIVE_ACCURACY);
 pub const INV_LOG_GAMMA: f64 = 1.0 / 0.020000666688891502; // == 1.0 / GAMMA.ln()
 pub const DENSE_LIMIT: usize = 512;
 
+/// Upper bounds (ms, exclusive) of the latency histogram bins the dashboards draw;
+/// bin 0 holds values under the first edge and the last bin is open-ended.
+/// mongo-core keeps a copy of these edges; keep them in step.
+pub const LATENCY_BIN_EDGES_MS: [f64; 16] = [
+    1.0, 2.5, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1_000.0, 2_500.0, 5_000.0, 10_000.0,
+    25_000.0, 50_000.0, 100_000.0,
+];
+pub const LATENCY_BINS: usize = LATENCY_BIN_EDGES_MS.len() + 1;
+
+/// Histogram bin of a sketch bucket, by the bucket's representative value.
+#[inline]
+pub fn latency_bin_of_key(key: i32) -> usize {
+    static DENSE_BINS: std::sync::OnceLock<[u8; DENSE_LIMIT]> = std::sync::OnceLock::new();
+    if (key as usize) < DENSE_LIMIT {
+        return DENSE_BINS.get_or_init(|| {
+            std::array::from_fn(|k| latency_bin_of_value(bucket_value(k as i32) as f64) as u8)
+        })[key as usize] as usize;
+    }
+    latency_bin_of_value(bucket_value(key) as f64)
+}
+
+#[inline]
+pub fn latency_bin_of_value(value_ms: f64) -> usize {
+    LATENCY_BIN_EDGES_MS.partition_point(|&edge| edge <= value_ms)
+}
+
 #[inline(always)]
 pub fn relhist_key(value: f32) -> Option<i32> {
     let value_f64 = value as f64;
@@ -211,6 +237,22 @@ impl RelHist {
         } else {
             self.sparse.get(&key).copied().unwrap_or(0)
         }
+    }
+
+    /// Counts per latency histogram bin ([`LATENCY_BIN_EDGES_MS`]).
+    pub fn latency_bins(&self) -> [u32; LATENCY_BINS] {
+        let mut bins = [0u32; LATENCY_BINS];
+        let end = (self.max_key as usize).min(DENSE_LIMIT);
+        for key in self.min_key as usize..end {
+            let count = self.dense[key];
+            if count > 0 {
+                bins[latency_bin_of_key(key as i32)] += count;
+            }
+        }
+        for (&key, &count) in &self.sparse {
+            bins[latency_bin_of_key(key)] += count;
+        }
+        bins
     }
 
     /// Approximate quantile in milliseconds (parity with the JS `RelHist.quantile`).

@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 use std::hash::{BuildHasherDefault, Hasher};
 
 use hashbrown::{HashMap, HashSet};
-use pm2_core::{NormalizeMode, normalize_into};
+use pm2_core::{LATENCY_BIN_EDGES_MS, LATENCY_BINS, NormalizeMode, normalize_into};
 use serde::{Deserialize, Serialize};
 
 use crate::{Chunk, Engine, HourSlot, Intern, LARGE_BYTES, Normalized, Timing};
@@ -74,6 +74,9 @@ pub struct Summary {
     pub unique_clients: usize,
     pub request_time: Latency,
     pub upstream_time: Latency,
+    /// Timed requests per latency bin (`pm2_core::LATENCY_BIN_EDGES_MS`); empty if untimed.
+    pub request_bins: Vec<u64>,
+    pub upstream_bins: Vec<u64>,
 }
 
 #[derive(Serialize)]
@@ -111,6 +114,7 @@ pub struct TimeBucket {
     pub label: String,
     pub count: u64,
     pub error_count: u64,
+    pub server_error_count: u64,
     pub body_bytes: u64,
     pub request_time: Latency,
     pub upstream_time: Latency,
@@ -375,6 +379,19 @@ impl TimingAcc {
         quantiles
     }
 
+    /// Counts per latency histogram bin; empty when nothing was timed.
+    fn bins(&self) -> Vec<u64> {
+        if self.count == 0 {
+            return Vec::new();
+        }
+        let mut bins = vec![0; LATENCY_BINS];
+        for (key, count) in self.hist.buckets() {
+            let value = if key == ZERO_KEY { 0.0 } else { bucket_value(key) };
+            bins[LATENCY_BIN_EDGES_MS.partition_point(|&edge| edge <= value)] += count;
+        }
+        bins
+    }
+
     fn sort_value(&self, key: &str) -> Option<f64> {
         if self.count == 0 {
             return None;
@@ -424,6 +441,7 @@ fn bucket_value(key: i16) -> f64 {
 pub(crate) struct Counts {
     pub(crate) count: u64,
     pub(crate) errors: u64,
+    pub(crate) server_errors: u64,
     pub(crate) bytes: u64,
 }
 
@@ -431,6 +449,7 @@ impl Counts {
     fn add(&mut self, status: u16, bytes: u64) {
         self.count += 1;
         self.errors += u64::from(status >= 400);
+        self.server_errors += u64::from(status >= 500);
         self.bytes += bytes;
     }
     fn merge(&mut self, other: Self) {
@@ -439,6 +458,7 @@ impl Counts {
     fn add_counts(&mut self, other: &Self) {
         self.count += other.count;
         self.errors += other.errors;
+        self.server_errors += other.server_errors;
         self.bytes += other.bytes;
     }
 }
@@ -940,6 +960,8 @@ impl Partial {
             error_count: self.summary.counts.errors,
             body_bytes: self.summary.counts.bytes,
             unique_clients: client_count,
+            request_bins: self.summary.request.bins(),
+            upstream_bins: self.summary.upstream.bins(),
             request_time: self.summary.request.finish(),
             upstream_time: self.summary.upstream.finish(),
         };
@@ -1011,6 +1033,7 @@ fn time_buckets(map: HashMap<String, Metrics>) -> Vec<TimeBucket> {
             label,
             count: metrics.counts.count,
             error_count: metrics.counts.errors,
+            server_error_count: metrics.counts.server_errors,
             body_bytes: metrics.counts.bytes,
             request_time: metrics.request.finish(),
             upstream_time: metrics.upstream.finish(),

@@ -7,6 +7,7 @@ import { filterNginxEndpoint, getMethodClass } from "./NginxEndpointTable";
 import { updateNginxFilters } from "./NginxFilterBar";
 import { useNginxStore } from "../../store/nginxStore";
 import { errorTone, latency, panelClass, panelTitleClass, percent } from "./nginxUi";
+import { Sparkline } from "../ui/primitives";
 
 type Kpi = {
   label: string;
@@ -88,52 +89,110 @@ export function NginxKpiRow({ result }: { result: NginxResult }) {
       onClick: () => setActiveView("clients"),
     },
   ];
+  const mix = [
+    { label: "2xx", tone: "bg-emerald-500", count: 0 },
+    { label: "3xx", tone: "bg-sky-500", count: 0 },
+    { label: "4xx", tone: "bg-amber-500", count: 0 },
+    { label: "5xx", tone: "bg-rose-500", count: 0 },
+  ];
+  for (const row of result.statusCounts) {
+    const slot = mix[Math.floor(row.status / 100) - 2];
+    if (slot) slot.count += row.count;
+  }
   return (
     <section
       data-testid="nginx-kpi-row"
-      className={cn(
-        "grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-slate-200 bg-slate-200 dark:border-slate-800 dark:bg-slate-800",
-        items.length === 4
-          ? "sm:grid-cols-4"
-          : items.length === 5
-            ? "sm:grid-cols-5"
-            : "sm:grid-cols-3 xl:grid-cols-6",
-      )}
+      aria-label="Traffic summary"
+      className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
     >
-      {items.map((item) => {
-        const Tag = item.onClick ? "button" : "div";
-        return (
-          <Tag
-            key={item.label}
-            title={item.title}
-            {...(item.onClick
-              ? { type: "button" as const, onClick: item.onClick, "aria-pressed": item.active }
-              : {})}
-            className={cn(
-              "flex min-w-0 flex-col bg-white px-3 py-2.5 text-left dark:bg-slate-900",
-              item.onClick && "hover:bg-slate-50 dark:hover:bg-slate-800/70",
-              item.active && "bg-violet-50 dark:bg-violet-950/40",
-            )}
-          >
-            <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-              {item.label}
-            </div>
-            <div
+      <div
+        className={cn(
+          "grid grid-cols-2",
+          items.length === 4
+            ? "md:grid-cols-4"
+            : items.length === 5
+              ? "md:grid-cols-5"
+              : "md:grid-cols-3 xl:grid-cols-6",
+        )}
+      >
+        {items.map((item, index) => {
+          const Tag = item.onClick ? "button" : "div";
+          return (
+            <Tag
+              key={item.label}
+              title={item.title}
+              {...(item.onClick
+                ? { type: "button" as const, onClick: item.onClick, "aria-pressed": item.active }
+                : {})}
               className={cn(
-                "mt-1 font-mono-data text-lg font-semibold tabular-nums text-slate-900 dark:text-slate-100",
-                item.valueTone,
+                "flex min-w-0 flex-col border-slate-100 px-3.5 py-2.5 text-left dark:border-slate-800",
+                index > 0 && "md:border-l",
+                "max-md:border-b max-md:odd:border-r",
+                item.onClick && "hover:bg-slate-50 dark:hover:bg-slate-800/50",
+                item.active && "bg-violet-50 dark:bg-violet-950/40",
               )}
             >
-              {item.value}
-            </div>
-            {item.detail && (
-              <div className="mt-0.5 truncate text-[10px] text-slate-500 dark:text-slate-400">
-                {item.detail}
-              </div>
+              <span className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+                {item.label}
+                {item.onClick && (
+                  <span aria-hidden className="text-slate-300 dark:text-slate-600">
+                    ›
+                  </span>
+                )}
+              </span>
+              <span
+                className={cn(
+                  "mt-1 font-mono-data text-xl font-semibold tabular-nums text-slate-900 dark:text-slate-100",
+                  item.valueTone,
+                )}
+              >
+                {item.value}
+              </span>
+              {item.detail && (
+                <span className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+                  {item.detail}
+                </span>
+              )}
+              {index === 0 && hours.length > 1 && (
+                <Sparkline
+                  values={hours.map((h) => h.count)}
+                  strokeClass="stroke-violet-500"
+                  fillClass="fill-violet-500/10"
+                  className="mt-1.5 h-5"
+                />
+              )}
+            </Tag>
+          );
+        })}
+      </div>
+      {s.count > 0 && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-slate-100 px-4 py-2.5 dark:border-slate-800">
+          <span className="text-xs text-slate-500 dark:text-slate-400">Status mix</span>
+          <div
+            className="flex h-2 min-w-40 flex-1 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800"
+            role="img"
+            aria-label={mix.map((m) => `${m.label} ${percent(m.count, s.count)}`).join(", ")}
+          >
+            {mix.map((m) =>
+              m.count > 0 ? (
+                <span
+                  key={m.label}
+                  className={m.tone}
+                  style={{ width: `${(m.count / s.count) * 100}%` }}
+                />
+              ) : null,
             )}
-          </Tag>
-        );
-      })}
+          </div>
+          <ul className="flex flex-wrap gap-x-3 text-xs text-slate-600 tabular-nums dark:text-slate-300">
+            {mix.map((m) => (
+              <li key={m.label} className="flex items-center gap-1.5">
+                <span className={cn("size-2 rounded-full", m.tone)} aria-hidden />
+                {m.label} {percent(m.count, s.count)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </section>
   );
 }
@@ -203,7 +262,7 @@ function HotspotRow({
 
 function PanelHeader({ title, subtitle }: { title: ReactNode; subtitle?: string }) {
   return (
-    <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3 py-2 dark:border-slate-800">
+    <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-3.5 py-2.5 dark:border-slate-800">
       {String(title) === title ? <h2 className={panelTitleClass}>{title}</h2> : title}
       {subtitle && (
         <span className="text-[11px] text-slate-400 dark:text-slate-500">{subtitle}</span>
@@ -320,7 +379,7 @@ export function NginxLatencyProfile({ result }: { result: NginxResult }) {
         <Empty>No rt= or urt= timings in these logs.</Empty>
       ) : (
         <div className="px-3 py-2">
-          <div className="grid grid-cols-[56px_1fr_1fr] gap-x-4 pb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+          <div className="grid grid-cols-[56px_1fr_1fr] gap-x-4 pb-1 text-xs font-medium text-slate-500 dark:text-slate-400">
             <span />
             <span className="flex items-center gap-1.5">
               <span className="size-2 rounded-full bg-violet-500" /> Request

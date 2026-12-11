@@ -27,7 +27,7 @@ export function getMethodClass(method: string): string {
 
 function endpointGrid(timed: boolean): string {
   return cn(
-    "grid items-center gap-2 px-3",
+    "grid items-center gap-2 px-4",
     timed
       ? "grid-cols-[minmax(200px,1fr)_100px_80px_56px_56px_56px_56px_64px]"
       : "grid-cols-[minmax(280px,1fr)_110px_110px_100px]",
@@ -99,7 +99,7 @@ function EndpointRow({
     <div
       role="row"
       style={style}
-      className={`${endpointGrid(timed)} group/row border-b border-slate-100 text-xs tabular-nums text-slate-700 hover:bg-violet-50/40 dark:border-slate-800 dark:text-slate-200 dark:hover:bg-violet-950/20`}
+      className={`${endpointGrid(timed)} group/row border-b border-slate-100 text-[13px] tabular-nums text-slate-700 hover:bg-violet-50/40 dark:border-slate-800 dark:text-slate-200 dark:hover:bg-violet-950/20`}
     >
       <div role="cell" className="flex min-w-0 items-center gap-2">
         <span
@@ -215,20 +215,18 @@ export function NginxEndpointTable({
       );
   return (
     <section className={panelClass}>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2 dark:border-slate-800">
-        <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-3.5 py-2.5 dark:border-slate-800">
+        <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
           Endpoints{" "}
-          <span className="font-normal text-slate-400">
-            ({formatNum(result.endpoints.length)}
+          <span className="ml-1 text-xs font-normal text-slate-500 tabular-nums dark:text-slate-400">
             {result.endpointCount > result.endpoints.length
-              ? ` / ${formatNum(result.endpointCount)}`
-              : ""}
-            )
+              ? `${formatNum(result.endpoints.length)} of ${formatNum(result.endpointCount)}`
+              : formatNum(result.endpoints.length)}
           </span>
         </h2>
         <fieldset
           disabled={isParsing}
-          className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 disabled:opacity-50 dark:text-slate-400"
+          className="flex flex-wrap items-center gap-2 text-xs text-slate-500 disabled:opacity-50 dark:text-slate-400"
         >
           <div role="group" aria-label="Sort endpoints" className="flex flex-wrap gap-1">
             {presets
@@ -240,7 +238,7 @@ export function NginxEndpointTable({
                   aria-pressed={sortKey === preset.key}
                   onClick={() => updateNginxFilters({ sortKey: preset.key, sortDir: "desc" })}
                   className={cn(
-                    "rounded px-2 py-0.5 text-[10px] font-medium transition-colors",
+                    "rounded-md px-2 py-0.5 text-xs font-medium transition-colors",
                     sortKey === preset.key
                       ? "bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300"
                       : "text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800",
@@ -254,7 +252,7 @@ export function NginxEndpointTable({
             Show
             <select
               aria-label="Endpoint row limit"
-              className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+              className="h-7 rounded-md border border-slate-200 bg-white px-1.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
               value={topN}
               onChange={(event) => updateNginxFilters({ topN: Number(event.target.value) })}
             >
@@ -271,7 +269,7 @@ export function NginxEndpointTable({
         <div className={timed ? "min-w-[750px]" : "min-w-[640px]"}>
           <div
             role="row"
-            className={`${endpointGrid(timed)} h-8 border-b border-slate-200 bg-slate-50 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:bg-slate-950/50 dark:text-slate-400`}
+            className={`${endpointGrid(timed)} h-9 border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-950/50 dark:text-slate-400`}
           >
             {visibleColumns.map((column, index) =>
               column.key ? (
@@ -282,7 +280,7 @@ export function NginxEndpointTable({
                   title={column.title}
                   onClick={() => column.key && sortNginxEndpoints(column.key)}
                   className={cn(
-                    "flex items-center gap-1 uppercase hover:text-slate-800 dark:hover:text-slate-200",
+                    "flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200",
                     index > 0 && "justify-end",
                     sortKey === column.key && "text-violet-700 dark:text-violet-300",
                   )}
@@ -317,9 +315,9 @@ export function NginxEndpointTable({
                 maxCount: result.endpoints.reduce((max, row) => Math.max(max, row.count), 0),
               }}
               rowCount={result.endpoints.length}
-              rowHeight={32}
+              rowHeight={36}
               overscanCount={8}
-              style={{ height: Math.min(512, result.endpoints.length * 32) }}
+              style={{ height: Math.min(36 * 14, result.endpoints.length * 36) }}
             />
           )}
         </div>

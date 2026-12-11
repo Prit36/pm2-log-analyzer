@@ -1,9 +1,10 @@
-import { Database, Network, ShieldAlert, Timer } from "lucide-react";
 import { useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useMongoStore } from "../../store/mongoStore";
 import { formatDateTime, formatMs, formatNum } from "../../utils/format";
 import { cn } from "../../utils/cn";
+import { Segmented } from "../ui/primitives";
+import { MODE_THEME } from "../ui/theme";
 
 type DiagTab = "errors" | "connections" | "collections" | "checkpoints";
 
@@ -20,64 +21,21 @@ export function MongoDiagnosticsPanel() {
   );
 
   return (
-    <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-      {/* Tab bar */}
-      <div className="flex items-center gap-1 border-b border-slate-100 pb-3 dark:border-slate-800">
-        <button
-          type="button"
-          onClick={() => setActiveTab("errors")}
-          className={cn(
-            "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors",
-            activeTab === "errors"
-              ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
-              : "text-slate-600 hover:text-slate-900 dark:text-slate-400",
-          )}
-        >
-          <ShieldAlert className="size-3.5" />
-          <span>Errors &amp; Warnings ({errors.length})</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab("connections")}
-          className={cn(
-            "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors",
-            activeTab === "connections"
-              ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
-              : "text-slate-600 hover:text-slate-900 dark:text-slate-400",
-          )}
-        >
-          <Network className="size-3.5" />
-          <span>Connection Pool &amp; Drivers</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab("collections")}
-          className={cn(
-            "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors",
-            activeTab === "collections"
-              ? "bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300"
-              : "text-slate-600 hover:text-slate-900 dark:text-slate-400",
-          )}
-        >
-          <Database className="size-3.5" />
-          <span>Collections Summary ({collections.length})</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab("checkpoints")}
-          className={cn(
-            "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors",
-            activeTab === "checkpoints"
-              ? "bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300"
-              : "text-slate-600 hover:text-slate-900 dark:text-slate-400",
-          )}
-        >
-          <Timer className="size-3.5" />
-          <span>Checkpoints ({checkpoints.length})</span>
-        </button>
+    <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+      <div className="-mx-4 -mt-3 border-b border-slate-100 px-3.5 py-2.5 dark:border-slate-800">
+        <Segmented
+          label="Diagnostics section"
+          size="sm"
+          value={activeTab}
+          onChange={setActiveTab}
+          activeClass={MODE_THEME.mongo.segActive}
+          options={[
+            { value: "errors", label: `Errors & warnings · ${formatNum(errors.length)}` },
+            { value: "connections", label: "Connections & drivers" },
+            { value: "collections", label: `Collections · ${formatNum(collections.length)}` },
+            { value: "checkpoints", label: `Checkpoints · ${formatNum(checkpoints.length)}` },
+          ]}
+        />
       </div>
 
       {/* Tab Content */}
@@ -124,7 +82,7 @@ export function MongoDiagnosticsPanel() {
         )}
 
         {activeTab === "connections" && connections && (
-          <div className="space-y-4">
+          <div className="space-y-3">
             {/* Connection stats cards */}
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div className="rounded-lg border border-slate-100 bg-slate-50/60 p-3 dark:border-slate-800 dark:bg-slate-800/40">

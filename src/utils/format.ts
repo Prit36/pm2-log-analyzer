@@ -4,6 +4,39 @@ export function formatMs(ms: number) {
   return `${ms.toFixed(0)}ms`;
 }
 
+/** Display-only duration: like formatMs below a minute, then "21m 54s" / "1h 48m". */
+export function formatDuration(ms: number) {
+  if (!Number.isFinite(ms) || ms < 60_000) return formatMs(ms);
+  const totalSec = Math.round(ms / 1000);
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  return h > 0 ? `${h}h ${m}m` : `${m}m ${totalSec % 60}s`;
+}
+
+const compactFormat = new Intl.NumberFormat(undefined, {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+
+/** Large counts as "4.6B", "12K". */
+export function formatCompact(n: number) {
+  return compactFormat.format(n);
+}
+
+/** Docs examined per doc returned, e.g. "12×", "2.9M×"; "—" when nothing was scanned. */
+export function formatRatio(ratio: number) {
+  if (!Number.isFinite(ratio) || ratio <= 0) return "—";
+  if (ratio < 10) return `${Number(ratio.toFixed(1))}×`;
+  return `${ratio < 10_000 ? formatNum(Math.round(ratio)) : compactFormat.format(ratio)}×`;
+}
+
+/** Compact chart axis tick: "0", "250ms", "1.5s", "12s". */
+export function formatMsTick(ms: number) {
+  if (ms === 0) return "0";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${Number((ms / 1000).toFixed(1))}s`;
+}
+
 export function formatNum(n: number) {
   return new Intl.NumberFormat().format(n);
 }

@@ -30,6 +30,9 @@ struct ApiRow {
     max_ms: f32,
     min_ms: f32,
     error_count: u32,
+    /// Latency histogram as `[first bin, counts…]` up to the last non-empty bin; empty
+    /// when the endpoint has no timings. `nativeBridge` expands it to every bin.
+    latency_bins: Vec<u32>,
 }
 
 #[derive(serde::Serialize)]
@@ -372,7 +375,20 @@ fn api_row(method: &'static str, path: Vec<u8>, merged: &MergedEndpoint) -> ApiR
         max_ms: round2(if merged.count > 0 { merged.max } else { 0.0 } as f64) as f32,
         min_ms: round2(if merged.count > 0 { merged.min } else { 0.0 } as f64) as f32,
         error_count: merged.error_count,
+        latency_bins: trimmed_bins(&merged.sketch.latency_bins()),
     }
+}
+
+/// `[first non-empty bin, counts…]` through the last non-empty bin; empty if all are 0.
+fn trimmed_bins(bins: &[u32]) -> Vec<u32> {
+    let Some(first) = bins.iter().position(|&count| count > 0) else {
+        return Vec::new();
+    };
+    let last = bins.iter().rposition(|&count| count > 0).unwrap_or(first);
+    let mut out = Vec::with_capacity(last - first + 2);
+    out.push(first as u32);
+    out.extend_from_slice(&bins[first..=last]);
+    out
 }
 
 /// Everything the result needs from the shard engines themselves.

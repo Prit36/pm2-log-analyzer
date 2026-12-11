@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { isTauri } from "../utils/platform";
+import { LATENCY_BIN_COUNT } from "../utils/latencyBins";
 import type { AggregatedResult } from "../parser/types";
 import { useAnalysisStore, workerParseOptions } from "../store/analysisStore";
 import { useMongoStore } from "../store/mongoStore";
@@ -78,9 +79,16 @@ type NativeProgressPayload = {
  * `AggregatedResult` contract the UI consumes.
  */
 function restoreApiKeys(result: AggregatedResult): AggregatedResult {
-  for (const row of result.api) {
+  // Rust sends each row's latency bins as `[first bin, counts…]`; expand them into one
+  // shared buffer so every row reads all bins.
+  const bins = new Uint32Array(result.api.length * LATENCY_BIN_COUNT);
+  result.api.forEach((row, index) => {
     if (!row.key) row.key = `${row.method} ${row.path}`;
-  }
+    const own = bins.subarray(index * LATENCY_BIN_COUNT, (index + 1) * LATENCY_BIN_COUNT);
+    const trimmed = row.latencyBins;
+    for (let i = 1; i < trimmed.length; i++) own[trimmed[0]! + i - 1] = trimmed[i]!;
+    row.latencyBins = own;
+  });
   return result;
 }
 

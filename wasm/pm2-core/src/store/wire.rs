@@ -2,7 +2,7 @@
 
 use super::aggregate::Slots;
 use super::{CronEv, DailyAcc, HourlyAcc};
-use crate::relhist::RelHist;
+use crate::relhist::{LATENCY_BINS, RelHist, latency_bin_of_key};
 
 pub(super) const PARTIAL_MAGIC: u32 = 0x504D3250;
 const HOURLY_MAGIC: u32 = 0x504D3248;
@@ -479,8 +479,9 @@ fn run_quantile_keys(wires: &[u8], runs: &[(usize, usize)], count: f64) -> [i32;
 ///
 /// Output: row count (u32), then per row 64 bytes — method (u8), 3 pad bytes, 4 unused
 /// bytes, count, sum (f64), min, max (f32), errors, sketch count (f64), and the p50, p90,
-/// p95 and p99 bucket keys (i32, [`NO_KEY`] when no bucket qualifies) — then the paths
-/// as UTF-8 joined by newlines. Returns `None` for a malformed partial.
+/// p95 and p99 bucket keys (i32, [`NO_KEY`] when no bucket qualifies) — then per row
+/// [`LATENCY_BINS`] latency histogram counts (u32), then the paths as UTF-8 joined by
+/// newlines. Returns `None` for a malformed partial.
 pub fn merge_pm2_columns(
     wires: &[u8],
     lengths: &[u32],
@@ -578,7 +579,7 @@ pub fn merge_pm2_columns(
     }
 
     let paths_len: usize = paths.iter().map(|path| path.len() + 1).sum();
-    let mut out = Vec::with_capacity(4 + rows.len() * 64 + paths_len);
+    let mut out = Vec::with_capacity(4 + rows.len() * (64 + LATENCY_BINS * 4) + paths_len);
     out.extend_from_slice(&(rows.len() as u32).to_le_bytes());
     let mut runs: Vec<(usize, usize)> = Vec::new();
     for row in &rows {
@@ -599,6 +600,20 @@ pub fn merge_pm2_columns(
         out.extend_from_slice(&row.sketch_count.to_le_bytes());
         for key in keys {
             out.extend_from_slice(&key.to_le_bytes());
+        }
+    }
+    for row in &rows {
+        let mut bins = [0u32; LATENCY_BINS];
+        for &(offset, n) in std::iter::once(&row.run).chain(&row.more_runs) {
+            for o in (offset..offset + n * 8).step_by(8) {
+                let key = i32::from_le_bytes([wires[o], wires[o + 1], wires[o + 2], wires[o + 3]]);
+                let count =
+                    u32::from_le_bytes([wires[o + 4], wires[o + 5], wires[o + 6], wires[o + 7]]);
+                bins[latency_bin_of_key(key)] += count;
+            }
+        }
+        for count in bins {
+            out.extend_from_slice(&count.to_le_bytes());
         }
     }
     for (i, path) in paths.iter().enumerate() {

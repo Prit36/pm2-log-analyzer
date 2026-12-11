@@ -11,8 +11,6 @@ import {
   ShieldAlert,
   Terminal,
   User,
-  UserCheck,
-  Users,
   X,
 } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -21,7 +19,14 @@ import { useMongoStore } from "../../store/mongoStore";
 import { reaggregateMongo, resetMongoFilters } from "../../hooks/useMongoParserWorker";
 import { countActiveMongoFilters, type MongoUserActivity } from "../../mongo/types";
 import { cn } from "../../utils/cn";
-import { formatDateTime, formatMs, formatNum } from "../../utils/format";
+import {
+  formatCompact,
+  formatDateTime,
+  formatDuration,
+  formatMs,
+  formatNum,
+  formatRatio,
+} from "../../utils/format";
 
 const { setActiveUserDetail, setActiveView, setCollectionFilter, setUserFilter } =
   useMongoStore.getState();
@@ -97,99 +102,74 @@ export function MongoUserActivityPanel() {
   };
 
   return (
-    <div className="flex flex-col gap-4">
-      {/* Top Stats Cards */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-          <div className="rounded-lg bg-emerald-50 p-2.5 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400">
-            <Users className="size-5" />
-          </div>
-          <div>
-            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              Identified Users
-            </div>
-            <div className="text-xl font-bold text-slate-900 dark:text-slate-100">
-              {kpis.namedUsers}{" "}
-              <span className="text-xs font-normal text-slate-400">({kpis.totalUsers} total)</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-          <div className="rounded-lg bg-blue-50 p-2.5 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
-            <UserCheck className="size-5" />
-          </div>
-          <div>
-            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              Authenticated Sessions
-            </div>
-            <div className="text-xl font-bold text-slate-900 dark:text-slate-100">
-              {formatNum(kpis.totalAuthSuccess)}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+    <div className="flex flex-col gap-3">
+      {/* Top Stats */}
+      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-slate-200 bg-slate-200 sm:grid-cols-4 dark:border-slate-800 dark:bg-slate-800">
+        {[
+          {
+            label: "Identified users",
+            value: formatNum(kpis.namedUsers),
+            detail: `${formatNum(kpis.totalUsers)} total incl. system`,
+          },
+          {
+            label: "Authenticated sessions",
+            value: formatNum(kpis.totalAuthSuccess),
+            detail: "successful logins",
+          },
+          {
+            label: "Auth failures",
+            value: formatNum(kpis.totalAuthFail),
+            detail: kpis.totalAuthFail > 0 ? "failed authentication attempts" : "none",
+            tone: kpis.totalAuthFail > 0 ? "text-rose-600 dark:text-rose-400" : "",
+          },
+          {
+            label: "Top querying user",
+            value: kpis.topUserName,
+            detail: `${formatNum(kpis.topUserQueries)} queries`,
+          },
+        ].map((item) => (
           <div
-            className={cn(
-              "rounded-lg p-2.5",
-              kpis.totalAuthFail > 0
-                ? "bg-rose-50 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400"
-                : "bg-slate-50 text-slate-400 dark:bg-slate-800 dark:text-slate-500",
-            )}
+            key={item.label}
+            className="flex min-w-0 flex-col bg-white px-3.5 py-2.5 dark:bg-slate-900"
           >
-            <ShieldAlert className="size-5" />
-          </div>
-          <div>
-            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              Auth / Security Fails
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              {item.label}
             </div>
             <div
               className={cn(
-                "text-xl font-bold",
-                kpis.totalAuthFail > 0
-                  ? "text-rose-600 dark:text-rose-400"
-                  : "text-slate-900 dark:text-slate-100",
+                "mt-1 truncate font-mono-data text-lg font-semibold tabular-nums text-slate-900 dark:text-slate-100",
+                item.tone,
               )}
+              title={item.value}
             >
-              {formatNum(kpis.totalAuthFail)}
+              {item.value}
+            </div>
+            <div className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+              {item.detail}
             </div>
           </div>
-        </div>
-
-        <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-          <div className="rounded-lg bg-purple-50 p-2.5 text-purple-600 dark:bg-purple-950/60 dark:text-purple-400">
-            <Flame className="size-5" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              Top Querying User
-            </div>
-            <div className="truncate text-base font-bold text-slate-900 dark:text-slate-100">
-              {kpis.topUserName}
-            </div>
-            <div className="text-[11px] text-slate-400">
-              {formatNum(kpis.topUserQueries)} queries
-            </div>
-          </div>
-        </div>
+        ))}
       </div>
 
       {/* Main Master-Detail Split or Table View */}
-      <div className="flex flex-col gap-4 lg:flex-row">
+      <div className="flex flex-col gap-3 lg:flex-row">
         {/* Users Table / List */}
         <div
           className={cn(
-            "flex flex-col rounded-xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900",
+            "flex min-w-0 flex-col rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900",
             activeUserDetail ? "lg:w-7/12" : "w-full",
           )}
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 p-3.5 dark:border-slate-800">
             <div className="flex items-center gap-2">
               <User className="size-4 text-emerald-600 dark:text-emerald-400" />
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                User Activity Tracking ({users.length})
-              </h2>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Users</h2>
+              <span className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                {formatNum(users.length)}
+              </span>
+              <span className="hidden text-xs text-slate-500 sm:inline dark:text-slate-400">
+                · select a user for their collections and auth history
+              </span>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -248,13 +228,18 @@ export function MongoUserActivityPanel() {
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-100 bg-slate-50/60 font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-300">
-                  <th className="py-2.5 pl-4 pr-3">User &amp; Client</th>
+                  <th className="py-2.5 pl-4 pr-3">User &amp; client</th>
                   <th className="px-3 py-2.5 text-right">Queries</th>
-                  <th className="px-3 py-2.5 text-right">COLLSCANs</th>
-                  <th className="px-3 py-2.5 text-right">Total Time</th>
-                  <th className="px-3 py-2.5 text-right">Avg (P95)</th>
-                  <th className="px-3 py-2.5 text-right">Security</th>
-                  <th className="py-2.5 pl-3 pr-4 text-right">Actions</th>
+                  <th className="px-3 py-2.5 text-right">Collection scans</th>
+                  <th className="px-3 py-2.5 text-right">Total time</th>
+                  {/* The detail card shows avg and p95, so the column gives way when it is open. */}
+                  <th className={cn("px-3 py-2.5 text-right", activeUserDetail && "hidden")}>
+                    Avg (p95)
+                  </th>
+                  <th className="px-3 py-2.5 text-right">Auth</th>
+                  <th className="py-2.5 pl-3 pr-4 text-right">
+                    <span className="sr-only">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
@@ -350,11 +335,16 @@ export function MongoUserActivityPanel() {
                           )}
                         </td>
 
-                        <td className="px-3 py-2.5 text-right font-mono text-slate-700 dark:text-slate-300">
-                          {(u.totalDurationMs / 1000).toFixed(1)}s
+                        <td className="px-3 py-2.5 text-right font-mono-data whitespace-nowrap text-slate-700 dark:text-slate-300">
+                          {formatDuration(u.totalDurationMs)}
                         </td>
 
-                        <td className="px-3 py-2.5 text-right text-[11px] text-slate-600 dark:text-slate-400">
+                        <td
+                          className={cn(
+                            "px-3 py-2.5 text-right text-[11px] whitespace-nowrap text-slate-600 dark:text-slate-400",
+                            activeUserDetail && "hidden",
+                          )}
+                        >
                           <span>{formatMs(u.avgDurationMs)}</span>{" "}
                           <span className="text-slate-400">({formatMs(u.p95DurationMs)})</span>
                         </td>
@@ -363,12 +353,12 @@ export function MongoUserActivityPanel() {
                           {u.authFailCount > 0 ? (
                             <span className="inline-flex items-center gap-1 rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700 dark:bg-rose-950/50 dark:text-rose-400">
                               <AlertTriangle className="size-2.5" />
-                              {u.authFailCount} fails
+                              {formatNum(u.authFailCount)} failed
                             </span>
                           ) : u.authSuccessCount > 0 ? (
                             <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400">
                               <CheckCircle2 className="size-2.5" />
-                              {u.authSuccessCount} auth
+                              {formatNum(u.authSuccessCount)} ok
                             </span>
                           ) : (
                             <span className="text-slate-400">-</span>
@@ -418,7 +408,7 @@ export function MongoUserActivityPanel() {
 
         {/* Selected User Detail Card */}
         {activeUserDetail ? (
-          <div className="flex flex-col rounded-xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900 lg:w-5/12">
+          <div className="flex min-w-0 flex-col self-start rounded-xl border border-slate-200 bg-white p-3 lg:sticky lg:top-40 lg:w-5/12 dark:border-slate-800 dark:bg-slate-900">
             {/* Header with user details and close button */}
             <div className="flex items-start justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
               <div className="flex items-center gap-2.5">
@@ -456,7 +446,7 @@ export function MongoUserActivityPanel() {
                       : "bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300",
                   )}
                 >
-                  {currentFilterUser === activeUserDetail.userName ? "Filtered" : "Filter View"}
+                  {currentFilterUser === activeUserDetail.userName ? "Filtered" : "Filter to user"}
                 </button>
                 <button
                   type="button"
@@ -471,9 +461,11 @@ export function MongoUserActivityPanel() {
             {/* Quick stats grid */}
             <div className="grid grid-cols-2 gap-2.5 py-3 text-xs sm:grid-cols-4">
               <div className="rounded-lg bg-slate-50 p-2.5 dark:bg-slate-800/50">
-                <div className="text-[10px] text-slate-400">DB Time</div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Time in database
+                </div>
                 <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                  {(activeUserDetail.totalDurationMs / 1000).toFixed(2)}s
+                  {formatDuration(activeUserDetail.totalDurationMs)}
                 </div>
                 <div className="text-[10px] text-slate-400">
                   Avg {formatMs(activeUserDetail.avgDurationMs)}
@@ -481,17 +473,19 @@ export function MongoUserActivityPanel() {
               </div>
 
               <div className="rounded-lg bg-slate-50 p-2.5 dark:bg-slate-800/50">
-                <div className="text-[10px] text-slate-400">Queries</div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Slow queries</div>
                 <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
                   {formatNum(activeUserDetail.slowQueryCount)}
                 </div>
                 <div className="text-[10px] text-slate-400">
-                  P95 {formatMs(activeUserDetail.p95DurationMs)}
+                  p95 {formatMs(activeUserDetail.p95DurationMs)}
                 </div>
               </div>
 
               <div className="rounded-lg bg-slate-50 p-2.5 dark:bg-slate-800/50">
-                <div className="text-[10px] text-slate-400">COLLSCANs</div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Collection scans
+                </div>
                 <div className="text-sm font-bold text-amber-600 dark:text-amber-400">
                   {formatNum(activeUserDetail.collscanCount)}
                 </div>
@@ -503,12 +497,12 @@ export function MongoUserActivityPanel() {
               </div>
 
               <div className="rounded-lg bg-slate-50 p-2.5 dark:bg-slate-800/50">
-                <div className="text-[10px] text-slate-400">Scan Ratio</div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Scan ratio</div>
                 <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                  {activeUserDetail.scanRatio.toFixed(1)}x
+                  {formatRatio(activeUserDetail.scanRatio)}
                 </div>
                 <div className="text-[10px] text-slate-400">
-                  {formatNum(activeUserDetail.totalDocsExamined)} docs
+                  {formatCompact(activeUserDetail.totalDocsExamined)} docs examined
                 </div>
               </div>
             </div>
@@ -517,7 +511,7 @@ export function MongoUserActivityPanel() {
             <div className="space-y-1.5 rounded-lg border border-slate-100 bg-slate-50/50 p-3 text-xs dark:border-slate-800 dark:bg-slate-800/30">
               <div className="flex items-center justify-between">
                 <span className="flex items-center gap-1 text-slate-500 dark:text-slate-400">
-                  <Globe className="size-3" /> Client IP Addresses:
+                  <Globe className="size-3" /> Client IPs
                 </span>
                 <span className="font-mono text-slate-800 dark:text-slate-200">
                   {activeUserDetail.clientIps.join(", ") || "Unknown"}
@@ -527,7 +521,7 @@ export function MongoUserActivityPanel() {
               {activeUserDetail.firstActive && (
                 <div className="flex items-center justify-between">
                   <span className="flex items-center gap-1 text-slate-500 dark:text-slate-400">
-                    <Clock className="size-3" /> First Activity:
+                    <Clock className="size-3" /> First seen
                   </span>
                   <span
                     className="font-mono text-slate-800 dark:text-slate-200"
@@ -541,7 +535,7 @@ export function MongoUserActivityPanel() {
               {activeUserDetail.lastActive && (
                 <div className="flex items-center justify-between">
                   <span className="flex items-center gap-1 text-slate-500 dark:text-slate-400">
-                    <Clock className="size-3" /> Last Activity:
+                    <Clock className="size-3" /> Last seen
                   </span>
                   <span
                     className="font-mono text-slate-800 dark:text-slate-200"
@@ -554,15 +548,15 @@ export function MongoUserActivityPanel() {
 
               <div className="flex items-center justify-between">
                 <span className="flex items-center gap-1 text-slate-500 dark:text-slate-400">
-                  <ShieldAlert className="size-3" /> Auth Audit:
+                  <ShieldAlert className="size-3" /> Authentication
                 </span>
                 <span className="text-slate-800 dark:text-slate-200">
                   <span className="text-emerald-600 font-semibold">
-                    {activeUserDetail.authSuccessCount} succeeded
+                    {formatNum(activeUserDetail.authSuccessCount)} succeeded
                   </span>
                   {activeUserDetail.authFailCount > 0 && (
                     <span className="text-rose-600 font-bold ml-2">
-                      ({activeUserDetail.authFailCount} authorization failures)
+                      · {formatNum(activeUserDetail.authFailCount)} failed
                     </span>
                   )}
                 </span>
@@ -571,8 +565,8 @@ export function MongoUserActivityPanel() {
 
             {/* Operations Breakdown */}
             <div className="mt-3">
-              <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-400">
-                Executed Operations
+              <h4 className="mb-2 text-xs font-medium text-slate-500 dark:text-slate-400">
+                Operations
               </h4>
               <div className="grid grid-cols-2 gap-2 text-xs">
                 {Object.entries(activeUserDetail.operations).map(([opName, count]) => {
@@ -600,8 +594,8 @@ export function MongoUserActivityPanel() {
             {/* Top Collections Touched */}
             <div className="mt-3 flex-1 overflow-hidden">
               <div className="mb-2 flex items-center justify-between">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                  Collections Touched ({activeUserDetail.topCollections.length})
+                <h4 className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  Collections ({activeUserDetail.topCollections.length})
                 </h4>
               </div>
 
@@ -612,8 +606,10 @@ export function MongoUserActivityPanel() {
                       <th className="py-1.5 pl-2.5 pr-2">Collection</th>
                       <th className="px-2 py-1.5 text-right">Queries</th>
                       <th className="px-2 py-1.5 text-right">Time</th>
-                      <th className="px-2 py-1.5 text-right">COLLSCAN</th>
-                      <th className="py-1.5 pl-2 pr-2.5 text-right">Action</th>
+                      <th className="px-2 py-1.5 text-right">Scans</th>
+                      <th className="py-1.5 pl-2 pr-2.5 text-right">
+                        <span className="sr-only">Actions</span>
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/40">
@@ -626,7 +622,7 @@ export function MongoUserActivityPanel() {
                           {c.count}
                         </td>
                         <td className="px-2 py-1.5 text-right text-slate-600 dark:text-slate-400">
-                          {(c.totalDurationMs / 1000).toFixed(1)}s
+                          {formatDuration(c.totalDurationMs)}
                         </td>
                         <td className="px-2 py-1.5 text-right">
                           {c.collscanCount > 0 ? (
@@ -654,29 +650,21 @@ export function MongoUserActivityPanel() {
             </div>
 
             {/* Bottom Actions */}
-            <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 dark:border-slate-800">
+            <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => handleJumpToUserQueries(activeUserDetail.userName)}
                 className="flex items-center gap-1.5 text-xs font-semibold text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300"
               >
-                <span>View {activeUserDetail.slowQueryCount} queries in Slow Query Log</span>
+                <span>
+                  Show their {formatNum(activeUserDetail.slowQueryCount)} queries in the slow query
+                  log
+                </span>
                 <ExternalLink className="size-3.5" />
               </button>
             </div>
           </div>
-        ) : (
-          <div className="hidden flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 p-8 text-center text-slate-400 dark:border-slate-800 lg:flex lg:w-5/12">
-            <User className="size-10 text-slate-300 dark:text-slate-700 mb-2" />
-            <div className="font-medium text-slate-600 dark:text-slate-300">
-              Select a User to Inspect
-            </div>
-            <p className="mt-1 max-w-xs text-xs">
-              Click on any user in the table to review their executed queries, affected collections,
-              client applications, and security authorization logs.
-            </p>
-          </div>
-        )}
+        ) : null}
       </div>
     </div>
   );

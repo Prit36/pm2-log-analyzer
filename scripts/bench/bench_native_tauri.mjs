@@ -261,7 +261,7 @@ try {
     const wallMs = Date.now() - t0;
     const ui = await cdp.eval(UI_PROBE_READ_JS);
     const toast = await cdp.eval(
-      `document.querySelector('.fixed.bottom-4.right-4')?.textContent ?? null`,
+      `document.querySelector('[data-testid="toast"]')?.textContent ?? null`,
     );
     const row = { run: run + 1, wallMs, ...measured, ui, toast };
     results.push(row);

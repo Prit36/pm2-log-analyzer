@@ -126,8 +126,8 @@ const EMPTY_WORKER_RESULT: WorkerResult = (({ api: _api, ...rest }) => ({
 
 /** Post a result, transferring the API columns' buffers. */
 function postResult(result: WorkerResult) {
-  const { methods, numbers } = result.apiColumns;
-  const transfer = methods.byteLength > 0 ? [methods.buffer, numbers.buffer] : [];
+  const { methods, numbers, bins } = result.apiColumns;
+  const transfer = methods.byteLength > 0 ? [methods.buffer, numbers.buffer, bins.buffer] : [];
   self.postMessage({ type: "RESULT", payload: result } satisfies WorkerResponse, { transfer });
 }
 

@@ -255,6 +255,49 @@ pub(super) fn write_time_buckets(out: &mut String, time_buckets: [Option<TimeBuc
     out.push_str("],");
 }
 
+/// A timeline array: buckets in time order, `t` being each bucket's start (epoch ms).
+pub(super) fn write_timeline(
+    out: &mut String,
+    name: &str,
+    buckets: HashMap<i64, TimeBucketAcc>,
+    span_ms: i64,
+) {
+    let mut buckets: Vec<_> = buckets.into_iter().collect();
+    buckets.sort_unstable_by_key(|&(key, _)| key);
+    let _ = write!(out, r#""{name}":["#);
+    for (index, (key, mut acc)) in buckets.into_iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        let p95 = calc_percentile(&mut acc.sample_durations, 95.0);
+        let avg = (acc.total_duration_ms as f64) / (acc.count as f64);
+        let _ = write!(
+            out,
+            r#"{{"t":{},"queryCount":{},"collscanCount":{},"totalDurationMs":{},"avgDurationMs":{:.1},"p95DurationMs":{},"maxDurationMs":{}}}"#,
+            key * span_ms,
+            acc.count,
+            acc.collscan_count,
+            acc.total_duration_ms,
+            avg,
+            p95,
+            acc.max_duration_ms,
+        );
+    }
+    out.push_str("],");
+}
+
+/// The `"durationBins"` array: matched queries per duration histogram bin.
+pub(super) fn write_duration_bins(out: &mut String, bins: &[u32]) {
+    out.push_str(r#""durationBins":["#);
+    for (index, count) in bins.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "{count}");
+    }
+    out.push_str("],");
+}
+
 /// The `"slowQueries"` array: the 300 slowest matched rows.
 pub(super) fn write_slow_queries(out: &mut String, engine: &Engine, mut matched_indices: Vec<usize>) {
     out.push_str(r#""slowQueries":["#);

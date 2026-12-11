@@ -1,53 +1,124 @@
 import { useShallow } from "zustand/react/shallow";
-import { useAnalysisStore } from "../store/analysisStore";
+import { EMPTY_HOURLY, useAnalysisStore } from "../store/analysisStore";
 import { formatMs, formatNum } from "../utils/format";
+import { cn } from "../utils/cn";
+import { Sparkline } from "./ui/primitives";
 
+type Tile = {
+  label: string;
+  value: string;
+  detail: string;
+  tone?: string | undefined;
+  trend?: number[];
+  trendStroke?: string;
+  trendFill?: string;
+};
+
+function errorTone(rate: number): string {
+  if (rate >= 0.05) return "text-rose-600 dark:text-rose-400";
+  if (rate >= 0.01) return "text-amber-600 dark:text-amber-400";
+  return "text-emerald-600 dark:text-emerald-400";
+}
+
+function pct(n: number, total: number): string {
+  if (total === 0) return "0%";
+  const v = (n / total) * 100;
+  return `${v > 0 && v < 0.1 ? "<0.1" : v.toFixed(v >= 10 ? 0 : 1)}%`;
+}
+
+/** Headline numbers, each with the hour-of-day shape behind it. */
 export function KpiRow() {
-  const { summary, cronJobs, hasCronEvents } = useAnalysisStore(
-    useShallow((s) => {
-      const c = s.result?.cronSummary;
-      return {
-        summary: s.result?.summary,
-        cronJobs: c?.jobs ?? 0,
-        hasCronEvents: !!c && c.starts + c.dones + c.fails > 0,
-      };
-    }),
+  const { summary, endpoints, hourly, cron } = useAnalysisStore(
+    useShallow((s) => ({
+      summary: s.result?.summary,
+      endpoints: s.result?.api.length ?? 0,
+      hourly: s.result?.hourlyStats ?? EMPTY_HOURLY,
+      cron: s.result?.cronSummary,
+    })),
   );
-
   if (!summary) return null;
 
-  const items: { label: string; value: string; accent?: boolean; danger?: boolean }[] = [
-    { label: "Requests", value: formatNum(summary.matched) },
-    { label: "Avg", value: formatMs(summary.avg) },
-    { label: "p95", value: formatMs(summary.p95Ms), accent: true },
-    { label: "Errors", value: formatNum(summary.errors), danger: summary.errors > 0 },
-    { label: "Slow ≥3s", value: formatNum(summary.slow) },
+  const rate = summary.matched > 0 ? summary.errors / summary.matched : 0;
+  const tiles: Tile[] = [
+    {
+      label: "Requests",
+      value: formatNum(summary.matched),
+      detail: `${formatNum(endpoints)} endpoints`,
+      trend: hourly.map((h) => h.count),
+      trendStroke: "stroke-blue-500",
+      trendFill: "fill-blue-500/10",
+    },
+    {
+      label: "Error rate",
+      value: pct(summary.errors, summary.matched),
+      detail: `${formatNum(summary.errors)} responses ≥ 400`,
+      tone: errorTone(rate),
+      trend: hourly.map((h) => (h.count > 0 ? h.errorCount / h.count : 0)),
+      trendStroke: "stroke-rose-500",
+      trendFill: "fill-rose-500/10",
+    },
+    {
+      label: "p95 latency",
+      value: formatMs(summary.p95Ms),
+      detail: `avg ${formatMs(summary.avg)} · max ${formatMs(summary.max)}`,
+      tone: "text-blue-600 dark:text-blue-400",
+      trend: hourly.map((h) => h.p95Ms),
+      trendStroke: "stroke-violet-500",
+      trendFill: "fill-violet-500/10",
+    },
+    {
+      label: "Slow (≥ 3 s)",
+      value: formatNum(summary.slow),
+      detail: `${pct(summary.slow, summary.matched)} of requests`,
+      tone: summary.slow > 0 ? "text-amber-600 dark:text-amber-400" : undefined,
+    },
   ];
-
-  if (hasCronEvents) {
-    items.push({ label: "Cron jobs", value: formatNum(cronJobs) });
+  if (cron && cron.starts + cron.dones + cron.fails > 0) {
+    tiles.push({
+      label: "Cron jobs",
+      value: formatNum(cron.jobs),
+      detail: cron.fails > 0 ? `${formatNum(cron.fails)} failed runs` : "no failed runs",
+      tone: cron.fails > 0 ? "text-rose-600 dark:text-rose-400" : undefined,
+    });
   }
 
   return (
     <section
       data-testid="kpi-row"
-      className="grid grid-cols-2 gap-px overflow-hidden rounded border border-slate-200 bg-slate-200 sm:grid-cols-3 dark:border-slate-800 dark:bg-slate-800 lg:grid-flow-col lg:auto-cols-fr"
+      aria-label="Summary"
+      className={cn(
+        "grid grid-cols-2 gap-3",
+        tiles.length === 5 ? "md:grid-cols-3 xl:grid-cols-5" : "md:grid-cols-4",
+      )}
     >
-      {items.map((item) => (
-        <div key={item.label} className="bg-white px-3 py-3 dark:bg-slate-900">
-          <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-            {item.label}
-          </div>
-          <div
-            className={`mt-1 font-mono-data text-lg font-semibold tabular-nums ${
-              item.danger
-                ? "text-rose-600 dark:text-rose-400"
-                : item.accent
-                  ? "text-blue-600 dark:text-blue-400"
-                  : "text-slate-900 dark:text-slate-100"
-            }`}
+      {tiles.map((t) => (
+        <div
+          key={t.label}
+          className="flex min-w-0 flex-col rounded-xl border border-slate-200 bg-white px-3.5 pt-2.5 pb-1.5 dark:border-slate-800 dark:bg-slate-900"
+        >
+          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">{t.label}</span>
+          <span
+            className={cn(
+              "mt-1 font-mono-data text-2xl font-semibold tracking-tight tabular-nums text-slate-900 dark:text-white",
+              t.tone,
+            )}
           >
-            {item.value}
+            {t.value}
+          </span>
+          <span className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+            {t.detail}
+          </span>
+          <div className="mt-auto pt-1">
+            {t.trend && t.trendStroke && t.trendFill ? (
+              <Sparkline
+                values={t.trend}
+                strokeClass={t.trendStroke}
+                fillClass={t.trendFill}
+                className="h-6"
+              />
+            ) : (
+              <div className="h-6" />
+            )}
           </div>
         </div>
       ))}

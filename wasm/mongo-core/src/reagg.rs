@@ -10,6 +10,14 @@ use crate::fingerprint::MongoOp;
 use crate::store::Engine;
 use write::calc_percentiles4;
 
+/// Upper bounds (ms, exclusive) of the duration histogram bins; a copy of
+/// `pm2_core::LATENCY_BIN_EDGES_MS` so every dashboard bins latency the same way
+/// (2.5 is 3 here: durations are whole milliseconds, so `< 3` equals `< 2.5`).
+const DURATION_BIN_EDGES_MS: [u32; 16] = [
+    1, 3, 5, 10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000, 100_000,
+];
+pub(super) const DURATION_BINS: usize = DURATION_BIN_EDGES_MS.len() + 1;
+
 pub struct FilterParams<'a> {
     pub op: &'a str,
     pub plan_filter: u8, // 0 = all, 1 = collscan_only, 2 = ixscan_only
@@ -259,6 +267,10 @@ pub(super) struct Matches {
     pub(super) pattern_map: HashMap<u64, PatternAcc>,
     pub(super) collection_map: HashMap<u16, CollectionAcc>,
     pub(super) time_buckets: [Option<TimeBucketAcc>; 24],
+    /// Buckets per UTC hour and per UTC day since the epoch (`epoch_ms / 3_600_000`, …).
+    pub(super) hourly_timeline: HashMap<i64, TimeBucketAcc>,
+    pub(super) daily_timeline: HashMap<i64, TimeBucketAcc>,
+    pub(super) duration_bins: [u32; DURATION_BINS],
     pub(super) user_map: HashMap<u16, UserQueryAcc>,
     pub(super) matched_indices: Vec<usize>,
     pub(super) percentiles: [u32; 4],
@@ -272,6 +284,9 @@ impl Matches {
             pattern_map: HashMap::new(),
             collection_map: HashMap::new(),
             time_buckets: Default::default(),
+            hourly_timeline: HashMap::new(),
+            daily_timeline: HashMap::new(),
+            duration_bins: [0; DURATION_BINS],
             user_map: HashMap::new(),
             matched_indices: Vec::with_capacity(count),
             percentiles: [0; 4],
@@ -283,6 +298,8 @@ impl Matches {
     fn record_row(&mut self, engine: &Engine, row: MatchedRow) {
         self.matched_indices.push(row.index);
         self.all_durations.push(row.duration);
+        self.duration_bins[DURATION_BIN_EDGES_MS.partition_point(|&edge| edge <= row.duration)] +=
+            1;
         self.totals.record(&row);
         self.record_pattern(&row);
         self.record_collection(&row);
@@ -320,11 +337,23 @@ impl Matches {
     }
 
     fn record_hour(&mut self, engine: &Engine, row: &MatchedRow) {
-        let seconds = (engine.timestamps_ms[row.index] / 1000) as i64;
+        let epoch_ms = engine.timestamps_ms[row.index];
+        let seconds = (epoch_ms / 1000) as i64;
         let hour = ((((seconds % 86400) + 86400) % 86400) / 3600) as usize;
         match &mut self.time_buckets[hour] {
             Some(acc) => acc.record(row),
             slot => *slot = Some(TimeBucketAcc::new(row)),
+        }
+        // Lines without a parsed timestamp stay out of the timeline.
+        if epoch_ms > 0 {
+            for (map, span) in [
+                (&mut self.hourly_timeline, 3_600_000),
+                (&mut self.daily_timeline, 86_400_000),
+            ] {
+                map.entry(epoch_ms.div_euclid(span))
+                    .and_modify(|acc| acc.record(row))
+                    .or_insert_with(|| TimeBucketAcc::new(row));
+            }
         }
     }
 
@@ -544,6 +573,9 @@ pub fn reaggregate(engine: &Engine, filters: FilterParams) -> String {
         pattern_map,
         collection_map,
         time_buckets,
+        hourly_timeline,
+        daily_timeline,
+        duration_bins,
         user_map,
         matched_indices,
         ..
@@ -552,6 +584,9 @@ pub fn reaggregate(engine: &Engine, filters: FilterParams) -> String {
     report::write_patterns(&mut out, engine, pattern_map);
     report::write_collections(&mut out, engine, collection_map);
     report::write_time_buckets(&mut out, time_buckets);
+    report::write_timeline(&mut out, "hourlyTimeline", hourly_timeline, 3_600_000);
+    report::write_timeline(&mut out, "dailyTimeline", daily_timeline, 86_400_000);
+    report::write_duration_bins(&mut out, &duration_bins);
     report::write_slow_queries(&mut out, engine, matched_indices);
     diagnostics::write_connections(&mut out, engine);
     diagnostics::write_errors(&mut out, engine);

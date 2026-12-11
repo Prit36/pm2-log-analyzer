@@ -32,7 +32,7 @@ function TableRow<T>({ index, style, rows, columns, grid }: RowComponentProps<Ro
     <div
       role="row"
       style={{ ...style, gridTemplateColumns: grid }}
-      className="grid items-center gap-3 border-b border-slate-100 px-3 text-xs tabular-nums text-slate-700 hover:bg-violet-50/40 dark:border-slate-800 dark:text-slate-200 dark:hover:bg-violet-950/20"
+      className="grid items-center gap-3 border-b border-slate-100 px-4 text-[13px] tabular-nums text-slate-700 hover:bg-violet-50/40 dark:border-slate-800 dark:text-slate-200 dark:hover:bg-violet-950/20"
     >
       {columns.map((column) => (
         <div
@@ -108,14 +108,15 @@ export function NginxTable<T>({
   };
   return (
     <section className={panelClass} data-testid={testId}>
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 px-3 py-2 dark:border-slate-800">
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 px-3.5 py-2.5 dark:border-slate-800">
         <h2 className={cn(panelTitleClass, "mr-auto")}>
           {title}{" "}
-          <span className="font-normal normal-case tracking-normal text-slate-400">
+          <span className="ml-1 text-xs font-normal text-slate-500 tabular-nums dark:text-slate-400">
             {visible.length !== rows.length
-              ? `${formatNum(visible.length)} of ${formatNum(rows.length)}`
-              : formatNum(rows.length)}
-            {total > rows.length ? ` · top ${formatNum(rows.length)} of ${formatNum(total)}` : ""}
+              ? `${formatNum(visible.length)} matching of ${formatNum(rows.length)}`
+              : total > rows.length
+                ? `top ${formatNum(rows.length)} of ${formatNum(total)}`
+                : formatNum(rows.length)}
           </span>
         </h2>
         {toolbar}
@@ -131,7 +132,7 @@ export function NginxTable<T>({
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder={searchPlaceholder}
-              className="w-full rounded-md border border-slate-200 bg-white py-1 pr-7 pl-7 text-xs text-slate-800 focus:border-violet-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              className="w-full h-8 rounded-md border border-slate-200 bg-white pr-7 pl-7 text-[13px] text-slate-800 focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20 outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
             />
             {query && (
               <button
@@ -151,7 +152,7 @@ export function NginxTable<T>({
           <div
             role="row"
             style={{ gridTemplateColumns: grid }}
-            className="grid h-8 items-center gap-3 border-b border-slate-200 bg-slate-50 px-3 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:bg-slate-950/50 dark:text-slate-400"
+            className="grid h-9 items-center gap-3 border-b border-slate-200 bg-slate-50 px-4 text-xs font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-950/50 dark:text-slate-400"
           >
             {columns.map((column) => {
               const active = sort.id === column.id;
@@ -165,7 +166,7 @@ export function NginxTable<T>({
                   aria-sort={active ? (sort.dir === "desc" ? "descending" : "ascending") : "none"}
                   onClick={() => toggleSort(column)}
                   className={cn(
-                    "group flex min-w-0 items-center gap-1 uppercase hover:text-slate-800 dark:hover:text-slate-200",
+                    "group flex min-w-0 items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200",
                     column.align === "right" && "justify-end",
                     active && "text-violet-700 dark:text-violet-300",
                   )}
@@ -193,9 +194,9 @@ export function NginxTable<T>({
               rowComponent={TableRow<T>}
               rowProps={{ rows: visible, columns, grid }}
               rowCount={visible.length}
-              rowHeight={34}
+              rowHeight={36}
               overscanCount={8}
-              style={{ height: Math.min(maxHeight, visible.length * 34) }}
+              style={{ height: Math.min(maxHeight, visible.length * 36) }}
             />
           )}
         </div>

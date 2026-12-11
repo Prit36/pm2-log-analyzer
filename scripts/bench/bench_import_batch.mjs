@@ -488,7 +488,7 @@ async function runNative(portStart) {
     if (!timing) throw new Error("Timed out waiting for native UI-ready timing");
     const ui = await cdp.evaluate(UI_PROBE_READ_JS);
     const toast = await cdp.evaluate(
-      'document.querySelector(".fixed.bottom-4.right-4")?.textContent ?? null',
+      'document.querySelector("[data-testid=toast]")?.textContent ?? null',
     );
     const mongo = await cdp.evaluate("window.__MONGO_BENCH__ ?? null");
     await rssSampler.stop();

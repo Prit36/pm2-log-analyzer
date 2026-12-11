@@ -62,18 +62,6 @@ export function ShareCell({ count, max, total }: { count: number; max: number; t
   );
 }
 
-export function ErrorsCell({ errors, count }: { errors: number; count: number }) {
-  if (errors === 0) return <span className="text-slate-300 dark:text-slate-600">0</span>;
-  return (
-    <>
-      {formatNum(errors)}{" "}
-      <span className={cn("text-[10px] font-semibold", errorTone(errors, count))}>
-        {percent(errors, count)}
-      </span>
-    </>
-  );
-}
-
 /** Common trailing metric columns for breakdown tables. */
 export function metricColumns<T extends NginxBreakdown>(
   rows: T[],
@@ -103,7 +91,12 @@ export function metricColumns<T extends NginxBreakdown>(
       align: "right",
       title: "4xx + 5xx responses",
       sort: (row) => row.errorCount,
-      render: (row) => <ErrorsCell errors={row.errorCount} count={row.count} />,
+      render: (row) =>
+        row.errorCount === 0 ? (
+          <span className="text-slate-300 dark:text-slate-600">0</span>
+        ) : (
+          formatNum(row.errorCount)
+        ),
     },
     {
       id: "errorRate",
@@ -162,7 +155,7 @@ export function RankPanel({
   const max = items[0]?.count ?? 0;
   return (
     <section className={cn(panelClass, "flex flex-col")}>
-      <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3 py-2 dark:border-slate-800">
+      <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-3.5 py-2.5 dark:border-slate-800">
         <h2 className={panelTitleClass}>{title}</h2>
         {subtitle && (
           <span className="truncate text-[11px] text-slate-400 dark:text-slate-500">
@@ -178,22 +171,22 @@ export function RankPanel({
             const selected = active === item.key;
             const body = (
               <>
-                <span className="flex min-w-0 flex-1 items-center gap-2 text-slate-700 dark:text-slate-200">
-                  {item.label}
-                </span>
-                <span className="shrink-0 font-mono-data text-[11px] font-semibold tabular-nums text-slate-800 dark:text-slate-100">
-                  {formatNum(item.count)}
-                </span>
-                <span className="w-10 shrink-0 text-right text-[10px] tabular-nums text-slate-500">
-                  {percent(item.count, total)}
-                </span>
                 <span
                   aria-hidden
-                  className="absolute bottom-0 left-3 h-0.5 rounded-full bg-violet-500/70"
+                  className="absolute inset-y-0.5 left-1.5 rounded-md bg-violet-100/80 dark:bg-violet-500/15"
                   style={{
-                    width: `calc((100% - 1.5rem) * ${max > 0 ? Math.max(0.01, item.count / max) : 0})`,
+                    width: `calc((100% - 0.75rem) * ${max > 0 ? Math.max(0.005, item.count / max) : 0})`,
                   }}
                 />
+                <span className="relative flex min-w-0 flex-1 items-center gap-2 text-slate-700 dark:text-slate-200">
+                  {item.label}
+                </span>
+                <span className="relative shrink-0 font-mono-data text-[11px] font-semibold tabular-nums text-slate-800 dark:text-slate-100">
+                  {formatNum(item.count)}
+                </span>
+                <span className="relative w-10 shrink-0 text-right text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
+                  {percent(item.count, total)}
+                </span>
               </>
             );
             const rowClass = cn(

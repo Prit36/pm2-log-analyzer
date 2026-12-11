@@ -19,7 +19,7 @@ import {
 } from "../../mongo/types";
 import { useMongoStore } from "../../store/mongoStore";
 import { resetMongoFilters } from "../../hooks/useMongoParserWorker";
-import { formatMs, formatNum } from "../../utils/format";
+import { formatDuration, formatMs, formatNum, formatRatio } from "../../utils/format";
 import { cn } from "../../utils/cn";
 
 const { setActiveSlowQuery, setSort, showToast } = useMongoStore.getState();
@@ -85,16 +85,14 @@ function PatternRow({
       style={style}
       onClick={handleInspect}
       className={cn(
-        "grid cursor-pointer grid-cols-[minmax(0,2.2fr)_80px_90px_70px_75px_75px_85px_1.6fr_40px] items-center border-b border-slate-100 px-3 text-xs transition-colors hover:bg-slate-100/70 dark:border-slate-800 dark:hover:bg-slate-800/60",
-        index % 2 === 0 ? "bg-white dark:bg-slate-900" : "bg-slate-50/40 dark:bg-slate-950/30",
+        "grid cursor-pointer grid-cols-[minmax(0,2.2fr)_80px_90px_70px_75px_75px_85px_1.6fr_40px] items-center gap-x-2 border-b border-slate-100 px-4 text-[13px] transition-colors hover:bg-emerald-50/40 dark:border-slate-800/70 dark:hover:bg-emerald-950/20",
       )}
     >
-      {/* 1. Operation, Collection & Fingerprint */}
       <div className="flex min-w-0 flex-col gap-0.5 pr-2">
         <div className="flex items-center gap-1.5">
           <span
             className={cn(
-              "inline-block shrink-0 rounded px-1.5 py-0.2 text-[10px] font-bold uppercase tracking-wider ring-1",
+              "inline-block shrink-0 rounded px-1.5 py-0.5 font-mono-data text-[10.5px] font-semibold",
               getOpBadge(p.op),
             )}
           >
@@ -111,39 +109,27 @@ function PatternRow({
           )}
         </div>
         <p
-          className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400"
+          className="truncate font-mono-data text-[11.5px] text-slate-500 dark:text-slate-400"
           title={p.fingerprint}
         >
           {p.fingerprint}
         </p>
       </div>
-
-      {/* 2. Count */}
       <div className="text-right font-medium tabular-nums text-slate-700 dark:text-slate-300">
         {formatNum(p.count)}
       </div>
-
-      {/* 3. Total Time */}
       <div className="text-right font-bold tabular-nums text-slate-900 dark:text-slate-100">
-        {(p.totalDurationMs / 1000).toFixed(1)}s
+        {formatDuration(p.totalDurationMs)}
       </div>
-
-      {/* 4. Avg Duration */}
       <div className="text-right tabular-nums text-slate-600 dark:text-slate-400">
         {formatMs(p.avgDurationMs)}
       </div>
-
-      {/* 5. P95 Duration */}
-      <div className="text-right font-semibold tabular-nums text-blue-600 dark:text-blue-400">
+      <div className="text-right font-semibold tabular-nums text-slate-900 dark:text-white">
         {formatMs(p.p95DurationMs)}
       </div>
-
-      {/* 6. Max Duration */}
-      <div className="text-right font-semibold tabular-nums text-rose-600 dark:text-rose-400">
+      <div className="text-right tabular-nums text-slate-600 dark:text-slate-400">
         {formatMs(p.maxDurationMs)}
       </div>
-
-      {/* 7. Scan Ratio */}
       <div
         className={cn(
           "text-right font-medium tabular-nums",
@@ -153,31 +139,27 @@ function PatternRow({
         )}
         title={`Examined avg ${formatNum(p.avgDocsExamined)} docs to return ${p.avgReturned}`}
       >
-        {p.scanRatio > 0 ? `${p.scanRatio}x` : "0x"}
+        {formatRatio(p.scanRatio)}
       </div>
-
-      {/* 8. Index Suggestion with Copy */}
       <div className="min-w-0 px-2">
         {p.indexSuggestion ? (
           <button
             type="button"
             onClick={copyIndex}
             title={`Click to copy: ${p.indexSuggestion}`}
-            className="group flex w-full items-center justify-between rounded border border-emerald-200 bg-emerald-50/70 px-2 py-1 text-left font-mono text-[10px] text-emerald-800 hover:border-emerald-400 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+            className="group flex w-full items-center justify-between gap-2 rounded-md bg-slate-900 px-2 py-1 text-left font-mono-data text-[11px] text-emerald-300 hover:bg-slate-800 dark:bg-slate-950"
           >
             <span className="truncate flex-1">{p.indexSuggestion}</span>
             {isCopied ? (
-              <Check className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <Check className="size-3 shrink-0 text-emerald-400" />
             ) : (
-              <Copy className="size-3 shrink-0 text-emerald-500 opacity-60 group-hover:opacity-100" />
+              <Copy className="size-3 shrink-0 text-slate-400 group-hover:text-white" />
             )}
           </button>
         ) : (
-          <span className="text-[10px] text-slate-400 italic">Indexed / Covered</span>
+          <span className="text-xs text-slate-400 dark:text-slate-500">uses an index</span>
         )}
       </div>
-
-      {/* 9. Inspect icon */}
       <div className="flex justify-center text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400">
         <ExternalLink className="size-3.5" />
       </div>
@@ -238,9 +220,9 @@ export function MongoPatternTable() {
   const renderSortIcon = (field: MongoSortField) => {
     if (sortField !== field) return <ArrowUpDown className="size-3 text-slate-400 opacity-60" />;
     return sortDirection === "asc" ? (
-      <ArrowUp className="size-3 text-emerald-600 dark:text-emerald-400" />
+      <ArrowUp className="size-3 text-slate-900 dark:text-white" />
     ) : (
-      <ArrowDown className="size-3 text-emerald-600 dark:text-emerald-400" />
+      <ArrowDown className="size-3 text-slate-900 dark:text-white" />
     );
   };
 
@@ -269,88 +251,101 @@ export function MongoPatternTable() {
     );
   }
 
-  const ROW_HEIGHT = 58;
+  const ROW_HEIGHT = 56;
   const TABLE_HEIGHT = Math.min(620, Math.max(280, patterns.length * ROW_HEIGHT));
 
   return (
-    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
-      {/* Table Header */}
-      <div className="grid grid-cols-[minmax(0,2.2fr)_80px_90px_70px_75px_75px_85px_1.6fr_40px] items-center border-b border-slate-200 bg-slate-50 px-3 py-2.5 text-[11px] font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
-        <button
-          type="button"
-          onClick={() => handleHeaderSort("collection")}
-          className="flex items-center gap-1 text-left hover:text-slate-900 dark:hover:text-slate-200"
-        >
-          <span>Query Pattern / Collection</span>
-          {renderSortIcon("collection")}
-        </button>
+    <section className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+      <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-slate-100 px-3.5 py-2.5 dark:border-slate-800">
+        <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Query shapes</h2>
+        <span className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
+          {formatNum(sortedPatterns.length)}
+        </span>
+        <span className="text-xs text-slate-500 dark:text-slate-400">
+          · select a row to see an example query
+        </span>
+      </header>
+      <div className="overflow-x-auto">
+        <div className="min-w-[1040px]">
+          {/* Table Header */}
+          <div className="grid grid-cols-[minmax(0,2.2fr)_80px_90px_70px_75px_75px_85px_1.6fr_40px] items-center gap-x-2 border-b border-slate-200 bg-slate-50 px-4 h-9 text-xs font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-950/50 dark:text-slate-400">
+            <button
+              type="button"
+              onClick={() => handleHeaderSort("collection")}
+              className="flex items-center gap-1 text-left hover:text-slate-900 dark:hover:text-slate-200"
+            >
+              <span>Collection / query shape</span>
+              {renderSortIcon("collection")}
+            </button>
 
-        <button
-          type="button"
-          onClick={() => handleHeaderSort("count")}
-          className="flex items-center justify-end gap-1 text-right hover:text-slate-900 dark:hover:text-slate-200"
-        >
-          <span>Count</span>
-          {renderSortIcon("count")}
-        </button>
+            <button
+              type="button"
+              onClick={() => handleHeaderSort("count")}
+              className="flex items-center justify-end gap-1 text-right hover:text-slate-900 dark:hover:text-slate-200"
+            >
+              <span>Count</span>
+              {renderSortIcon("count")}
+            </button>
 
-        <button
-          type="button"
-          onClick={() => handleHeaderSort("totalDurationMs")}
-          className="flex items-center justify-end gap-1 text-right hover:text-slate-900 dark:hover:text-slate-200"
-        >
-          <span>Total Time</span>
-          {renderSortIcon("totalDurationMs")}
-        </button>
+            <button
+              type="button"
+              onClick={() => handleHeaderSort("totalDurationMs")}
+              className="flex items-center justify-end gap-1 text-right hover:text-slate-900 dark:hover:text-slate-200"
+            >
+              <span>Total time</span>
+              {renderSortIcon("totalDurationMs")}
+            </button>
 
-        <button
-          type="button"
-          onClick={() => handleHeaderSort("avgDurationMs")}
-          className="flex items-center justify-end gap-1 text-right hover:text-slate-900 dark:hover:text-slate-200"
-        >
-          <span>Avg</span>
-          {renderSortIcon("avgDurationMs")}
-        </button>
+            <button
+              type="button"
+              onClick={() => handleHeaderSort("avgDurationMs")}
+              className="flex items-center justify-end gap-1 text-right hover:text-slate-900 dark:hover:text-slate-200"
+            >
+              <span>Avg</span>
+              {renderSortIcon("avgDurationMs")}
+            </button>
 
-        <button
-          type="button"
-          onClick={() => handleHeaderSort("p95DurationMs")}
-          className="flex items-center justify-end gap-1 text-right hover:text-slate-900 dark:hover:text-slate-200"
-        >
-          <span>P95</span>
-          {renderSortIcon("p95DurationMs")}
-        </button>
+            <button
+              type="button"
+              onClick={() => handleHeaderSort("p95DurationMs")}
+              className="flex items-center justify-end gap-1 text-right hover:text-slate-900 dark:hover:text-slate-200"
+            >
+              <span>p95</span>
+              {renderSortIcon("p95DurationMs")}
+            </button>
 
-        <button
-          type="button"
-          onClick={() => handleHeaderSort("maxDurationMs")}
-          className="flex items-center justify-end gap-1 text-right hover:text-slate-900 dark:hover:text-slate-200"
-        >
-          <span>Max</span>
-          {renderSortIcon("maxDurationMs")}
-        </button>
+            <button
+              type="button"
+              onClick={() => handleHeaderSort("maxDurationMs")}
+              className="flex items-center justify-end gap-1 text-right hover:text-slate-900 dark:hover:text-slate-200"
+            >
+              <span>Max</span>
+              {renderSortIcon("maxDurationMs")}
+            </button>
 
-        <button
-          type="button"
-          onClick={() => handleHeaderSort("scanRatio")}
-          className="flex items-center justify-end gap-1 text-right hover:text-slate-900 dark:hover:text-slate-200"
-        >
-          <span>Scan Ratio</span>
-          {renderSortIcon("scanRatio")}
-        </button>
+            <button
+              type="button"
+              onClick={() => handleHeaderSort("scanRatio")}
+              className="flex items-center justify-end gap-1 text-right hover:text-slate-900 dark:hover:text-slate-200"
+            >
+              <span>Scanned ÷ returned</span>
+              {renderSortIcon("scanRatio")}
+            </button>
 
-        <div className="px-2">Suggested Index (1-Click Copy)</div>
-        <div className="text-center">View</div>
+            <div>Suggested index</div>
+            <div />
+          </div>
+
+          {/* Virtualized Pattern Rows */}
+          <List
+            rowCount={sortedPatterns.length}
+            rowHeight={ROW_HEIGHT}
+            style={{ height: TABLE_HEIGHT }}
+            rowComponent={PatternRow}
+            rowProps={{ patterns: sortedPatterns, copiedIndex, setCopiedIndex }}
+          />
+        </div>
       </div>
-
-      {/* Virtualized Pattern Rows */}
-      <List
-        rowCount={sortedPatterns.length}
-        rowHeight={ROW_HEIGHT}
-        style={{ height: TABLE_HEIGHT }}
-        rowComponent={PatternRow}
-        rowProps={{ patterns: sortedPatterns, copiedIndex, setCopiedIndex }}
-      />
-    </div>
+    </section>
   );
 }
