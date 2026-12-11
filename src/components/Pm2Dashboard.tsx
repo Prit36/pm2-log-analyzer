@@ -39,7 +39,7 @@ export default function Pm2Dashboard() {
         {(row) => (
           <EndpointInspector
             row={row()}
-            totalRequests={analysisState.result?.summary.matched ?? 0}
+            onSelect={setSelectedKey}
             onClose={() => setSelectedKey(null)}
           />
         )}

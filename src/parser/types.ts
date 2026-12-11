@@ -102,6 +102,13 @@ export type AggregatedResult = {
   dailyStats: DaySummary[];
 };
 
+/** One endpoint's filtered requests over time, in the dashboard's day / hour shapes. */
+export type EndpointTimeline = {
+  dailyStats: DaySummary[];
+  /** Hour-of-day profile over every day, for logs without dates. */
+  hourlyStats: HourlyBucket[];
+};
+
 export type CronEventCompact = {
   ts?: string | undefined;
   event: "start" | "done" | "fail";

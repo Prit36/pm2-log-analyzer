@@ -9,7 +9,13 @@ import { analysisStore, workerParseOptions } from "../store/analysisStore";
 import { isTauri } from "../utils/platform";
 import { whenIdle } from "../utils/idle";
 import { apiFromColumns } from "../wasm/decodePartial";
-import { clearNative, isNativePm2Active, reaggregatePm2Native } from "../services/nativeBridge";
+import type { EndpointTimeline } from "../parser";
+import {
+  clearNative,
+  endpointTimelineNative,
+  isNativePm2Active,
+  reaggregatePm2Native,
+} from "../services/nativeBridge";
 
 type Pm2Bench = {
   at: string;
@@ -85,6 +91,13 @@ let worker: Worker | null = null;
 let resolveFn: (() => void) | null = null;
 let rejectFn: ((reason: Error) => void) | null = null;
 
+/** Endpoint timeline requests in flight, by request id. */
+const timelineRequests = new Map<
+  number,
+  { resolve: (timeline: EndpointTimeline) => void; reject: (reason: Error) => void }
+>();
+let nextTimelineId = 0;
+
 function handlePerfMessage(payload: ParsePerfStages | ReaggPerfStages) {
   const b = ensureBench();
   if (payload.kind === "reagg") b.reaggStages = [...(b.reaggStages ?? []), payload];
@@ -128,6 +141,15 @@ const workerHandlers = {
   ERROR: (msg: WorkerResponse) => {
     // SAFETY: ERROR payload always has message
     handleErrorMessage((msg as Extract<WorkerResponse, { type: "ERROR" }>).payload);
+  },
+  ENDPOINT_TIMELINE: (msg: WorkerResponse) => {
+    // SAFETY: handler invoked only for matching type
+    const { id, timeline, error } = (msg as Extract<WorkerResponse, { type: "ENDPOINT_TIMELINE" }>)
+      .payload;
+    const request = timelineRequests.get(id);
+    timelineRequests.delete(id);
+    if (timeline) request?.resolve(timeline);
+    else request?.reject(new Error(error ?? "Timeline unavailable"));
   },
   DONE: (msg: WorkerResponse) => {
     // SAFETY: DONE payload optional workerWasmHeapMB
@@ -308,6 +330,54 @@ export async function reaggregate(): Promise<void> {
   const b = ensureBench();
   b.lastReaggMs = ms;
   b.reaggTimes = [...(b.reaggTimes ?? []), ms];
+}
+
+/** One endpoint's requests over time, under the current filters. */
+function requestTimeline(method: string, path: string): Promise<EndpointTimeline> {
+  if (isTauri() && isNativePm2Active()) return endpointTimelineNative(method, path);
+  const options = workerParseOptions(analysisStore.getState().filters);
+  const id = ++nextTimelineId;
+  return new Promise((resolve, reject) => {
+    timelineRequests.set(id, { resolve, reject });
+    getOrCreateWorker().postMessage({
+      type: "ENDPOINT_TIMELINE",
+      payload: { id, options, method, path },
+    } satisfies WorkerMessage);
+  });
+}
+
+/** The scan in flight, and the newest request waiting for it. */
+let timelineBusy = false;
+let timelineQueued: { start: () => Promise<void>; drop: () => void } | null = null;
+
+function pumpTimeline(): void {
+  const job = timelineQueued;
+  if (timelineBusy || !job) return;
+  timelineQueued = null;
+  timelineBusy = true;
+  void job.start().finally(() => {
+    timelineBusy = false;
+    pumpTimeline();
+  });
+}
+
+/**
+ * One endpoint's days and hours under the current filters. One scan runs at a time and only
+ * the newest request waits behind it, so stepping through endpoints never queues a scan per
+ * row; a request overtaken while waiting resolves to null.
+ */
+export function fetchEndpointTimeline(
+  method: string,
+  path: string,
+): Promise<EndpointTimeline | null> {
+  return new Promise((resolve, reject) => {
+    timelineQueued?.drop();
+    timelineQueued = {
+      start: () => requestTimeline(method, path).then(resolve, reject),
+      drop: () => resolve(null),
+    };
+    pumpTimeline();
+  });
 }
 
 export async function resetPm2Filters(): Promise<void> {

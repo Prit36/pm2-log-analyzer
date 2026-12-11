@@ -4,9 +4,11 @@ import {
   finalizeHourlyStats,
   mergeDailyPartials,
   mergeHourlyPartials,
+  mergeTimelineBuckets,
   type AggregatedResult,
   type CronEventCompact,
   type DaySummary,
+  type EndpointTimeline,
   type LogSummary,
   type NormalizeMode,
   type ParseOptions,
@@ -18,6 +20,7 @@ import {
   decodeDailyWire,
   decodeDatesWire,
   decodeHourlyWire,
+  decodeTimelineWire,
   decodeUnmatchedWire,
   apiColumnsFromMerge,
   EMPTY_API_COLUMNS,
@@ -37,6 +40,7 @@ import type {
   ShardReady,
   ShardRequest,
   ShardStreamEnded,
+  ShardTimeline,
   ShardTiming,
 } from "./shardParserWorker";
 import ShardWorkerCtor from "./shardParserWorker.ts?worker";
@@ -113,6 +117,11 @@ export type WorkerMessage =
   | { type: "STREAM_CLOSE"; payload: { streamId: number } }
   | { type: "STREAMS_FINISH"; payload: { options: ParseOptions } }
   | { type: "REAGGREGATE"; payload: { options: ParseOptions } }
+  /** One endpoint's requests over time; answered by an `ENDPOINT_TIMELINE` response. */
+  | {
+      type: "ENDPOINT_TIMELINE";
+      payload: { id: number; options: ParseOptions; method: string; path: string };
+    }
   | { type: "CLEAR" }
   | { type: "CANCEL" };
 
@@ -144,6 +153,10 @@ export type WorkerResponse =
   | { type: "RESULT"; payload: WorkerResult }
   | { type: "PERF"; payload: ParsePerfStages | ReaggPerfStages }
   | { type: "ERROR"; payload: { message: string } }
+  | {
+      type: "ENDPOINT_TIMELINE";
+      payload: { id: number; timeline: EndpointTimeline | null; error?: string };
+    }
   | {
       type: "DONE";
       /** Debug probe: total Wasm linear memory across shard workers (MB). */
@@ -302,6 +315,57 @@ function runShardPartial(
     worker.addEventListener("message", onMsg);
     worker.postMessage(req);
   });
+}
+
+function runShardTimeline(
+  worker: Worker,
+  req: Extract<ShardRequest, { type: "ENDPOINT_TIMELINE" }>,
+): Promise<ArrayBuffer> {
+  return new Promise((resolve, reject) => {
+    const onMsg = (e: MessageEvent<ShardTimeline | ShardError>) => {
+      const data = e.data;
+      if (data.type === "SHARD_TIMELINE" && data.requestId !== req.requestId) return;
+      if (data.type !== "SHARD_TIMELINE" && data.type !== "SHARD_ERROR") return;
+      worker.removeEventListener("message", onMsg);
+      if (data.type === "SHARD_ERROR") {
+        reject(new Error(data.message));
+        return;
+      }
+      resolve(data.wire);
+    };
+    worker.addEventListener("message", onMsg);
+    worker.postMessage(req);
+  });
+}
+
+let timelineRequestId = 0;
+
+/** Every shard's days and hours for one endpoint, merged like the dashboard's. */
+async function endpointTimeline(
+  options: ParseOptions,
+  method: string,
+  path: string,
+): Promise<EndpointTimeline> {
+  const requestId = ++timelineRequestId;
+  const methodIndex = METHODS.findIndex((m) => m === method);
+  if (methodIndex < 0) throw new Error(`Unknown method ${method}`);
+  const wires = await Promise.all(
+    shardPool.slice(0, activeShardCount).map((worker, shardIndex) =>
+      runShardTimeline(worker, {
+        type: "ENDPOINT_TIMELINE",
+        epoch,
+        shardIndex,
+        requestId,
+        normalizeMode: options.normalizeMode,
+        statusFamily: options.statusFamily,
+        minMs: options.minMs,
+        dateFilter: options.dateFilter,
+        method: methodIndex,
+        path,
+      }),
+    ),
+  );
+  return mergeTimelineBuckets(wires.flatMap((wire) => decodeTimelineWire(new Uint8Array(wire))));
 }
 
 /** Prewarm normalize map; overlaps sibling shard feeds when kicked per SHARD_PARSED. */
@@ -1082,6 +1146,25 @@ self.onmessage = async (e: MessageEvent<WorkerMessage>) => {
           payload: { message: err instanceof Error ? err.message : String(err) },
         } satisfies WorkerResponse);
       });
+    return;
+  }
+  if (msg.type === "ENDPOINT_TIMELINE") {
+    const { id, options, method, path } = msg.payload;
+    try {
+      const timeline =
+        activeShardCount === 0
+          ? { dailyStats: [], hourlyStats: [] }
+          : await endpointTimeline(options, method, path);
+      self.postMessage({
+        type: "ENDPOINT_TIMELINE",
+        payload: { id, timeline },
+      } satisfies WorkerResponse);
+    } catch (err) {
+      self.postMessage({
+        type: "ENDPOINT_TIMELINE",
+        payload: { id, timeline: null, error: err instanceof Error ? err.message : String(err) },
+      } satisfies WorkerResponse);
+    }
     return;
   }
   try {

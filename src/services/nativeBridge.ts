@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { isTauri } from "../utils/platform";
 import { LATENCY_BIN_COUNT } from "../utils/latencyBins";
-import type { AggregatedResult } from "../parser/types";
+import type { AggregatedResult, EndpointTimeline } from "../parser/types";
 import { analysisStore, workerParseOptions } from "../store/analysisStore";
 import { mongoStore } from "../store/mongoStore";
 import { appModeStore } from "../store/appModeStore";
@@ -294,6 +294,12 @@ export async function reaggregatePm2Native(): Promise<void> {
     setError(message);
     throw err;
   }
+}
+
+/** One endpoint's requests over time, from the native shard engines. */
+export function endpointTimelineNative(method: string, path: string): Promise<EndpointTimeline> {
+  const options = workerParseOptions(analysisStore.getState().filters);
+  return invoke<EndpointTimeline>("pm2_endpoint_timeline", { options, method, path });
 }
 
 interface MongoReaggNativeResult {

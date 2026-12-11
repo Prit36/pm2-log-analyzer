@@ -2360,6 +2360,26 @@ async fn reaggregate_pm2(
 }
 
 #[tauri::command]
+async fn pm2_endpoint_timeline(
+    options: Pm2ParseOptions,
+    method: String,
+    path: String,
+    app: tauri::AppHandle,
+) -> Result<finalize::EndpointTimeline, String> {
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<finalize::EndpointTimeline, String> {
+        let state = handle.state::<AppState>();
+        let mut lock = state.pm2_shards.lock().unwrap();
+        if lock.is_empty() {
+            return Err("PM2 engine is not initialized".into());
+        }
+        finalize::endpoint_timeline(lock.as_mut_slice(), &options, &method, &path)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn parse_mongo_files(
     paths: Vec<String>,
     options: MongoFilterOptions,
@@ -2453,6 +2473,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             parse_pm2_files,
             reaggregate_pm2,
+            pm2_endpoint_timeline,
             parse_mongo_files,
             reaggregate_mongo,
             ingest_native_files,

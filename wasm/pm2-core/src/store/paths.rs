@@ -95,7 +95,7 @@ impl Engine {
         next_id
     }
 
-    fn path_slice(&self, id: usize) -> &[u8] {
+    pub(super) fn path_slice(&self, id: usize) -> &[u8] {
         let offset = self.path_off[id] as usize;
         let length = self.path_len[id] as usize;
         &self.path_bytes[offset..offset + length]

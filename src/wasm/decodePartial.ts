@@ -1,4 +1,8 @@
-import type { HourlyBucketPartial, HourlyPartial } from "../parser/aggregate";
+import type {
+  HourlyBucketPartial,
+  HourlyPartial,
+  TimelineBucketPartial,
+} from "../parser/aggregate";
 import type { AggregatedEndpoint, CronEventCompact, LogMethod, LogSummary } from "../parser";
 import { bucketValue, RelHist, type RelHistWire } from "../parser/relHist";
 import { METHODS } from "../parser";
@@ -274,6 +278,27 @@ export type DailyBucketPartial = {
 export type DailyPartial = {
   days: DailyBucketPartial[];
 };
+
+/** Decode `store::encode_timeline`: one endpoint's (date, hour) buckets from one shard. */
+export function decodeTimelineWire(buf: Uint8Array): TimelineBucketPartial[] {
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const n = u32(view, 0);
+  const buckets: TimelineBucketPartial[] = [];
+  let o = 4;
+  for (let i = 0; i < n; i++) {
+    const date = buf[o] === 1 ? dec.decode(buf.subarray(o + 1, o + 11)) : null;
+    const hour = buf[o + 11]!;
+    const count = u32(view, o + 12);
+    const errorCount = u32(view, o + 16);
+    const slowCount = u32(view, o + 20);
+    const sum = f64(view, o + 24);
+    const max = f32(view, o + 32);
+    const { sketch, next } = decodeSketchAt(view, o + 40); // + 4: sketch length
+    o = next;
+    buckets.push({ date, hour, count, errorCount, slowCount, sum, max, sketch });
+  }
+  return buckets;
+}
 
 export function decodeDatesWire(buf: Uint8Array): string[] {
   if (buf.byteLength < 4) return [];

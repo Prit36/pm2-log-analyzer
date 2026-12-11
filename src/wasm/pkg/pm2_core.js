@@ -81,6 +81,26 @@ export class Pm2Engine {
         return v1;
     }
     /**
+     * One endpoint's filtered hits by date and hour; see [`store::encode_timeline`].
+     * @param {number} normalize_mode
+     * @param {number} status_family
+     * @param {number} min_ms
+     * @param {Uint8Array} date_filter
+     * @param {number} method
+     * @param {Uint8Array} path
+     * @returns {Uint8Array}
+     */
+    endpoint_timeline(normalize_mode, status_family, min_ms, date_filter, method, path) {
+        const ptr0 = passArray8ToWasm0(date_filter, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArray8ToWasm0(path, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.pm2engine_endpoint_timeline(this.__wbg_ptr, normalize_mode, status_family, min_ms, ptr0, len0, method, ptr1, len1);
+        var v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v3;
+    }
+    /**
      * Lazily build normalize map for one mode (0/1/2). Prefer this over finalize_paths.
      * @param {number} mode
      */

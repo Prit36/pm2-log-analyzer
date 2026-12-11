@@ -1,6 +1,6 @@
 import { createMemo, createRoot, createSignal, flush, Match, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import type { AggregatedEndpoint } from "../parser";
+import type { AggregatedEndpoint, DaySummary, HourlyBucket } from "../parser";
 import { EMPTY_DAILY, EMPTY_HOURLY, analysisState } from "../store/analysisStore";
 import {
   formatCountAxisTick,
@@ -31,7 +31,7 @@ import {
 const TOP_COUNT = 10;
 
 /** Dated days in view (all, or the one picked in the filter bar). */
-const pm2Days = createRoot(() =>
+export const pm2Days = createRoot(() =>
   createMemo(() => {
     const daily = analysisState.result?.dailyStats ?? EMPTY_DAILY;
     const dateFilter = analysisState.filters.dateFilter;
@@ -55,6 +55,36 @@ function point(t: number, count: number, errors: number, avg: number, p95: numbe
 
 const emptyPoint = (t: number) => point(t, 0, 0, 0, 0, 0);
 
+/**
+ * Points for dated `days` per day or per hour, with quiet periods filled in. With `range`,
+ * the points also run out to its ends, so a series can share another series' time axis.
+ */
+function timelinePoints(
+  days: readonly DaySummary[],
+  granularity: Granularity,
+  range?: { from: number; to: number },
+): TimelinePoint[] {
+  const points: TimelinePoint[] = [];
+  for (const d of days) {
+    const dayT = bucketTime(d.date)!;
+    if (granularity === "day") {
+      points.push(point(dayT, d.count, d.errorCount, d.avgMs, d.p95Ms, d.p99Ms));
+      continue;
+    }
+    for (const h of d.hourlyStats) {
+      if (h.count > 0)
+        points.push(
+          point(dayT + h.hour * HOUR_MS, h.count, h.errorCount, h.avgMs, h.p95Ms, h.p99Ms),
+        );
+    }
+  }
+  if (range) {
+    if (points.length === 0 || points[0]!.t > range.from) points.unshift(emptyPoint(range.from));
+    if (points[points.length - 1]!.t < range.to) points.push(emptyPoint(range.to));
+  }
+  return fillGaps(points, granularity === "day" ? DAY_MS : HOUR_MS, emptyPoint);
+}
+
 /** Plot height of the requests / latency timelines. */
 const PANEL_HEIGHT = 240;
 
@@ -64,8 +94,36 @@ export function Pm2TrafficChart(props: {
   class?: string;
   title?: JSX.Element;
 }) {
+  return (
+    <Pm2Timeline
+      metric={props.metric}
+      days={pm2Days()}
+      hourly={analysisState.result?.hourlyStats ?? EMPTY_HOURLY}
+      class={props.class}
+      title={props.title ?? "Traffic over time"}
+      testId={`pm2-${props.metric}-chart`}
+    />
+  );
+}
+
+/**
+ * Requests or latency of `days` over time; logs without dates fall back to the `hourly`
+ * hour-of-day profile. `span` (the dashboard's days) sets the time axis when the series
+ * covers only part of it, such as one endpoint's requests.
+ */
+export function Pm2Timeline(props: {
+  metric: "requests" | "latency";
+  days: readonly DaySummary[];
+  hourly: readonly HourlyBucket[];
+  span?: readonly DaySummary[];
+  height?: number;
+  class?: string | undefined;
+  title: JSX.Element;
+  testId: string;
+}) {
   const c = chartColors;
-  const days = pm2Days;
+  const dated = createMemo(() => props.days.filter((d) => bucketTime(d.date) != null));
+  const days = () => props.span ?? dated();
   const first = () => (days().length > 0 ? bucketTime(days()[0]!.date)! : 0);
   const last = () =>
     days().length > 0 ? bucketTime(days()[days().length - 1]!.date)! + DAY_MS : 0;
@@ -74,34 +132,22 @@ export function Pm2TrafficChart(props: {
   const undated = () => days().length === 0;
   const granularity = (): Granularity =>
     undated() ? "hour" : !canHourly() ? "day" : (picked() ?? defaultGranularity(first(), last()));
+  const height = () => props.height ?? PANEL_HEIGHT;
 
   const data = createMemo((): TimelinePoint[] => {
     if (undated()) {
       // No dated lines: fall back to the hour-of-day profile.
-      return (analysisState.result?.hourlyStats ?? EMPTY_HOURLY).map((h) =>
+      return props.hourly.map((h) =>
         point(h.hour * HOUR_MS, h.count, h.errorCount, h.avgMs, h.p95Ms, h.p99Ms),
       );
     }
-    if (granularity() === "day") {
-      return fillGaps(
-        days().map((d) =>
-          point(bucketTime(d.date)!, d.count, d.errorCount, d.avgMs, d.p95Ms, d.p99Ms),
-        ),
-        DAY_MS,
-        emptyPoint,
-      );
+    const g = granularity();
+    let range: { from: number; to: number } | undefined;
+    if (props.span) {
+      const axis = timelinePoints(props.span, g);
+      if (axis.length > 0) range = { from: axis[0]!.t, to: axis[axis.length - 1]!.t };
     }
-    const points: TimelinePoint[] = [];
-    for (const d of days()) {
-      const dayT = bucketTime(d.date)!;
-      for (const h of d.hourlyStats) {
-        if (h.count > 0)
-          points.push(
-            point(dayT + h.hour * HOUR_MS, h.count, h.errorCount, h.avgMs, h.p95Ms, h.p99Ms),
-          );
-      }
-    }
-    return fillGaps(points, HOUR_MS, emptyPoint);
+    return timelinePoints(dated(), g, range);
   });
 
   const hasData = () => data().some((p) => (p.ok ?? 0) + (p.errors ?? 0) > 0);
@@ -112,7 +158,7 @@ export function Pm2TrafficChart(props: {
           id: "requests",
           label: "Requests",
           kind: "stack" as const,
-          height: PANEL_HEIGHT,
+          height: height(),
           format: formatNum,
           tick: formatCountAxisTick,
           totalLabel: "requests",
@@ -125,7 +171,7 @@ export function Pm2TrafficChart(props: {
           id: "latency",
           label: "Latency",
           kind: "lines" as const,
-          height: PANEL_HEIGHT,
+          height: height(),
           format: formatMs,
           tick: formatMsTick,
           scale: "log" as const,
@@ -139,9 +185,9 @@ export function Pm2TrafficChart(props: {
 
   return (
     <ChartCard
-      testId={`pm2-${props.metric}-chart`}
+      testId={props.testId}
       class={props.class}
-      title={props.title ?? "Traffic over time"}
+      title={props.title}
       meta={undated() ? "by hour of day" : granularity() === "day" ? "per day" : "per hour"}
       controls={
         !undated() && canHourly() && days().length > 1 ? (
@@ -160,7 +206,7 @@ export function Pm2TrafficChart(props: {
     >
       <Show
         when={hasData()}
-        fallback={<ChartEmpty height={260}>No requests in this period.</ChartEmpty>}
+        fallback={<ChartEmpty height={height() + 20}>No requests in this period.</ChartEmpty>}
       >
         <SyncedTimeline
           data={data()}

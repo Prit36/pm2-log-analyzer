@@ -28,6 +28,10 @@ export class Pm2Engine {
      */
     end_stream(id: number): Uint8Array;
     /**
+     * One endpoint's filtered hits by date and hour; see [`store::encode_timeline`].
+     */
+    endpoint_timeline(normalize_mode: number, status_family: number, min_ms: number, date_filter: Uint8Array, method: number, path: Uint8Array): Uint8Array;
+    /**
      * Lazily build normalize map for one mode (0/1/2). Prefer this over finalize_paths.
      */
     ensure_mode(mode: number): void;
@@ -88,6 +92,7 @@ export interface InitOutput {
     readonly pm2engine_dates_wire: (a: number) => [number, number];
     readonly pm2engine_end_shard: (a: number) => void;
     readonly pm2engine_end_stream: (a: number, b: number) => [number, number];
+    readonly pm2engine_endpoint_timeline: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly pm2engine_ensure_mode: (a: number, b: number) => void;
     readonly pm2engine_feed: (a: number, b: number, c: number) => number;
     readonly pm2engine_feed_stream: (a: number, b: number, c: number, d: number) => number;

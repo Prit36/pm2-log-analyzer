@@ -7,7 +7,7 @@ pub use store::{
     decode_pm2_partial, encode_cron_vec, encode_daily_vec, encode_dates_vec, encode_hourly_vec,
     encode_unmatched_vec, merge_decoded_partials, merge_pm2_columns, merge_pm2_partials,
     merge_two_decoded, CronEv,
-    DailyAcc, DecodedEndpoint, DecodedPartial, DecodedSummary, Engine, HourlyAcc,
+    DailyAcc, DecodedEndpoint, DecodedPartial, DecodedSummary, Engine, HourlyAcc, TimelineBucket,
 };
 
 mod normalize;
@@ -54,6 +54,20 @@ impl Pm2Engine {
     ) -> DecodedPartial {
         self.inner
             .reaggregate_decoded(normalize_mode, status_family, min_ms, date_filter, need_summary)
+    }
+
+    /// See [`Engine::endpoint_timeline`].
+    pub fn endpoint_timeline_buckets(
+        &mut self,
+        normalize_mode: u8,
+        status_family: u8,
+        min_ms: f32,
+        date_filter: &[u8],
+        method: u8,
+        path: &[u8],
+    ) -> Vec<TimelineBucket> {
+        self.inner
+            .endpoint_timeline(normalize_mode, status_family, min_ms, date_filter, method, path)
     }
 }
 
@@ -161,6 +175,26 @@ impl Pm2Engine {
     ) -> Vec<u8> {
         self.inner
             .reaggregate(normalize_mode, status_family, min_ms, date_filter, need_summary)
+    }
+
+    /// One endpoint's filtered hits by date and hour; see [`store::encode_timeline`].
+    pub fn endpoint_timeline(
+        &mut self,
+        normalize_mode: u8,
+        status_family: u8,
+        min_ms: f32,
+        date_filter: &[u8],
+        method: u8,
+        path: &[u8],
+    ) -> Vec<u8> {
+        store::encode_timeline(&self.inner.endpoint_timeline(
+            normalize_mode,
+            status_family,
+            min_ms,
+            date_filter,
+            method,
+            path,
+        ))
     }
 
     pub fn path_bytes(&self, path_id: u32) -> Option<Vec<u8>> {

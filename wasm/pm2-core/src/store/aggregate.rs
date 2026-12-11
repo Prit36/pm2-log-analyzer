@@ -21,10 +21,7 @@ impl EndpointAcc {
     fn new(method: u8) -> Self {
         Self {
             method,
-            sketch: EndpointHist::Small {
-                bins: [(0, 0); 4],
-                len: 0,
-            },
+            sketch: EndpointHist::new(),
             count: 0,
             sum: 0.0,
             min: f32::INFINITY,
@@ -61,8 +58,15 @@ pub(super) enum EndpointHist {
 }
 
 impl EndpointHist {
+    pub(super) fn new() -> Self {
+        Self::Small {
+            bins: [(0, 0); 4],
+            len: 0,
+        }
+    }
+
     #[inline]
-    fn accept_key(&mut self, key: i16) {
+    pub(super) fn accept_key(&mut self, key: i16) {
         match self {
             Self::Full(hist) => hist.accept_key(key as i32),
             Self::Small { bins, len } => {
@@ -101,6 +105,18 @@ impl EndpointHist {
                 for &(key, count) in &bins[..*len] {
                     out.extend_from_slice(&(key as i32).to_le_bytes());
                     out.extend_from_slice(&count.to_le_bytes());
+                }
+            }
+        }
+    }
+
+    /// Add these counts to `hist`.
+    pub(super) fn merge_into(&self, hist: &mut RelHist) {
+        match self {
+            Self::Full(full) => hist.merge(full),
+            Self::Small { bins, len } => {
+                for &(key, count) in &bins[..*len] {
+                    hist.accept_key_count(key as i32, count);
                 }
             }
         }
@@ -300,7 +316,7 @@ pub(super) struct FilteredEndpoints {
 }
 
 /// Inclusive status bounds for a status family; `(0, 0)` means "no status filter".
-fn status_bounds(status_family: u8) -> (u16, u16) {
+pub(super) fn status_bounds(status_family: u8) -> (u16, u16) {
     match status_family {
         2 => (200, 299),
         3 => (300, 399),
@@ -381,7 +397,7 @@ impl Engine {
     }
 
     /// `0` for "all dates", else the 1-based date-table id (or `u16::MAX` when absent).
-    fn target_date_id(&self, date_filter: &[u8]) -> u16 {
+    pub(super) fn target_date_id(&self, date_filter: &[u8]) -> u16 {
         if date_filter.is_empty() {
             return 0;
         }

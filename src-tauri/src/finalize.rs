@@ -454,22 +454,140 @@ fn merge_hourly(shards: &[Pm2Engine]) -> [HourlyAcc; 24] {
 
 /// The per-day rollups, merged and sorted by date.
 fn merge_daily(shards: &[Pm2Engine]) -> Vec<DailyAcc> {
+    merge_days(shards.iter().flat_map(|shard| shard.inner().daily_accs()))
+}
+
+/// Day accumulators from several shards, merged by date and sorted.
+fn merge_days<'a>(accs: impl Iterator<Item = &'a DailyAcc>) -> Vec<DailyAcc> {
     let mut daily_map: HashMap<[u8; 10], DailyAcc> = HashMap::with_capacity(32);
-    for shard in shards {
-        for acc in shard.inner().daily_accs() {
-            match daily_map.entry(acc.date) {
-                Entry::Vacant(slot) => {
-                    slot.insert(acc.clone());
-                }
-                Entry::Occupied(mut slot) => {
-                    slot.get_mut().merge(acc);
-                }
+    for acc in accs {
+        match daily_map.entry(acc.date) {
+            Entry::Vacant(slot) => {
+                slot.insert(acc.clone());
+            }
+            Entry::Occupied(mut slot) => {
+                slot.get_mut().merge(acc);
             }
         }
     }
     let mut daily: Vec<DailyAcc> = daily_map.into_values().collect();
     daily.sort_unstable_by_key(|acc| acc.date);
     daily
+}
+
+/// One endpoint's filtered hits over time, in the dashboard's day / hour shapes.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointTimeline {
+    daily_stats: Vec<DaySummary>,
+    hourly_stats: Vec<HourlyBucket>,
+}
+
+/// [`pm2_core::Engine::endpoint_timeline`] on every shard, merged. Buckets are folded in
+/// (date, hour) order, so only one day, one hour and the 24-hour profile are open at once.
+pub fn endpoint_timeline(
+    shards: &mut [Pm2Engine],
+    options: &Pm2ParseOptions,
+    method: &str,
+    path: &str,
+) -> Result<EndpointTimeline, String> {
+    let method = METHODS
+        .iter()
+        .position(|&m| m == method)
+        .ok_or_else(|| format!("unknown method {method}"))? as u8;
+    let mode = mode_code(options.normalize_mode.as_deref());
+    let status = status_code(options.status_family.as_deref());
+    let min_ms = options.min_ms.unwrap_or(0.0);
+    let date_filter = options.date_filter.clone().unwrap_or_default();
+    let parts: Vec<Vec<pm2_core::TimelineBucket>> = shards
+        .par_iter_mut()
+        .map(|e| {
+            e.endpoint_timeline_buckets(
+                mode,
+                status,
+                min_ms,
+                date_filter.as_bytes(),
+                method,
+                path.as_bytes(),
+            )
+        })
+        .collect();
+    Ok(merge_timeline(&parts))
+}
+
+/// Shard buckets → days (with their hours) and the hour-of-day profile.
+pub fn merge_timeline(parts: &[Vec<pm2_core::TimelineBucket>]) -> EndpointTimeline {
+    let mut buckets: Vec<&pm2_core::TimelineBucket> = parts.iter().flatten().collect();
+    buckets.sort_unstable_by_key(|b| (b.date, b.hour));
+    let mut profile: [HourlyAcc; 24] = std::array::from_fn(|_| HourlyAcc::new());
+    let mut daily_stats = Vec::new();
+    let empty = HourlyAcc::new();
+    let mut rest = buckets.as_slice();
+    while let Some(first) = rest.first() {
+        let date = first.date;
+        let day_len = rest.iter().take_while(|b| b.date == date).count();
+        let (day, tail) = rest.split_at(day_len);
+        rest = tail;
+        let mut total = HourlyAcc::new();
+        let mut slow = 0;
+        let mut hours = Vec::with_capacity(if date.is_some() { 24 } else { 0 });
+        let mut group = day;
+        while let Some(head) = group.first() {
+            let hour = head.hour;
+            let len = group.iter().take_while(|b| b.hour == hour).count();
+            let (same, next) = group.split_at(len);
+            group = next;
+            let mut acc = HourlyAcc::new();
+            for bucket in same {
+                absorb_bucket(&mut acc, bucket);
+                absorb_bucket(&mut total, bucket);
+                if let Some(slot) = profile.get_mut(hour as usize) {
+                    absorb_bucket(slot, bucket);
+                }
+                slow += bucket.slow;
+            }
+            if date.is_some() && hour < 24 {
+                while hours.len() < hour as usize {
+                    hours.push(finalize_bucket(hours.len() as u8, &empty));
+                }
+                hours.push(finalize_bucket(hour, &acc));
+            }
+        }
+        let Some(date) = date else { continue };
+        while hours.len() < 24 {
+            hours.push(finalize_bucket(hours.len() as u8, &empty));
+        }
+        let [_, _, p95, p99] = total.sketch.quantiles4_ms();
+        daily_stats.push(DaySummary {
+            date: String::from_utf8_lossy(&date).into_owned(),
+            count: total.count,
+            error_count: total.error_count,
+            avg_ms: if total.count > 0 {
+                (total.sum / total.count as f64).round() as i64
+            } else {
+                0
+            },
+            p95_ms: p95.round() as i64,
+            p99_ms: p99.round() as i64,
+            max_ms: total.max.round() as i64,
+            slow_count: slow,
+            hourly_stats: hours,
+        });
+    }
+    EndpointTimeline {
+        daily_stats,
+        hourly_stats: finalize_hourly(&profile),
+    }
+}
+
+fn absorb_bucket(acc: &mut HourlyAcc, bucket: &pm2_core::TimelineBucket) {
+    acc.count += bucket.count;
+    acc.error_count += bucket.errors;
+    acc.sum += bucket.sum;
+    if bucket.max > acc.max {
+        acc.max = bucket.max;
+    }
+    bucket.merge_sketch_into(&mut acc.sketch);
 }
 
 /// Every distinct date any shard saw, sorted.

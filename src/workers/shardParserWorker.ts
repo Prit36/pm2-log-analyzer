@@ -69,6 +69,19 @@ export type ShardRequest =
       minMs: number;
       dateFilter?: string | null | undefined;
       needSummary: boolean;
+    }
+  | {
+      type: "ENDPOINT_TIMELINE";
+      epoch: number;
+      shardIndex: number;
+      requestId: number;
+      normalizeMode: string;
+      statusFamily: string;
+      minMs: number;
+      dateFilter?: string | null | undefined;
+      /** Index into `METHODS`. */
+      method: number;
+      path: string;
     };
 
 /** Per-shard parse critical-path pieces (coordinator takes max across shards). */
@@ -108,6 +121,14 @@ export type ShardPartial = {
   epoch: number;
   partial: ArrayBuffer;
   reaggMs: number;
+};
+
+/** `[u32 daily length][PM2D daily wire][PM2H hourly wire]` for one endpoint. */
+export type ShardTimeline = {
+  type: "SHARD_TIMELINE";
+  shardIndex: number;
+  requestId: number;
+  wire: ArrayBuffer;
 };
 
 export type ShardError = {
@@ -253,6 +274,7 @@ export type ShardResponse =
   | ShardModeReady
   | ShardParsed
   | ShardPartial
+  | ShardTimeline
   | ShardStreamEnded
   | ShardChunkDone
   | ShardError;
@@ -283,6 +305,13 @@ function metaBuffers(): ShardMetaBuffers {
   const datesWire = transferableBuffer(dates);
   const dailyWire = transferableBuffer(daily);
   return { cronWire, unmatchedWire, hourlyWire, datesWire, dailyWire };
+}
+
+/** "all" or no date: an empty filter. */
+function dateFilterBytes(dateFilter: string | null | undefined): Uint8Array {
+  return dateFilter && dateFilter !== "all"
+    ? new TextEncoder().encode(dateFilter)
+    : new Uint8Array();
 }
 
 self.onmessage = async (e: MessageEvent<ShardRequest>) => {
@@ -590,15 +619,11 @@ self.onmessage = async (e: MessageEvent<ShardRequest>) => {
 
     if (msg.type === "REAGGREGATE") {
       const t0 = performance.now();
-      const dateFilterBytes =
-        msg.dateFilter && msg.dateFilter !== "all"
-          ? new TextEncoder().encode(msg.dateFilter)
-          : new Uint8Array();
       const partial = engine.reaggregate(
         normalizeModeCode(msg.normalizeMode),
         statusFamilyCode(msg.statusFamily),
         msg.minMs,
-        dateFilterBytes,
+        dateFilterBytes(msg.dateFilter),
         msg.needSummary,
       );
       const reaggMs = performance.now() - t0;
@@ -612,6 +637,29 @@ self.onmessage = async (e: MessageEvent<ShardRequest>) => {
           reaggMs,
         } satisfies ShardPartial,
         [ab],
+      );
+      return;
+    }
+
+    if (msg.type === "ENDPOINT_TIMELINE") {
+      const wire = transferableBuffer(
+        engine.endpoint_timeline(
+          normalizeModeCode(msg.normalizeMode),
+          statusFamilyCode(msg.statusFamily),
+          msg.minMs,
+          dateFilterBytes(msg.dateFilter),
+          msg.method,
+          new TextEncoder().encode(msg.path),
+        ),
+      );
+      self.postMessage(
+        {
+          type: "SHARD_TIMELINE",
+          shardIndex: msg.shardIndex,
+          requestId: msg.requestId,
+          wire,
+        } satisfies ShardTimeline,
+        [wire],
       );
       return;
     }
