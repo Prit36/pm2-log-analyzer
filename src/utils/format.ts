@@ -37,6 +37,18 @@ export function formatMsTick(ms: number) {
   return `${Number((ms / 1000).toFixed(1))}s`;
 }
 
+/**
+ * Count axis tick in one unit for the whole axis, picked from its top tick:
+ * "0, 50K, 100K, 150K" (never "50K" beside "1L" or "1.5M").
+ */
+export function formatCountAxisTick(n: number, top: number) {
+  if (n === 0) return "0";
+  if (top >= 1e9) return `${Number((n / 1e9).toFixed(1))}B`;
+  if (top >= 1e6) return `${Number((n / 1e6).toFixed(1))}M`;
+  if (top >= 1e4) return `${Number((n / 1e3).toFixed(1))}K`;
+  return numberFormat.format(n);
+}
+
 const numberFormat = new Intl.NumberFormat();
 
 export function formatNum(n: number) {

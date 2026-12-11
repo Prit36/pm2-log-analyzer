@@ -67,7 +67,11 @@ export function LatencyHistogram(props: {
     (props.markers ?? []).filter(
       (m): m is { label: string; ms: number } => m.ms != null && Number.isFinite(m.ms),
     );
-  const markerColor = (index: number) => c().pct[Math.min(index, c().pct.length - 1)]!;
+  // p50 / p95 / p99 in distinct, high-contrast colours: pale blues vanished against the bars.
+  const markerColor = (index: number) => {
+    const colors = [c().muted, c().text, c().warn];
+    return colors[Math.min(index, colors.length - 1)]!;
+  };
 
   const plotWidth = () => Math.max(0, size.width() - Y_WIDTH - CHART_MARGIN.right);
   const plotHeight = () => Math.max(0, size.height() - CHART_MARGIN.top - X_AXIS_HEIGHT);
@@ -190,6 +194,15 @@ export function LatencyHistogram(props: {
                 <For each={geometry().lines}>
                   {(x, index) => (
                     <Show when={x != null}>
+                      {/* A surface-coloured outline keeps the marker visible over a bar. */}
+                      <line
+                        x1={x ?? 0}
+                        x2={x ?? 0}
+                        y1={CHART_MARGIN.top}
+                        y2={bottom()}
+                        stroke={c().surface}
+                        stroke-width="5"
+                      />
                       <line
                         x1={x ?? 0}
                         x2={x ?? 0}
@@ -197,6 +210,7 @@ export function LatencyHistogram(props: {
                         y2={bottom()}
                         stroke={markerColor(index())}
                         stroke-width="2"
+                        stroke-dasharray="5 3"
                       />
                     </Show>
                   )}

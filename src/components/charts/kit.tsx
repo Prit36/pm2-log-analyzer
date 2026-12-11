@@ -87,9 +87,14 @@ export function TooltipCard(props: { title: JSX.Element; rows: TooltipRow[] }) {
   );
 }
 
+/** Glides hover marks between points instead of jumping (off under reduced motion). */
+export const HOVER_MOTION =
+  "transition-transform duration-150 ease-out motion-reduce:transition-none";
+
 /**
  * Positions a tooltip beside a point inside a `relative` chart box, flipping to the
- * left of the point past the middle so it never leaves the box sideways.
+ * left of the point past the middle so it never leaves the box sideways. It glides to
+ * each new point rather than jumping.
  */
 export function FloatingTooltip(props: {
   x: number;
@@ -99,7 +104,7 @@ export function FloatingTooltip(props: {
 }) {
   return (
     <div
-      class="pointer-events-none absolute top-0 left-0 z-20"
+      class={cn("pointer-events-none absolute top-0 left-0 z-20", HOVER_MOTION)}
       style={{
         transform: `translate(${Math.round(props.x)}px, ${Math.round(props.y)}px) translateX(${
           props.x > props.width / 2 ? "calc(-100% - 12px)" : "12px"

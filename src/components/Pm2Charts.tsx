@@ -1,8 +1,16 @@
-import { createMemo, createRoot, createSignal, Show } from "solid-js";
+import { createMemo, createRoot, createSignal, flush, Match, Show, Switch } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import type { AggregatedEndpoint } from "../parser";
 import { EMPTY_DAILY, EMPTY_HOURLY, analysisState } from "../store/analysisStore";
-import { formatCompact, formatDuration, formatMs, formatMsTick, formatNum } from "../utils/format";
+import {
+  formatCountAxisTick,
+  formatDuration,
+  formatMs,
+  formatMsTick,
+  formatNum,
+} from "../utils/format";
 import { LATENCY_BIN_COUNT } from "../utils/latencyBins";
+import { cn } from "../utils/cn";
 import { filteredApi, MethodBadge } from "./ApiTable";
 import { ChartCard, ChartEmpty, ChartTabs, chartColors, share } from "./charts/kit";
 import { Heatmap, type HeatmapRow } from "./charts/Heatmap";
@@ -47,8 +55,15 @@ function point(t: number, count: number, errors: number, avg: number, p95: numbe
 
 const emptyPoint = (t: number) => point(t, 0, 0, 0, 0, 0);
 
-/** Requests (successful vs ≥ 400) above latency, over the log's own time span. */
-export function Pm2TrafficChart(props: { class?: string }) {
+/** Plot height of the requests / latency timelines. */
+const PANEL_HEIGHT = 240;
+
+/** Requests (successful vs ≥ 400) or latency, over the log's own time span. */
+export function Pm2TrafficChart(props: {
+  metric: "requests" | "latency";
+  class?: string;
+  title?: JSX.Element;
+}) {
   const c = chartColors;
   const days = pm2Days;
   const first = () => (days().length > 0 ? bucketTime(days()[0]!.date)! : 0);
@@ -90,41 +105,43 @@ export function Pm2TrafficChart(props: { class?: string }) {
   });
 
   const hasData = () => data().some((p) => (p.ok ?? 0) + (p.errors ?? 0) > 0);
+  // One chart per tab: requests and latency are never drawn together.
   const panels = createMemo(() => [
-    {
-      id: "requests",
-      label: "Requests",
-      kind: "stack" as const,
-      height: 120,
-      format: formatNum,
-      tick: formatCompact,
-      totalLabel: "requests",
-      series: [
-        { key: "ok", label: "Below 400", color: c().accent.pm2 },
-        { key: "errors", label: "Errors (≥ 400)", color: c().error },
-      ],
-    },
-    {
-      id: "latency",
-      label: "Latency",
-      kind: "lines" as const,
-      height: 110,
-      format: formatMs,
-      tick: formatMsTick,
-      series: [
-        { key: "avg", label: "Avg", color: c().pct[0]! },
-        { key: "p95", label: "p95", color: c().pct[1]! },
-        { key: "p99", label: "p99", color: c().pct[2]! },
-      ],
-    },
+    props.metric === "requests"
+      ? {
+          id: "requests",
+          label: "Requests",
+          kind: "stack" as const,
+          height: PANEL_HEIGHT,
+          format: formatNum,
+          tick: formatCountAxisTick,
+          totalLabel: "requests",
+          series: [
+            { key: "ok", label: "Below 400", color: c().accent.pm2 },
+            { key: "errors", label: "Errors (≥ 400)", color: c().error },
+          ],
+        }
+      : {
+          id: "latency",
+          label: "Latency",
+          kind: "lines" as const,
+          height: PANEL_HEIGHT,
+          format: formatMs,
+          tick: formatMsTick,
+          scale: "log" as const,
+          series: [
+            { key: "avg", label: "Avg", color: c().muted },
+            { key: "p95", label: "p95", color: c().accent.pm2 },
+            { key: "p99", label: "p99", color: c().warn, dashed: true },
+          ],
+        },
   ]);
 
   return (
     <ChartCard
-      id="pm2-charts"
-      testId="pm2-traffic-chart"
+      testId={`pm2-${props.metric}-chart`}
       class={props.class}
-      title="Traffic over time"
+      title={props.title ?? "Traffic over time"}
       meta={undated() ? "by hour of day" : granularity() === "day" ? "per day" : "per hour"}
       controls={
         !undated() && canHourly() && days().length > 1 ? (
@@ -162,7 +179,7 @@ export function Pm2TrafficChart(props: { class?: string }) {
 }
 
 /** Requests per response-time bucket, summed over every endpoint matching the filters. */
-export function Pm2LatencyDistribution(props: { class?: string }) {
+export function Pm2LatencyDistribution(props: { class?: string; title?: JSX.Element }) {
   const c = chartColors;
   const bins = createMemo(() => {
     const sum = new Float64Array(LATENCY_BIN_COUNT);
@@ -181,7 +198,7 @@ export function Pm2LatencyDistribution(props: { class?: string }) {
     <ChartCard
       testId="pm2-latency-distribution"
       class={props.class}
-      title="Response time distribution"
+      title={props.title ?? "Response time distribution"}
       meta={`${formatNum(total())} requests`}
     >
       <LatencyHistogram bins={bins()} color={c().accent.pm2} unit="requests" height={232} />
@@ -212,7 +229,11 @@ function topBy<T>(rows: readonly T[], k: number, value: (row: T) => number): T[]
 }
 
 /** The endpoints that cost the most time, are slowest, or fail most; rows open the inspector. */
-export function Pm2TopEndpoints(props: { onSelect: (key: string) => void; class?: string }) {
+export function Pm2TopEndpoints(props: {
+  onSelect: (key: string) => void;
+  class?: string;
+  title?: JSX.Element;
+}) {
   const c = chartColors;
   const [by, setBy] = createSignal<RankBy>("time");
   const items = createMemo((): RankedItem[] => {
@@ -257,7 +278,7 @@ export function Pm2TopEndpoints(props: { onSelect: (key: string) => void; class?
     <ChartCard
       testId="pm2-top-endpoints"
       class={props.class}
-      title="Top endpoints"
+      title={props.title ?? "Top endpoints"}
       controls={
         <ChartTabs
           label="Rank endpoints by"
@@ -281,6 +302,7 @@ export function Pm2TopEndpoints(props: { onSelect: (key: string) => void; class?
         }
       >
         <RankedBars
+          height={232}
           items={items()}
           color={by() === "errors" ? c().error : c().accent.pm2}
           onSelect={props.onSelect}
@@ -293,7 +315,7 @@ export function Pm2TopEndpoints(props: { onSelect: (key: string) => void; class?
 type HeatBy = "count" | "errors" | "p95";
 
 /** Day × hour of day; only shown when the log spans more than one day. */
-export function Pm2Heatmap(props: { class?: string }) {
+export function Pm2Heatmap(props: { class?: string; title?: JSX.Element }) {
   const c = chartColors;
   const days = pm2Days;
   const [by, setBy] = createSignal<HeatBy>("count");
@@ -316,7 +338,7 @@ export function Pm2Heatmap(props: { class?: string }) {
     <ChartCard
       testId="pm2-heatmap"
       class={props.class}
-      title="Day × hour"
+      title={props.title ?? "Day × hour"}
       controls={
         <ChartTabs
           label="Shade cells by"
@@ -361,5 +383,83 @@ export function pm2ShowHeatmap(): boolean {
   return (
     analysisState.filters.dateFilter === "all" &&
     (analysisState.result?.dailyStats.length ?? 0) >= 3
+  );
+}
+
+type ChartTab = "requests" | "latency" | "distribution" | "top" | "heatmap";
+
+/** One chart card whose header is a tab strip; shows the picked tab's chart. */
+function TabbedChart(props: {
+  label: string;
+  tabs: { value: ChartTab; label: string }[];
+  onSelect: (key: string) => void;
+}) {
+  const [picked, setPicked] = createSignal<ChartTab | null>(null);
+  // A picked tab that is no longer offered (heatmap after picking one date) falls back.
+  const tab = (): ChartTab => {
+    const p = picked();
+    return p && props.tabs.some((t) => t.value === p) ? p : props.tabs[0]!.value;
+  };
+  let card: HTMLDivElement | undefined;
+  // Each tab is its own card, so switching rebuilds the strip; keep keyboard focus on it.
+  // Only for keyboard use: refocusing after a mouse click would draw a focus ring.
+  const pick = (value: ChartTab) => {
+    const hadFocus = card?.querySelector(":focus-visible") != null;
+    setPicked(value);
+    flush();
+    if (hadFocus) card?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus();
+  };
+  const strip = () => (
+    <ChartTabs label={props.label} mode="pm2" value={tab()} onChange={pick} options={props.tabs} />
+  );
+  return (
+    <div
+      ref={(el) => {
+        card = el;
+      }}
+    >
+      <Switch>
+        <Match when={tab() === "requests"}>
+          <Pm2TrafficChart metric="requests" title={strip()} />
+        </Match>
+        <Match when={tab() === "latency"}>
+          <Pm2TrafficChart metric="latency" title={strip()} />
+        </Match>
+        <Match when={tab() === "distribution"}>
+          <Pm2LatencyDistribution title={strip()} />
+        </Match>
+        <Match when={tab() === "top"}>
+          <Pm2TopEndpoints title={strip()} onSelect={props.onSelect} />
+        </Match>
+        <Match when={tab() === "heatmap"}>
+          <Pm2Heatmap title={strip()} />
+        </Match>
+      </Switch>
+    </div>
+  );
+}
+
+/** The PM2 charts as two normal-height tabbed cards: traffic over time, then latency. */
+export function Pm2ChartPanel(props: { onSelect: (key: string) => void; class?: string }) {
+  const timeTabs = () => {
+    const out: { value: ChartTab; label: string }[] = [
+      { value: "requests", label: "Requests" },
+      { value: "latency", label: "Latency" },
+    ];
+    if (pm2ShowHeatmap()) out.push({ value: "heatmap", label: "Day × hour" });
+    return out;
+  };
+  return (
+    <div id="pm2-charts" class={cn("flex flex-col gap-3", props.class)}>
+      <TabbedChart label="Traffic charts" tabs={timeTabs()} onSelect={props.onSelect} />
+      <TabbedChart
+        label="Latency charts"
+        tabs={[
+          { value: "distribution", label: "Distribution" },
+          { value: "top", label: "Top endpoints" },
+        ]}
+        onSelect={props.onSelect}
+      />
+    </div>
   );
 }

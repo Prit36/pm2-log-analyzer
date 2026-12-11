@@ -1,4 +1,4 @@
-import { Match, Show, Switch } from "solid-js";
+import { Match, Switch } from "solid-js";
 import { mongoState, type MongoActiveView } from "../../store/mongoStore";
 import { MongoKpiRow } from "./MongoKpiRow";
 import { MongoFilterBar } from "./MongoFilterBar";
@@ -9,6 +9,7 @@ import { MongoCharts } from "./MongoCharts";
 import { MongoDiagnosticsPanel } from "./MongoDiagnosticsPanel";
 import { MongoUserActivityPanel } from "./MongoUserActivityPanel";
 import { MongoQueryDetailModal } from "./MongoQueryDetailModal";
+import { PageHeader } from "../shell/PageHeader";
 
 const VIEW_TITLES = {
   patterns: "Query patterns",
@@ -22,16 +23,7 @@ export default function MongoDashboard() {
   return (
     <>
       <div class="mx-auto flex w-full max-w-[1600px] flex-col gap-3 px-3 pb-8 lg:px-6">
-        <div class="flex items-center justify-between gap-3 pt-4">
-          <h1 class="text-lg font-semibold tracking-tight text-slate-900 dark:text-white">
-            {VIEW_TITLES[mongoState.activeView]}
-          </h1>
-          <Show when={mongoState.isParsing}>
-            <span class="text-xs font-medium text-emerald-600 tabular-nums dark:text-emerald-400">
-              Updating… {mongoState.progress?.percent ?? 0}%
-            </span>
-          </Show>
-        </div>
+        <PageHeader mode="mongo" title={VIEW_TITLES[mongoState.activeView]} />
         <MongoKpiRow />
         <MongoFilterBar />
         <Switch>

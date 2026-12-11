@@ -9,9 +9,10 @@ import { MODE_THEME } from "../ui/theme";
 import { NginxFilterBar } from "./NginxFilterBar";
 import { NginxEndpointTable } from "./NginxEndpointTable";
 import { NginxReferrersView, NginxUserAgentsView } from "./NginxBreakdowns";
-import { NginxTimelineChart, NginxTrafficView } from "./NginxTraffic";
+import { NginxTimelineChart, NginxTrafficView, nginxHasLatency } from "./NginxTraffic";
 import { percent } from "./nginxUi";
 import { NginxFailingPanel, NginxKpiRow, NginxSlowestPanel } from "./NginxOverview";
+import { PageHeader } from "../shell/PageHeader";
 
 const NginxClientsView = lazy(() => import("./NginxClientsView"));
 
@@ -55,17 +56,19 @@ function Diagnostics(props: { result: NginxResult }) {
   );
 }
 
-type SideTab = "time" | "errors" | "slowest";
+type SideTab = "requests" | "latency" | "errors" | "slowest";
 
 function SidePanel(props: { result: NginxResult; metric: Metric }) {
-  const [selected, setSelected] = createSignal<SideTab>("time");
+  const [selected, setSelected] = createSignal<SideTab>("requests");
   const tabs = () => {
-    const out: { key: SideTab; label: string }[] = [{ key: "time", label: "Over time" }];
+    const out: { key: SideTab; label: string }[] = [{ key: "requests", label: "Requests" }];
+    if (nginxHasLatency(props.result, props.metric)) out.push({ key: "latency", label: "Latency" });
     if (props.result.failingEndpoints.length > 0) out.push({ key: "errors", label: "Most errors" });
     if (props.result.slowestEndpoints.length > 0) out.push({ key: "slowest", label: "Slowest" });
     return out;
   };
-  const tab = (): SideTab => (tabs().some((item) => item.key === selected()) ? selected() : "time");
+  const tab = (): SideTab =>
+    tabs().some((item) => item.key === selected()) ? selected() : "requests";
   const strip = () => (
     <div
       role="tablist"
@@ -100,8 +103,21 @@ function SidePanel(props: { result: NginxResult; metric: Metric }) {
       <Match when={tab() === "slowest"}>
         <NginxSlowestPanel result={props.result} metric={props.metric} title={strip()} />
       </Match>
-      <Match when={tab() === "time"}>
-        <NginxTimelineChart result={props.result} metric={props.metric} compact title={strip()} />
+      <Match when={tab() === "requests"}>
+        <NginxTimelineChart
+          result={props.result}
+          metric={props.metric}
+          view="requests"
+          title={strip()}
+        />
+      </Match>
+      <Match when={tab() === "latency"}>
+        <NginxTimelineChart
+          result={props.result}
+          metric={props.metric}
+          view="latency"
+          title={strip()}
+        />
       </Match>
     </Switch>
   );
@@ -138,16 +154,7 @@ export default function NginxDashboard(props: { result: NginxResult }) {
   const view = () => nginxState.activeView;
   return (
     <div class="mx-auto flex w-full max-w-[1600px] flex-col gap-3 px-3 pb-8 lg:px-6">
-      <div class="flex items-center justify-between gap-3 pt-4">
-        <h1 class="text-lg font-semibold tracking-tight text-slate-900 dark:text-white">
-          {VIEW_TITLES[view()]}
-        </h1>
-        <Show when={nginxState.isParsing}>
-          <span class="text-xs font-medium text-violet-600 tabular-nums dark:text-violet-400">
-            Updating… {nginxState.progress?.percent ?? 0}%
-          </span>
-        </Show>
-      </div>
+      <PageHeader mode="nginx" title={VIEW_TITLES[view()]} />
       <NginxKpiRow result={props.result} />
       <NginxFilterBar />
       <Switch>

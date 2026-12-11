@@ -23,16 +23,20 @@ export function compactNum(value: number): string {
   return compactFormat.format(value);
 }
 
-export function compactBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let value = bytes / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit++;
-  }
-  return `${Number.parseFloat(value.toFixed(value >= 10 ? 0 : 1))} ${units[unit]}`;
+const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"];
+
+/** The power of 1024 a bytes axis is laid out in: the largest one not above `max`. */
+export function bytesAxisUnit(max: number): number {
+  let unit = 1;
+  while (max >= unit * 1024 && unit < 1024 ** 4) unit *= 1024;
+  return unit;
+}
+
+/** Bytes axis tick in the axis's one unit: "0", "1 MB", "1.5 MB", "2 MB". */
+export function formatBytesAxisTick(bytes: number, _top: number, unit: number): string {
+  if (bytes === 0) return "0";
+  const name = BYTE_UNITS[Math.round(Math.log(unit) / Math.log(1024))] ?? "B";
+  return `${Number((bytes / unit).toFixed(2))} ${name}`;
 }
 
 export type StatusTone = "ok" | "redirect" | "client" | "server" | "other";

@@ -3,7 +3,13 @@ import type { JSX } from "@solidjs/web";
 import { nginxState } from "../../store/nginxStore";
 import type { NginxMetric, NginxResult, NginxTimeBucket } from "../../nginx/types";
 import type { StatusFamily } from "../../parser";
-import { formatBytes, formatCompact, formatMs, formatMsTick, formatNum } from "../../utils/format";
+import {
+  formatBytes,
+  formatCountAxisTick,
+  formatMs,
+  formatMsTick,
+  formatNum,
+} from "../../utils/format";
 import { cn } from "../../utils/cn";
 import { ariaBool } from "../../utils/aria";
 import { ChartCard, ChartEmpty, ChartTabs, chartColors, share } from "../charts/kit";
@@ -23,7 +29,8 @@ import {
 import { filterNginxStatusCode, updateNginxFilters } from "./NginxFilterBar";
 import { NginxLatencyProfile } from "./NginxOverview";
 import {
-  compactBytes,
+  bytesAxisUnit,
+  formatBytesAxisTick,
   latency,
   mutedClass,
   percent,
@@ -79,6 +86,9 @@ const familyOf = {
 function bucketLatency(bucket: NginxTimeBucket, metric: NginxMetric) {
   return metric === "request" ? bucket.requestTime : bucket.upstreamTime;
 }
+
+/** Plot height of a single timeline chart. */
+const PANEL_HEIGHT = 240;
 
 function measuredCount(result: NginxResult, metric: NginxMetric): number {
   return metric === "request"
@@ -142,68 +152,103 @@ function createTimeline(props: { result: NginxResult; metric: NginxMetric }) {
   return { data, granularity, multiDay: () => daily().length > 1, toggle };
 }
 
+export type NginxTimelineView = "requests" | "latency" | "bandwidth";
+
+/** Whether the chosen timing (request or upstream) was logged at all. */
+export function nginxHasLatency(result: NginxResult, metric: NginxMetric): boolean {
+  return measuredCount(result, metric) > 0;
+}
+
 /**
- * Requests by status class, then latency (and bandwidth), on one time axis. `compact`
- * is the overview's side panel; the Traffic view shows bandwidth too.
+ * Requests by status class, latency, or bandwidth over time: one chart at a time, never
+ * stacked together. With `view` the caller's tabs pick it (the overview's side panel);
+ * without, the card's own tab strip does (the Traffic view).
  */
 export function NginxTimelineChart(props: {
   result: NginxResult;
   metric: NginxMetric;
+  view?: NginxTimelineView;
   title?: JSX.Element;
-  compact?: boolean;
 }) {
   const c = chartColors;
   const { data, granularity, multiDay, toggle } = createTimeline(props);
-  const panels = createMemo(() => {
-    const colors = c();
-    const compact = props.compact === true;
-    const out: TimelinePanel[] = [
-      {
-        id: "requests",
-        label: "Requests",
-        kind: "stack",
-        height: compact ? 120 : 130,
-        format: formatNum,
-        tick: formatCompact,
-        totalLabel: "requests",
-        series: [
-          { key: "ok", label: "Below 400", color: colors.accent.nginx },
-          { key: "client", label: "4xx", color: colors.warn },
-          { key: "server", label: "5xx", color: colors.error },
-        ],
-      },
+  const [picked, setPicked] = createSignal<NginxTimelineView>("requests");
+  const views = () => {
+    const out: { value: NginxTimelineView; label: string }[] = [
+      { value: "requests", label: "Requests" },
     ];
-    if (measuredCount(props.result, props.metric) > 0)
-      out.push({
-        id: "latency",
-        label: props.metric === "request" ? "Request time" : "Upstream time",
-        kind: "lines",
-        height: compact ? 100 : 110,
-        format: formatMs,
-        tick: formatMsTick,
-        series: [
-          { key: "p50", label: "p50", color: colors.pct[0]! },
-          { key: "p95", label: "p95", color: colors.pct[1]! },
-          { key: "p99", label: "p99", color: colors.pct[2]! },
-        ],
-      });
-    if (!compact)
-      out.push({
+    if (nginxHasLatency(props.result, props.metric))
+      out.push({ value: "latency", label: "Latency" });
+    out.push({ value: "bandwidth", label: "Bandwidth" });
+    return out;
+  };
+  const view = (): NginxTimelineView =>
+    props.view ?? (views().some((v) => v.value === picked()) ? picked() : "requests");
+  const panels = createMemo((): TimelinePanel[] => {
+    const colors = c();
+    const v = view();
+    if (v === "requests")
+      return [
+        {
+          id: "requests",
+          label: "Requests",
+          kind: "stack",
+          height: PANEL_HEIGHT,
+          format: formatNum,
+          tick: formatCountAxisTick,
+          totalLabel: "requests",
+          series: [
+            { key: "ok", label: "Below 400", color: colors.accent.nginx },
+            { key: "client", label: "4xx", color: colors.warn },
+            { key: "server", label: "5xx", color: colors.error },
+          ],
+        },
+      ];
+    if (v === "latency")
+      return [
+        {
+          id: "latency",
+          label: props.metric === "request" ? "Request time" : "Upstream time",
+          kind: "lines",
+          height: PANEL_HEIGHT,
+          format: formatMs,
+          tick: formatMsTick,
+          scale: "log",
+          series: [
+            { key: "p50", label: "p50", color: colors.muted },
+            { key: "p95", label: "p95", color: colors.accent.nginx },
+            { key: "p99", label: "p99", color: colors.warn, dashed: true },
+          ],
+        },
+      ];
+    return [
+      {
         id: "bandwidth",
         label: "Bandwidth",
         kind: "area",
-        height: 80,
+        height: PANEL_HEIGHT,
         format: formatBytes,
-        tick: compactBytes,
+        tick: formatBytesAxisTick,
+        axisUnit: bytesAxisUnit,
         series: [{ key: "bytes", label: "Body bytes", color: colors.accent.nginx }],
-      });
-    return out;
+      },
+    ];
   });
   return (
     <ChartCard
       testId="nginx-timeline"
-      title={props.title ?? "Traffic over time"}
-      meta={props.title ? undefined : granularity() === "day" ? "per day" : "per hour"}
+      title={
+        props.title ?? (
+          <ChartTabs
+            label="Timeline"
+            mode="nginx"
+            value={view()}
+            onChange={setPicked}
+            options={views()}
+          />
+        )
+      }
+      meta={granularity() === "day" ? "per day" : "per hour"}
       controls={toggle()}
     >
       <Show

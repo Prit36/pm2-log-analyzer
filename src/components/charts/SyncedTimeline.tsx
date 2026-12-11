@@ -1,9 +1,12 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { ariaBool } from "../../utils/aria";
+import { cn } from "../../utils/cn";
 import {
   CHART_MARGIN,
-  ChartLegend,
   chartColors,
   FloatingTooltip,
+  HOVER_MOTION,
+  share,
   TooltipCard,
   X_AXIS_HEIGHT,
   type TooltipRow,
@@ -20,20 +23,36 @@ import {
 } from "./svg";
 import { DAY_MS, HOUR_MS, timeTick, timeTitle, type Granularity } from "./time";
 
-export type TimelineSeries = { key: string; label: string; color: string };
+export type TimelineSeries = {
+  key: string;
+  label: string;
+  color: string;
+  /** Draw the line dashed (an outlier series such as p99, kept apart from the others). */
+  dashed?: boolean;
+};
 
 export type TimelinePanel = {
   id: string;
   label: string;
   kind: "stack" | "lines" | "area";
   series: TimelineSeries[];
-  /** Tooltip value. */
+  /** Tooltip and legend value. */
   format: (value: number) => string;
-  /** Y-axis tick. */
-  tick: (value: number) => string;
+  /**
+   * Y-axis tick; `top` is the axis's highest tick and `unit` the divisor from `axisUnit`
+   * (1 without one), so every tick can share one unit.
+   */
+  tick: (value: number, top: number, unit: number) => string;
+  /** Divisor to lay the axis out in (1024² for MB), so ticks are round in that unit. */
+  axisUnit?: (max: number) => number;
   height: number;
-  /** Adds a total row to a stack's tooltip. */
+  /** A stack's legend leads with the range total; its tooltip with the column total. */
   totalLabel?: string;
+  /**
+   * "log" for latency lines: p50, p95 and p99 often sit orders of magnitude apart, and on a
+   * linear axis the outliers flatten everything else against zero.
+   */
+  scale?: "log";
 };
 
 export type TimelinePoint = { t: number } & { [key: string]: number | null };
@@ -43,10 +62,32 @@ type Rect = { x: number; y: number; w: number; h: number };
 const Y_WIDTH = 52;
 const BAR_GAP = 0.12;
 const MAX_BAR = 24;
+const BAR_RADIUS = 4;
+
+const seriesId = (panel: TimelinePanel, s: TimelineSeries) => `${panel.id}:${s.key}`;
+
+/** Smallest value a log axis shows (ms): below it lines rest on the axis floor. */
+const LOG_FLOOR = 1;
+
+/** Log axis ticks: powers of ten, with 2 and 5 between them when it spans under 3 decades. */
+function logTicks(lo: number, hi: number): number[] {
+  const from = Math.round(Math.log10(lo));
+  const to = Math.round(Math.log10(hi));
+  const steps = to - from < 3 ? [1, 2, 5] : [1];
+  const ticks: number[] = [];
+  for (let e = from; e <= to; e++)
+    for (const m of steps) {
+      const v = Number((m * 10 ** e).toPrecision(6));
+      if (v <= hi) ticks.push(v);
+    }
+  return ticks;
+}
 
 /**
- * Small multiples over one time axis: each panel has its own y scale, and hovering any
- * panel shows every panel's values for that period.
+ * Small multiples over one time axis: each panel has its own y scale. The legend above a
+ * panel never changes while hovering (no layout shift); the hovered period's values show in
+ * one card beside the crosshair. Clicking a series hides it and rescales its panel; arrow
+ * keys step through periods when the chart has focus.
  */
 export function SyncedTimeline(props: {
   data: TimelinePoint[];
@@ -58,11 +99,56 @@ export function SyncedTimeline(props: {
 }) {
   const size = createSize();
   const [hover, setHover] = createSignal<number | null>(null);
+  const [hidden, setHidden] = createSignal<ReadonlySet<string>>(new Set());
   const plotWidth = () => Math.max(0, size.width() - Y_WIDTH - CHART_MARGIN.right);
   const slots = createMemo(() => band(props.data.length, plotWidth(), BAR_GAP, MAX_BAR));
+  const title = () => {
+    const i = hover();
+    const point = i == null ? undefined : props.data[i];
+    if (!point) return "";
+    return props.titleFor ? props.titleFor(point.t) : timeTitle(point.t, props.granularity);
+  };
+
+  const toggle = (panel: TimelinePanel, s: TimelineSeries) => {
+    const id = seriesId(panel, s);
+    // Functional updates: Solid 2 makes a write readable only after the next flush.
+    setHidden((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      // Keep at least one series per panel on screen.
+      else if (panel.series.some((o) => o !== s && !next.has(seriesId(panel, o)))) next.add(id);
+      return next;
+    });
+  };
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    const last = props.data.length - 1;
+    if (last < 0) return;
+    let step: (i: number | null) => number | null;
+    if (e.key === "ArrowRight") step = (i) => (i == null ? 0 : Math.min(last, i + 1));
+    else if (e.key === "ArrowLeft") step = (i) => (i == null ? last : Math.max(0, i - 1));
+    else if (e.key === "Home") step = () => 0;
+    else if (e.key === "End") step = () => last;
+    else if (e.key === "Escape") step = () => null;
+    else return;
+    e.preventDefault();
+    setHover(step);
+  };
 
   return (
-    <div ref={size.ref} class="flex flex-col gap-1" onPointerLeave={() => setHover(null)}>
+    <div
+      ref={size.ref}
+      tabindex="0"
+      role="group"
+      aria-label={`${props.panels.map((p) => p.label).join(", ")} over time`}
+      class="flex flex-col gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
+      onPointerLeave={() => setHover(null)}
+      onKeyDown={onKeyDown}
+      onFocusOut={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget instanceof Node ? e.relatedTarget : null))
+          setHover(null);
+      }}
+    >
       <For each={props.panels}>
         {(panel, index) => (
           <PanelView
@@ -73,10 +159,12 @@ export function SyncedTimeline(props: {
             plotWidth={plotWidth()}
             slots={slots()}
             hover={hover()}
+            title={title()}
+            hidden={hidden()}
             onHover={setHover}
+            onToggle={(s) => toggle(panel, s)}
             granularity={props.granularity}
             multiDay={props.multiDay}
-            titleFor={props.titleFor}
           />
         )}
       </For>
@@ -92,19 +180,22 @@ function PanelView(props: {
   plotWidth: number;
   slots: ReturnType<typeof band>;
   hover: number | null;
+  title: string;
+  hidden: ReadonlySet<string>;
   onHover: (index: number | null) => void;
+  onToggle: (series: TimelineSeries) => void;
   granularity: Granularity;
   multiDay: boolean;
-  titleFor: ((t: number) => string) | undefined;
 }) {
   const c = chartColors;
   const plotHeight = () => props.panel.height - CHART_MARGIN.top - CHART_MARGIN.bottom;
   const bottom = () => CHART_MARGIN.top + plotHeight();
   const isBars = () => props.panel.kind === "stack";
+  const visible = (s: TimelineSeries) => !props.hidden.has(seriesId(props.panel, s));
 
   const geometry = createMemo(() => {
     const { panel, data, slots } = props;
-    const series = panel.series;
+    const series = panel.series.filter(visible);
     let max = 0;
     for (const point of data) {
       if (panel.kind === "stack") {
@@ -118,52 +209,136 @@ function PanelView(props: {
         }
       }
     }
-    const ticks = niceTicks(max, 4);
-    const top = ticks[ticks.length - 1]!;
     const h = plotHeight();
-    const y = (v: number) => CHART_MARGIN.top + h - (v / top) * h;
+    const unit = panel.axisUnit?.(max) ?? 1;
+    let ticks: number[];
+    let y: (v: number) => number;
+    if (panel.scale === "log" && panel.kind !== "stack" && max > LOG_FLOOR) {
+      let min = max;
+      for (const point of data)
+        for (const s of series) {
+          const v = point[s.key];
+          if (v != null && v >= LOG_FLOOR && v < min) min = v;
+        }
+      const lo = 10 ** Math.floor(Math.log10(min));
+      const hi = Math.max(lo * 10, 10 ** Math.ceil(Math.log10(max)));
+      const span = Math.log10(hi) - Math.log10(lo);
+      ticks = logTicks(lo, hi);
+      y = (v: number) =>
+        CHART_MARGIN.top + h - ((Math.log10(Math.max(v, lo)) - Math.log10(lo)) / span) * h;
+    } else {
+      ticks = unit === 1 ? niceTicks(max, 4) : niceTicks(max / unit, 4, false).map((t) => t * unit);
+      const linearTop = ticks[ticks.length - 1]!;
+      y = (v: number) => CHART_MARGIN.top + h - (v / linearTop) * h;
+    }
+    const top = ticks[ticks.length - 1]!;
     const xs = data.map((_, i) => Y_WIDTH + slots.center(i));
+    // Bars: one rect per series per column, the column's top segment rounded.
+    const rects: (Rect | null)[][] = [];
+    const topSeries: number[] = [];
     let paths: string[];
     let fills: string[] = [];
     if (panel.kind === "stack") {
-      // Round the top of each column: the highest series with a value at that point.
-      const topSeries = data.map((point) => {
-        for (let k = series.length - 1; k >= 0; k--) if ((point[series[k]!.key] ?? 0) > 0) return k;
-        return -1;
-      });
-      // Square segments, with a rounded end on each column's top segment.
+      for (const point of data) {
+        let k = series.length - 1;
+        while (k >= 0 && (point[series[k]!.key] ?? 0) <= 0) k--;
+        topSeries.push(k);
+      }
       const base = new Float64Array(data.length);
       paths = series.map((s, k) => {
+        const row: (Rect | null)[] = [];
         const square: Rect[] = [];
         const rounded: Rect[] = [];
         for (let i = 0; i < data.length; i++) {
           const v = data[i]![s.key] ?? 0;
           const y0 = base[i]!;
           base[i] = y0 + v;
-          if (v <= 0) continue;
+          if (v <= 0) {
+            row.push(null);
+            continue;
+          }
           const yTop = y(y0 + v);
           const rect = { x: Y_WIDTH + slots.x(i), y: yTop, w: slots.bar, h: y(y0) - yTop };
+          row.push(rect);
           (topSeries[i] === k ? rounded : square).push(rect);
         }
-        return barsPath(square, 0) + barsPath(rounded, 4);
+        rects.push(row);
+        return barsPath(square, 0) + barsPath(rounded, BAR_RADIUS);
       });
     } else {
-      paths = series.map((s) =>
-        linePath(
-          xs,
-          data.map((p) => (p[s.key] == null ? null : y(p[s.key]!))),
-        ),
-      );
-      if (panel.kind === "area")
-        fills = series.map((s) =>
-          areaPath(
-            xs,
-            data.map((p) => (p[s.key] == null ? null : y(p[s.key]!))),
-            bottom(),
-          ),
-        );
+      const ys = series.map((s) => data.map((p) => (p[s.key] == null ? null : y(p[s.key]!))));
+      paths = ys.map((col) => linePath(xs, col));
+      if (panel.kind === "area") fills = ys.map((col) => areaPath(xs, col, bottom()));
     }
-    return { ticks, y, xs, paths, fills };
+    return { series, ticks, top, unit, y, xs, rects, topSeries, paths, fills };
+  });
+
+  /** The hovered column, drawn over the dimmed bars at full strength. */
+  const hoverBars = createMemo(() => {
+    const i = props.hover;
+    if (i == null || !isBars()) return [];
+    const g = geometry();
+    return g.series.map((s, k) => {
+      const rect = g.rects[k]?.[i];
+      return {
+        color: s.color,
+        d: rect ? barsPath([rect], g.topSeries[i] === k ? BAR_RADIUS : 0) : "",
+      };
+    });
+  });
+
+  const point = () => (props.hover == null ? undefined : props.data[props.hover]);
+
+  /** A stack's totals over the whole range, shown in its legend; they never change on hover. */
+  const totals = createMemo(() => {
+    const values = new Map<string, number>();
+    let total = 0;
+    if (props.panel.kind === "stack")
+      for (const s of props.panel.series) {
+        let sum = 0;
+        for (const q of props.data) sum += q[s.key] ?? 0;
+        values.set(s.key, sum);
+        total += sum;
+      }
+    return { values, total };
+  });
+
+  /** The hovered period's values, listed in the order they appear on the chart, top first. */
+  const tip = createMemo(() => {
+    const p = point();
+    if (!p) return null;
+    const panel = props.panel;
+    const kind = isBars() ? ("bar" as const) : ("line" as const);
+    const shown = geometry().series;
+    let rows: TooltipRow[];
+    if (isBars()) {
+      let total = 0;
+      for (const s of panel.series) total += p[s.key] ?? 0;
+      rows = [...shown].reverse().map((s) => {
+        const v = p[s.key] ?? 0;
+        const first = s === panel.series[0];
+        return {
+          name: first || total === 0 ? s.label : `${s.label} · ${share(v, total)}`,
+          value: panel.format(v),
+          color: s.color,
+          kind,
+        };
+      });
+      if (panel.totalLabel) rows.unshift({ name: panel.totalLabel, value: panel.format(total) });
+    } else {
+      rows = [...shown]
+        .sort((a, b) => (p[b.key] ?? -1) - (p[a.key] ?? -1))
+        .map((s) => {
+          const v = p[s.key];
+          return {
+            name: s.label,
+            value: v == null ? "—" : panel.format(v),
+            color: s.color,
+            kind,
+          };
+        });
+    }
+    return { x: geometry().xs[props.hover!] ?? 0, rows };
   });
 
   const xLabels = createMemo(() => {
@@ -181,63 +356,86 @@ function PanelView(props: {
     return indices.map((i) => ({ x: Y_WIDTH + props.slots.center(i), text: tick(data[i]!.t) }));
   });
 
-  const tip = createMemo(() => {
-    const i = props.hover;
-    if (i == null) return null;
-    const point = props.data[i];
-    if (!point) return null;
-    const panel = props.panel;
-    const kind = isBars() ? "bar" : "line";
-    const rows: TooltipRow[] = [...panel.series].reverse().map((s) => {
-      const value = point[s.key];
-      return {
-        name: s.label,
-        value: value == null ? "—" : panel.format(value),
-        color: s.color,
-        kind,
-      };
-    });
-    if (panel.totalLabel) {
-      let total = 0;
-      for (const s of panel.series) total += point[s.key] ?? 0;
-      rows.unshift({ name: panel.totalLabel, value: panel.format(total) });
-    }
-    const title = props.titleFor ? props.titleFor(point.t) : timeTitle(point.t, props.granularity);
-    return { i, point, rows, title };
-  });
-
   const move = (e: PointerEvent & { currentTarget: SVGRectElement }) => {
     const box = e.currentTarget.getBoundingClientRect();
     props.onHover(props.slots.index(e.clientX - box.left));
   };
 
+  const svgHeight = () => props.panel.height + (props.last ? X_AXIS_HEIGHT : 0);
+
   return (
     <div data-testid={`timeline-${props.panel.id}`}>
-      <div class="flex flex-wrap items-center gap-x-3 gap-y-1 pr-2 pl-1.5">
-        <span class="text-[11px] font-medium text-slate-600 dark:text-slate-300">
-          {props.panel.label}
-        </span>
-        <Show when={props.panel.series.length > 1}>
-          <ChartLegend
-            items={props.panel.series.map((s) => ({
-              label: s.label,
-              color: s.color,
-              kind: isBars() ? "bar" : "line",
-            }))}
-          />
+      <div class="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1 pr-1 pl-1.5 text-xs">
+        <span class="font-semibold text-slate-700 dark:text-slate-200">{props.panel.label}</span>
+        <Show when={isBars() && props.panel.totalLabel}>
+          <span class="mr-1 font-mono-data font-semibold text-slate-900 tabular-nums dark:text-slate-100">
+            {props.panel.format(totals().total)}
+          </span>
         </Show>
+        <For each={props.panel.series}>
+          {(s, k) => {
+            const value = () => totals().values.get(s.key) ?? 0;
+            const shown = () => visible(s);
+            return (
+              <button
+                type="button"
+                aria-pressed={ariaBool(shown())}
+                title={shown() ? `Hide ${s.label}` : `Show ${s.label}`}
+                onClick={() => props.onToggle(s)}
+                class={cn(
+                  "flex items-center gap-1.5 rounded px-1 py-0.5 hover:bg-slate-100 dark:hover:bg-slate-800",
+                  !shown() && "opacity-45",
+                )}
+              >
+                <Show
+                  when={isBars()}
+                  fallback={
+                    <svg width="18" height="6" aria-hidden="true" class="shrink-0">
+                      <line
+                        x1="1"
+                        x2="17"
+                        y1="3"
+                        y2="3"
+                        stroke={s.color}
+                        stroke-width="2.5"
+                        stroke-linecap="round"
+                        stroke-dasharray={s.dashed ? "4 3" : undefined}
+                      />
+                    </svg>
+                  }
+                >
+                  <span class="size-2 shrink-0 rounded-sm" style={{ background: s.color }} />
+                </Show>
+                <span
+                  class={cn(
+                    "text-slate-600 dark:text-slate-300",
+                    !shown() && "line-through decoration-slate-400",
+                  )}
+                >
+                  {s.label}
+                </span>
+                <Show when={isBars()}>
+                  <span class="font-mono-data font-semibold text-slate-900 tabular-nums dark:text-slate-100">
+                    {props.panel.format(value())}
+                  </span>
+                  <Show when={k() > 0 && totals().total > 0}>
+                    <span class="text-slate-500 tabular-nums dark:text-slate-400">
+                      {share(value(), totals().total)}
+                    </span>
+                  </Show>
+                </Show>
+              </button>
+            );
+          }}
+        </For>
       </div>
-      <div
-        class="relative"
-        style={{ height: `${props.panel.height + (props.last ? X_AXIS_HEIGHT : 0)}px` }}
-      >
+      <div class="relative" style={{ height: `${svgHeight()}px` }}>
         <Show when={props.width > 0}>
           <svg
             width={props.width}
-            height={props.panel.height + (props.last ? X_AXIS_HEIGHT : 0)}
+            height={svgHeight()}
             class="block overflow-visible"
-            role="img"
-            aria-label={props.panel.label}
+            aria-hidden="true"
           >
             <For each={geometry().ticks}>
               {(v) => (
@@ -257,37 +455,30 @@ function PanelView(props: {
                     font-size="11"
                     fill={c().tick}
                   >
-                    {props.panel.tick(v)}
+                    {props.panel.tick(v, geometry().top, geometry().unit)}
                   </text>
                 </>
               )}
             </For>
-            <Show when={tip()}>
-              {(t) =>
-                isBars() ? (
-                  <rect
-                    x={Y_WIDTH + props.slots.x(t().i) - (props.slots.step - props.slots.bar) / 4}
-                    y={CHART_MARGIN.top}
-                    width={props.slots.bar + (props.slots.step - props.slots.bar) / 2}
-                    height={plotHeight()}
-                    fill={c().grid}
-                    opacity="0.6"
-                  />
-                ) : (
-                  <line
-                    x1={geometry().xs[t().i]}
-                    x2={geometry().xs[t().i]}
-                    y1={CHART_MARGIN.top}
-                    y2={bottom()}
-                    stroke={c().axis}
-                  />
-                )
-              }
+            <Show when={!isBars() && props.hover != null}>
+              <line
+                x1={0}
+                x2={0}
+                y1={CHART_MARGIN.top}
+                y2={bottom()}
+                stroke={c().axis}
+                class={HOVER_MOTION}
+                style={{ transform: `translateX(${geometry().xs[props.hover!] ?? 0}px)` }}
+              />
             </Show>
-            <For each={props.panel.series}>
+            <For each={geometry().series}>
               {(s, k) =>
                 isBars() ? (
-                  <path d={geometry().paths[k()]} fill={s.color} />
+                  <path
+                    d={geometry().paths[k()]}
+                    fill={s.color}
+                    opacity={props.hover == null ? 1 : 0.35}
+                  />
                 ) : (
                   <>
                     <Show when={props.panel.kind === "area"}>
@@ -298,16 +489,17 @@ function PanelView(props: {
                       fill="none"
                       stroke={s.color}
                       stroke-width="2"
+                      stroke-dasharray={s.dashed ? "6 4" : undefined}
                       stroke-linecap="round"
                       stroke-linejoin="round"
                     />
                     <Show when={props.data.length <= 2}>
                       <For each={props.data}>
-                        {(point, i) => (
-                          <Show when={point[s.key] != null}>
+                        {(p, i) => (
+                          <Show when={p[s.key] != null}>
                             <circle
                               cx={geometry().xs[i()]}
-                              cy={geometry().y(point[s.key] ?? 0)}
+                              cy={geometry().y(p[s.key] ?? 0)}
                               r="4"
                               fill={s.color}
                               stroke={c().surface}
@@ -321,18 +513,23 @@ function PanelView(props: {
                 )
               }
             </For>
-            <Show when={!isBars() && tip()}>
-              {(t) => (
-                <For each={props.panel.series}>
+            <For each={hoverBars()}>{(bar) => <path d={bar.d} fill={bar.color} />}</For>
+            <Show when={!isBars() && point()}>
+              {(p) => (
+                <For each={geometry().series}>
                   {(s) => (
-                    <Show when={t().point[s.key] != null}>
+                    <Show when={p()[s.key] != null}>
                       <circle
-                        cx={geometry().xs[t().i]}
-                        cy={geometry().y(t().point[s.key] ?? 0)}
+                        cx={0}
+                        cy={0}
                         r="4"
                         fill={s.color}
                         stroke={c().surface}
                         stroke-width="2"
+                        class={HOVER_MOTION}
+                        style={{
+                          transform: `translate(${geometry().xs[props.hover!] ?? 0}px, ${geometry().y(p()[s.key] ?? 0)}px)`,
+                        }}
                       />
                     </Show>
                   )}
@@ -374,8 +571,8 @@ function PanelView(props: {
           </svg>
           <Show when={tip()}>
             {(t) => (
-              <FloatingTooltip x={geometry().xs[t().i] ?? 0} y={4} width={props.width}>
-                <TooltipCard title={t().title} rows={t().rows} />
+              <FloatingTooltip x={t().x} y={CHART_MARGIN.top} width={props.width}>
+                <TooltipCard title={props.title} rows={t().rows} />
               </FloatingTooltip>
             )}
           </Show>

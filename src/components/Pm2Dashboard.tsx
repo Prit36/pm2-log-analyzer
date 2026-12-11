@@ -4,15 +4,10 @@ import { KpiRow } from "./KpiRow";
 import { FilterBar } from "./FilterBar";
 import { ApiTable, filteredApi } from "./ApiTable";
 import { EndpointInspector } from "./EndpointInspector";
-import {
-  Pm2Heatmap,
-  Pm2LatencyDistribution,
-  Pm2TopEndpoints,
-  Pm2TrafficChart,
-  pm2ShowHeatmap,
-} from "./Pm2Charts";
+import { Pm2ChartPanel } from "./Pm2Charts";
 import { CronTable } from "./CronTable";
 import { SkippedDisclosure } from "./SkippedDisclosure";
+import { PageHeader } from "./shell/PageHeader";
 
 export default function Pm2Dashboard() {
   const [selectedKey, setSelectedKey] = createSignal<string | null>(null);
@@ -27,30 +22,14 @@ export default function Pm2Dashboard() {
 
   return (
     <div class="mx-auto flex w-full max-w-[1600px] flex-col gap-3 px-3 pb-8 lg:px-6">
-      <div class="flex items-center justify-between gap-3 pt-4">
-        <h1 class="text-lg font-semibold tracking-tight text-slate-900 dark:text-white">
-          API latency
-        </h1>
-        <Show when={analysisState.isParsing}>
-          <span class="text-xs font-medium text-blue-600 tabular-nums dark:text-blue-400">
-            Updating… {analysisState.progress?.percent ?? 0}%
-          </span>
-        </Show>
-      </div>
+      <PageHeader mode="pm2" title="API latency" />
       <KpiRow />
       <FilterBar />
-      <div class="grid gap-3 xl:grid-cols-3">
-        <Pm2TrafficChart class="xl:col-span-2" />
-        <Pm2LatencyDistribution />
-      </div>
-      <Show when={pm2ShowHeatmap()}>
-        <Pm2Heatmap />
-      </Show>
-      <div class="grid items-start gap-3 xl:grid-cols-3">
-        <div class="min-w-0 xl:col-span-2">
+      <div class="grid items-start gap-3 2xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <div class="min-w-0">
           <ApiTable selectedKey={selectedKey()} onSelect={setSelectedKey} />
         </div>
-        <Pm2TopEndpoints onSelect={setSelectedKey} class="xl:col-span-1" />
+        <Pm2ChartPanel onSelect={setSelectedKey} class="min-w-0 scroll-mt-20" />
       </div>
       <Show when={hasCron()}>
         <CronTable />

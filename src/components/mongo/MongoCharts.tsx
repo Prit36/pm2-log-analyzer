@@ -3,6 +3,7 @@ import type { MongoQueryPattern, MongoTimelineBucket } from "../../mongo/types";
 import { mongoState, mongoStore } from "../../store/mongoStore";
 import {
   formatCompact,
+  formatCountAxisTick,
   formatDuration,
   formatMs,
   formatMsTick,
@@ -100,38 +101,53 @@ export function MongoTimelineChart(props: { class?: string }) {
       emptyPoint,
     ),
   );
+  // One chart at a time: counts and durations are never stacked together.
+  const [view, setView] = createSignal<"queries" | "duration">("queries");
   const panels = createMemo(() => [
-    {
-      id: "queries",
-      label: "Slow queries",
-      kind: "stack" as const,
-      height: 120,
-      format: formatNum,
-      tick: formatCompact,
-      totalLabel: "slow queries",
-      series: [
-        { key: "indexed", label: "Indexed", color: c().indexed },
-        { key: "collscan", label: "COLLSCAN", color: c().collscan },
-      ],
-    },
-    {
-      id: "duration",
-      label: "Duration",
-      kind: "lines" as const,
-      height: 110,
-      format: formatMs,
-      tick: formatMsTick,
-      series: [
-        { key: "avg", label: "Avg", color: c().pct[0]! },
-        { key: "p95", label: "p95", color: c().pct[2]! },
-      ],
-    },
+    view() === "queries"
+      ? {
+          id: "queries",
+          label: "Slow queries",
+          kind: "stack" as const,
+          height: 240,
+          format: formatNum,
+          tick: formatCountAxisTick,
+          totalLabel: "slow queries",
+          series: [
+            { key: "indexed", label: "Indexed", color: c().indexed },
+            { key: "collscan", label: "COLLSCAN", color: c().collscan },
+          ],
+        }
+      : {
+          id: "duration",
+          label: "Duration",
+          kind: "lines" as const,
+          height: 240,
+          format: formatMs,
+          tick: formatMsTick,
+          scale: "log" as const,
+          series: [
+            { key: "avg", label: "Avg", color: c().muted },
+            { key: "p95", label: "p95", color: c().accent.mongo },
+          ],
+        },
   ]);
   return (
     <ChartCard
       testId="mongo-latency-chart"
       class={props.class}
-      title="Slow queries over time"
+      title={
+        <ChartTabs
+          label="Timeline"
+          mode="mongo"
+          value={view()}
+          onChange={setView}
+          options={[
+            { value: "queries", label: "Slow queries" },
+            { value: "duration", label: "Duration" },
+          ]}
+        />
+      }
       meta={`per ${granularity()} · UTC`}
       controls={
         canHourly() && daily().length > 1 ? (

@@ -18,7 +18,7 @@ export function NginxAppView() {
         <Welcome
           mode="nginx"
           title="Nginx access logs"
-          formats="Combined-format access logs, optionally with rt= and urt= timings, as plain files or archives. Rotated and gzipped logs can be dropped together."
+          formats="Combined-format access logs, optionally with rt= and urt= timings, as plain files or archives. Rotated and gzipped logs can be dropped together. Everything is parsed on this device."
           example={NGINX_EXAMPLE}
           panels={["Endpoints", "Requests over time"]}
         />

@@ -18,7 +18,7 @@ export function MongoAppView() {
         <Welcome
           mode="mongo"
           title="MongoDB slow queries"
-          formats="mongod JSON logs (4.4 and later) as .log or .json, or archives of them. Slow-query lines are grouped into query shapes with index suggestions."
+          formats="mongod JSON logs (4.4 and later) as .log or .json, or archives of them. Slow-query lines are grouped into query shapes with index suggestions. Everything is parsed on this device."
           example={MONGO_EXAMPLE}
           panels={["Query patterns", "Slow queries over time"]}
         />
