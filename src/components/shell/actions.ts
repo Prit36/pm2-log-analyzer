@@ -5,17 +5,19 @@ import { nginxStore } from "../../store/nginxStore";
 import { cancel as cancelPm2, clear as clearPm2, parseText } from "../../hooks/useParserWorker";
 import { cancelMongo, clearMongo, parseMongoText } from "../../hooks/useMongoParserWorker";
 import { cancelNginx, clearNginx, parseNginxText } from "../../hooks/useNginxParserWorker";
-import { filterValidFiles, handleLogFilesUpload } from "../../utils/zipExtractor";
 import { isTauri } from "../../utils/platform";
 import {
   handleNativePathsUpload,
   pickNativeDirectory,
   pickNativeFiles,
 } from "../../services/nativeBridge";
-import { exportSpreadsheetData } from "../../utils/exportSpreadsheet";
-import { exportMongoSpreadsheet } from "../../mongo/mongoExport";
-import { exportNginxSpreadsheet } from "../../nginx/exportNginx";
 import { formatBytes } from "../../utils/format";
+import { whenIdle } from "../../utils/idle";
+
+// The browser upload pipeline (and its extraction worker pool) loads on demand; on the web
+// it is fetched at idle so a drop never waits for it. Tauri ingests natively and never needs it.
+const loadUploader = () => import("../../utils/zipExtractor");
+if (!isTauri()) whenIdle(() => void loadUploader());
 
 export type UploadMode = "replace" | "append";
 
@@ -47,6 +49,7 @@ export async function uploadFiles(
   mode: UploadMode,
   allowUnknownFiles = true,
 ): Promise<void> {
+  const { filterValidFiles, handleLogFilesUpload } = await loadUploader();
   const valid = filterValidFiles(files, allowUnknownFiles);
   if (valid.length === 0) {
     toast("Choose log, text or archive files (.log, .txt, .json, .gz, .zip, .rar, .7z, .tar)");
@@ -145,12 +148,19 @@ export function clearMode(mode: AppMode) {
   else clearNginx();
 }
 
-export function exportMode(mode: AppMode) {
-  if (mode === "pm2") void exportSpreadsheetData();
-  else if (mode === "mongo") {
+export async function exportMode(mode: AppMode) {
+  if (mode === "pm2") {
+    const { exportSpreadsheetData } = await import("../../utils/exportSpreadsheet");
+    await exportSpreadsheetData();
+  } else if (mode === "mongo") {
     const result = mongoStore.getState().result;
-    if (result) void exportMongoSpreadsheet(result);
-  } else void exportNginxSpreadsheet();
+    if (!result) return;
+    const { exportMongoSpreadsheet } = await import("../../mongo/mongoExport");
+    await exportMongoSpreadsheet(result);
+  } else {
+    const { exportNginxSpreadsheet } = await import("../../nginx/exportNginx");
+    await exportNginxSpreadsheet();
+  }
 }
 
 export function scrollToSection(id: string) {

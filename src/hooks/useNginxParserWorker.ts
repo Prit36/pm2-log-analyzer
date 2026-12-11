@@ -8,6 +8,7 @@ import type { NginxFilters, NginxResult } from "../nginx/types";
 import type { NginxSource } from "../store/nginxStore";
 import { nginxStore } from "../store/nginxStore";
 import { isTauri } from "../utils/platform";
+import { whenIdle } from "../utils/idle";
 import {
   cancelNginxNative,
   clearNginxNative,
@@ -332,4 +333,6 @@ export function clearNginx(): void {
   clearAnalysis();
 }
 
-getWorker();
+// Prewarm after first paint so the worker script fetch and Wasm compile stay off the load
+// path. Tauri parses natively, so its workers are created only if a browser path needs them.
+if (!isTauri()) whenIdle(() => getWorker());

@@ -54,46 +54,47 @@ export function formatRate(rate: number): string {
 }
 
 export type FilteredApi = {
-  /** Every endpoint matching the filters, in table order. */
+  /** Every endpoint matching the filters, in result order (the table sorts separately). */
   all: AggregatedEndpoint[];
   matchedEndpoints: number;
   matchedRequests: number;
 };
 
 /**
- * Endpoints after the client-side filters and sort, shared by the table, the charts and
- * the filter bar. Only the fields it reads re-run it; `topN` slices it separately.
+ * Endpoints after the client-side filters, shared by the table, the charts and the filter
+ * bar. Sorting is a separate memo, so a sort re-runs only the table, not the chart aggregates.
  */
 export const filteredApi = createRoot(() => {
   const inputs = createMemo(
     () => {
       const f = analysisState.filters;
-      return {
-        api: analysisState.result?.api ?? EMPTY_API,
-        methods: f.methods,
-        query: f.query,
-        sortKey: f.sortKey,
-        sortDir: f.sortDir,
-      };
+      return { api: analysisState.result?.api ?? EMPTY_API, methods: f.methods, query: f.query };
     },
     { equals: shallowEqual },
   );
   return createMemo((): FilteredApi => {
-    const { api, methods, query, sortKey, sortDir } = inputs();
+    const { api, methods, query } = inputs();
     const filtered = filterApiEndpoints(api, methods, query);
     let matchedRequests = 0;
     for (const row of filtered) matchedRequests += row.count;
-    return {
-      all: sortApiEndpoints(filtered, sortKey, sortDir),
-      matchedEndpoints: filtered.length,
-      matchedRequests,
-    };
+    return { all: filtered, matchedEndpoints: filtered.length, matchedRequests };
   });
 });
 
-/** The first `topN` of the filtered endpoints: the rows the table shows. */
+/** The filtered endpoints in table order. */
+export const sortedApi = createRoot(() =>
+  createMemo(() =>
+    sortApiEndpoints(
+      filteredApi().all,
+      analysisState.filters.sortKey,
+      analysisState.filters.sortDir,
+    ),
+  ),
+);
+
+/** The first `topN` of the sorted endpoints: the rows the table shows. */
 export const apiTableRows = createRoot(() =>
-  createMemo(() => filteredApi().all.slice(0, analysisState.filters.topN)),
+  createMemo(() => sortedApi().slice(0, analysisState.filters.topN)),
 );
 
 function SortHeader(props: { label: string; colKey: ApiSortKey; align?: "left" | "right" }) {

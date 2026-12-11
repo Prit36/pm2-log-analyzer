@@ -28,19 +28,23 @@ export function sortApiEndpoints(
   });
 }
 
+/** Case-insensitive match on the key (`method + " " + path`, so a path match is a key match):
+ * one regex test per row instead of lowercasing every endpoint on each keystroke. */
 export function filterApiEndpoints(
   rows: AggregatedEndpoint[],
   methods: string[],
   query: string,
 ): AggregatedEndpoint[] {
   const methodSet = methods.length > 0 ? new Set(methods) : null;
-  const q = query.trim().toLowerCase();
-  let result = rows;
-  if (methodSet) result = result.filter((r) => methodSet.has(r.method));
-  if (q)
-    result = result.filter(
-      (r) => r.path.toLowerCase().includes(q) || r.key.toLowerCase().includes(q),
-    );
+  const q = query.trim();
+  if (!methodSet && !q) return rows;
+  const pattern = q ? new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") : null;
+  const result: AggregatedEndpoint[] = [];
+  for (const r of rows) {
+    if (methodSet && !methodSet.has(r.method)) continue;
+    if (pattern && !pattern.test(r.key)) continue;
+    result.push(r);
+  }
   return result;
 }
 

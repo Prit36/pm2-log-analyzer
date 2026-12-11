@@ -44,6 +44,8 @@ export function createSize(): ElementSize {
     ref: (el) => {
       target = el;
       listeners.set(el, (w, h) => {
+        // A hidden mode view reports 0×0; keep the last size so nothing re-lays out for it.
+        if (w === 0 && h === 0) return;
         setWidth(Math.round(w));
         setHeight(Math.round(h));
       });

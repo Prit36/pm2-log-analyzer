@@ -40,7 +40,8 @@ window.addEventListener("keydown", (e: KeyboardEvent) => {
   )
     return;
   const input = document.querySelector<HTMLInputElement>("input[data-filter-search]");
-  if (input) {
+  // The PM2 view stays mounted (hidden) while another mode is shown.
+  if (input && input.offsetParent !== null) {
     e.preventDefault();
     input.focus();
   }

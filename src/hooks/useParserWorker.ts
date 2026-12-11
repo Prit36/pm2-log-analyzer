@@ -7,6 +7,7 @@ import type {
 import LogParserWorker from "../workers/logParserWorker.ts?worker";
 import { analysisStore, workerParseOptions } from "../store/analysisStore";
 import { isTauri } from "../utils/platform";
+import { whenIdle } from "../utils/idle";
 import { apiFromColumns } from "../wasm/decodePartial";
 import { clearNative, isNativePm2Active, reaggregatePm2Native } from "../services/nativeBridge";
 
@@ -327,4 +328,6 @@ export function clear(): void {
   clearAnalysis();
 }
 
-getOrCreateWorker();
+// Prewarm after first paint so the worker script fetch and Wasm compile stay off the load
+// path. Tauri parses natively, so its workers are created only if a browser path needs them.
+if (!isTauri()) whenIdle(() => getOrCreateWorker());

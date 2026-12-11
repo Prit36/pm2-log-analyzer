@@ -2,6 +2,7 @@ import type { MongoWorkerMessage, MongoWorkerResponse } from "../workers/mongoPa
 import MongoParserWorker from "../workers/mongoParserWorker.ts?worker";
 import { mongoStore } from "../store/mongoStore";
 import { isTauri } from "../utils/platform";
+import { whenIdle } from "../utils/idle";
 import { clearNative, isNativeMongoActive, reaggregateMongoNative } from "../services/nativeBridge";
 
 export type MongoBench = {
@@ -316,5 +317,6 @@ export function clearMongo(): void {
   clearAnalysis();
 }
 
-// Pre-initialize worker singleton
-getOrCreateMongoWorker();
+// Prewarm after first paint so the worker script fetch and Wasm compile stay off the load
+// path. Tauri parses natively, so its workers are created only if a browser path needs them.
+if (!isTauri()) whenIdle(() => getOrCreateMongoWorker());

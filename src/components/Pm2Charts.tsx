@@ -191,6 +191,26 @@ export function Pm2LatencyDistribution(props: { class?: string }) {
 
 type RankBy = "time" | "p95" | "errors";
 
+/** The `k` rows with the largest positive `value`, largest first, ties in input order: the
+ * same as filter + stable sort + slice, without sorting every endpoint. */
+function topBy<T>(rows: readonly T[], k: number, value: (row: T) => number): T[] {
+  const top: T[] = [];
+  const values: number[] = [];
+  for (const row of rows) {
+    const v = value(row);
+    if (!(v > 0) || (top.length === k && v <= values[k - 1]!)) continue;
+    let i = top.length;
+    while (i > 0 && values[i - 1]! < v) i--;
+    top.splice(i, 0, row);
+    values.splice(i, 0, v);
+    if (top.length > k) {
+      top.pop();
+      values.pop();
+    }
+  }
+  return top;
+}
+
 /** The endpoints that cost the most time, are slowest, or fail most; rows open the inspector. */
 export function Pm2TopEndpoints(props: { onSelect: (key: string) => void; class?: string }) {
   const c = chartColors;
@@ -206,35 +226,31 @@ export function Pm2TopEndpoints(props: { onSelect: (key: string) => void; class?
     }
     const value = (r: AggregatedEndpoint) =>
       rank === "time" ? r.count * r.avgMs : rank === "p95" ? r.p95Ms : r.errorCount;
-    return rows
-      .filter((r) => value(r) > 0)
-      .sort((a, b) => value(b) - value(a))
-      .slice(0, TOP_COUNT)
-      .map((r) => ({
-        key: r.key,
-        title: `${r.method} ${r.path}`,
-        value: value(r),
-        label: (
-          <>
-            <MethodBadge method={r.method} />
-            <span class="min-w-0 truncate font-mono-data text-[12px] text-slate-800 [direction:rtl] dark:text-slate-200">
-              <bdi>{r.path}</bdi>
-            </span>
-          </>
-        ),
-        display:
-          rank === "time"
-            ? share(value(r), totalTime)
-            : rank === "p95"
-              ? formatMs(r.p95Ms)
-              : formatNum(r.errorCount),
-        detail:
-          rank === "time"
-            ? `${formatDuration(value(r))} · ${formatNum(r.count)} req`
-            : rank === "p95"
-              ? `p99 ${formatMs(r.p99Ms)} · ${formatNum(r.count)} req`
-              : `${share(r.errorCount, r.count)} of ${formatNum(r.count)} · ${share(r.errorCount, totalErrors)} of errors`,
-      }));
+    return topBy(rows, TOP_COUNT, value).map((r) => ({
+      key: r.key,
+      title: `${r.method} ${r.path}`,
+      value: value(r),
+      label: (
+        <>
+          <MethodBadge method={r.method} />
+          <span class="min-w-0 truncate font-mono-data text-[12px] text-slate-800 [direction:rtl] dark:text-slate-200">
+            <bdi>{r.path}</bdi>
+          </span>
+        </>
+      ),
+      display:
+        rank === "time"
+          ? share(value(r), totalTime)
+          : rank === "p95"
+            ? formatMs(r.p95Ms)
+            : formatNum(r.errorCount),
+      detail:
+        rank === "time"
+          ? `${formatDuration(value(r))} · ${formatNum(r.count)} req`
+          : rank === "p95"
+            ? `p99 ${formatMs(r.p99Ms)} · ${formatNum(r.count)} req`
+            : `${share(r.errorCount, r.count)} of ${formatNum(r.count)} · ${share(r.errorCount, totalErrors)} of errors`,
+    }));
   });
 
   return (

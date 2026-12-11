@@ -1,5 +1,6 @@
-import { createSignal, Match, Show, Switch } from "solid-js";
-import { appModeState } from "./store/appModeStore";
+import { createSignal, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { appModeState, type AppMode } from "./store/appModeStore";
 import { isTauri } from "./utils/platform";
 import { Sidebar } from "./components/shell/Sidebar";
 import {
@@ -12,6 +13,22 @@ import {
 import { Pm2AppView } from "./components/Pm2AppView";
 import { MongoAppView } from "./components/mongo/MongoAppView";
 import { NginxAppView } from "./components/nginx/NginxAppView";
+
+/**
+ * Mounts a mode view the first time it is shown and then only hides it, so switching back is a
+ * style change instead of rebuilding the dashboard (and its filters, tabs and selection stay).
+ */
+function KeepAlive(props: { mode: AppMode; children: JSX.Element }) {
+  const active = () => appModeState.mode === props.mode;
+  let seen = false;
+  return (
+    <Show when={(seen ||= active())}>
+      <div class="contents" hidden={!active()}>
+        {props.children}
+      </div>
+    </Show>
+  );
+}
 
 export function App() {
   const [navOpen, setNavOpen] = createSignal(false);
@@ -31,17 +48,15 @@ export function App() {
       <div class="flex min-w-0 flex-1 flex-col">
         <MobileBar onMenu={() => setNavOpen(true)} />
         <main id="main" class="min-h-0 flex-1 overflow-y-auto">
-          <Switch>
-            <Match when={appModeState.mode === "mongo"}>
-              <MongoAppView />
-            </Match>
-            <Match when={appModeState.mode === "nginx"}>
-              <NginxAppView />
-            </Match>
-            <Match when={appModeState.mode === "pm2"}>
-              <Pm2AppView />
-            </Match>
-          </Switch>
+          <KeepAlive mode="pm2">
+            <Pm2AppView />
+          </KeepAlive>
+          <KeepAlive mode="mongo">
+            <MongoAppView />
+          </KeepAlive>
+          <KeepAlive mode="nginx">
+            <NginxAppView />
+          </KeepAlive>
         </main>
       </div>
       <Show when={dragging()}>

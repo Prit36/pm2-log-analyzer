@@ -291,7 +291,7 @@ function SourceCard() {
         <button
           type="button"
           disabled={info().isParsing}
-          onClick={() => exportMode(mode())}
+          onClick={() => void exportMode(mode())}
           class={cn(buttonClass, "mt-1.5 w-full")}
         >
           <Download class="size-4" aria-hidden="true" />
