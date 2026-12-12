@@ -36,6 +36,7 @@ dependencies = [
  "hashbrown",
  "libdeflater",
  "liblzma",
+ "memchr",
  "memmap2",
  "mongo-core",
  "nginx-core",
@@ -49,7 +50,6 @@ dependencies = [
  "unrar-rs",
  "webview2-com",
  "windows",
- "zlib-rs",
 ]
 
 [[package]]

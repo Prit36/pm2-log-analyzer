@@ -1,4 +1,7 @@
 use std::borrow::Cow;
+use std::io::Read;
+
+use rayon::prelude::*;
 
 #[derive(Debug, Clone)]
 pub struct ZipEntryMeta {
@@ -202,14 +205,34 @@ pub fn extract_zip_entry<'a>(
     Ok(decompressed)
 }
 
-/// The CRC-32 and size (mod 2^32) of a GZIP stream's decompressed bytes, read
-/// from its 8-byte trailer without inflating anything.
+/// The CRC-32 and size (mod 2^32) of a GZIP file's decompressed bytes, read from
+/// its 8-byte trailer without inflating anything. `None` when the file joins
+/// several members, whose last trailer describes the last member only.
 pub fn gzip_trailer(gz_bytes: &[u8]) -> Option<(u32, u64)> {
-    if gz_bytes.len() < 18 || !gz_bytes.starts_with(&[0x1f, 0x8b]) {
+    if gz_bytes.len() < 18 || !gz_bytes.starts_with(&[0x1f, 0x8b]) || has_later_member(gz_bytes) {
         return None;
     }
     let trailer = &gz_bytes[gz_bytes.len() - 8..];
     Some((little_endian_u32(trailer, 0), u64::from(little_endian_u32(trailer, 4))))
+}
+
+/// Whether another GZIP member header follows the first one. Compressed data matches
+/// all the checked header fields by chance about once in 200 GB. Runs on all threads,
+/// because this is often the first read of a memory-mapped file.
+fn has_later_member(gz_bytes: &[u8]) -> bool {
+    const BLOCK: usize = 1024 * 1024;
+    let rest = &gz_bytes[1..];
+    (0..rest.len().div_ceil(BLOCK)).into_par_iter().any(|block| {
+        let start = block * BLOCK;
+        // A header starting in this block may end in the next one.
+        let bytes = &rest[start..rest.len().min(start + BLOCK + 9)];
+        memchr::memmem::find_iter(bytes, b"\x1f\x8b\x08").any(|at| {
+            // Flags, then 4 bytes of time, extra flags and the operating system.
+            bytes[at..].get(3..10).is_some_and(|header| {
+                header[0] < 0x20 && matches!(header[5], 0 | 2 | 4) && matches!(header[6], 0..=13 | 255)
+            })
+        })
+    })
 }
 
 /// The raw deflate stream between a GZIP member's header and its 8-byte trailer.
@@ -235,74 +258,45 @@ fn gzip_deflate_body(gz_bytes: &[u8]) -> Option<&[u8]> {
     gz_bytes.get(pos..gz_bytes.len() - 8)
 }
 
-/// Decompress GZIP byte stream into output buffer.
+/// Decompress every member of a GZIP file into `output`.
 pub fn decompress_gzip(gz_bytes: &[u8], output: &mut Vec<u8>) -> Result<(), String> {
-    if gz_bytes.len() < 10 {
-        return Err("GZIP buffer too small".into());
-    }
+    const MAX_OUTPUT: u64 = 2 * 1024 * 1024 * 1024;
 
-    let n = gz_bytes.len();
-    let isize = u32::from_le_bytes([
-        gz_bytes[n - 4],
-        gz_bytes[n - 3],
-        gz_bytes[n - 2],
-        gz_bytes[n - 1],
-    ]) as usize;
-
-    // A single-member stream decodes to exactly the trailer's size. libdeflate is faster
-    // than zlib-rs on log data, and `vec!` zeroes lazily, so the buffer costs nothing
-    // up front. Any other outcome (multi-member, wrapped size) takes the zlib-rs path.
-    if isize > 0 && isize < 2 * 1024 * 1024 * 1024 {
-        let crc = little_endian_u32(gz_bytes, n - 8);
+    // A single member decodes to exactly the trailer's size. libdeflate is faster than
+    // zlib-rs on log data, and `vec!` zeroes lazily, so the buffer costs nothing up front.
+    if let Some((crc, size)) = gzip_trailer(gz_bytes).filter(|&(_, size)| size > 0 && size < MAX_OUTPUT) {
+        let size = size as usize;
         if let Some(out) = gzip_deflate_body(gz_bytes)
-            .and_then(|body| crate::par_inflate::inflate_verified(body, isize, crc))
+            .and_then(|body| crate::par_inflate::inflate_verified(body, size, crc))
         {
             *output = out;
             return Ok(());
         }
-        *output = vec![0u8; isize];
+        *output = vec![0u8; size];
         let mut decompressor = libdeflater::Decompressor::new();
-        if matches!(decompressor.gzip_decompress(gz_bytes, output), Ok(len) if len == isize) {
+        if matches!(decompressor.gzip_decompress(gz_bytes, output), Ok(len) if len == size) {
             return Ok(());
         }
     }
 
-    let mut target_size = if isize > 0 && isize < 2 * 1024 * 1024 * 1024 {
-        isize
-    } else {
-        gz_bytes.len().saturating_mul(4).max(64 * 1024)
-    };
-
-    let config = zlib_rs::InflateConfig { window_bits: 31 };
-
-    for _ in 0..10 {
-        output.clear();
-        output.reserve_exact(target_size);
-        let dest = unsafe {
-            core::slice::from_raw_parts_mut(
-                output.as_mut_ptr() as *mut core::mem::MaybeUninit<u8>,
-                target_size,
-            )
-        };
-        let (slice, rc) = zlib_rs::inflate::uncompress(dest, gz_bytes, config);
-        match rc {
-            zlib_rs::ReturnCode::Ok | zlib_rs::ReturnCode::StreamEnd => {
-                let actual_len = slice.len();
-                unsafe { output.set_len(actual_len) };
-                return Ok(());
-            }
-            zlib_rs::ReturnCode::BufError => {
-                target_size = target_size.saturating_mul(2);
-                if target_size > 2 * 1024 * 1024 * 1024 {
-                    return Err("Decompressed GZIP size exceeds 2GB limit".into());
-                }
-            }
-            err => {
-                return Err(format!("GZIP decompression failed: {:?}", err));
-            }
+    output.clear();
+    let mut rest = gz_bytes;
+    loop {
+        let mut member = flate2::bufread::GzDecoder::new(rest);
+        let room = MAX_OUTPUT - output.len() as u64;
+        let written = member
+            .by_ref()
+            .take(room + 1)
+            .read_to_end(output)
+            .map_err(|error| format!("GZIP decompression failed: {error}"))?;
+        if written as u64 > room {
+            return Err("Decompressed GZIP size exceeds 2GB limit".into());
+        }
+        rest = member.into_inner();
+        // Like gzip itself, ignore padding or other bytes after the last member.
+        if !rest.starts_with(&[0x1f, 0x8b]) {
+            return Ok(());
         }
     }
-
-    Err("GZIP decompression buffer exceeded retry limit".into())
 }
 

@@ -141,24 +141,33 @@ fn decompress_gzip_internal(gz_bytes: &[u8], output: &mut Vec<u8>) -> Result<(),
         gz_bytes.len().saturating_mul(4).max(64 * 1024)
     };
 
-    for _ in 0..10 {
-        output.clear();
-        output.resize(target_size, 0);
-        let mut decoder = sirocco::inflate::Decoder::new(sirocco::Format::Gzip);
+    output.clear();
+    output.resize(target_size, 0);
+    let mut decoder = sirocco::inflate::Decoder::new(sirocco::Format::Gzip);
+    // Read and written so far, and where the current member's output starts.
+    let (mut consumed, mut written, mut base) = (0, 0, 0);
+    loop {
         let progress = decoder
-            .decompress(gz_bytes, output, true)
+            .decompress(&gz_bytes[consumed..], &mut output[base..], true)
             .map_err(|_| "Gzip decompression failed")?;
+        consumed += progress.consumed;
+        written += progress.output.len();
         if progress.done {
-            let actual_len = progress.output.len();
-            output.truncate(actual_len);
-            return Ok(());
+            // Like gzip itself, ignore padding or other bytes after the last member.
+            if !gz_bytes[consumed..].starts_with(&[0x1f, 0x8b]) {
+                output.truncate(written);
+                return Ok(());
+            }
+            base = written;
         }
-        target_size = target_size.saturating_mul(2);
-        if target_size > 2 * 1024 * 1024 * 1024 {
-            return Err("Decompressed size exceeds 2GB limit");
+        if written == output.len() {
+            target_size = target_size.saturating_mul(2);
+            if target_size > 2 * 1024 * 1024 * 1024 {
+                return Err("Decompressed size exceeds 2GB limit");
+            }
+            output.resize(target_size, 0);
         }
     }
-    Err("Gzip decompression buffer exceeded retry limit")
 }
 
 /// Zero-copy fast streaming decompressor for worker threads
@@ -275,12 +284,17 @@ pub struct InflateStream {
     capacity: usize,
     window_start: usize,
     out_len: usize,
+    gzip: bool,
+    /// Where the current gzip member's output starts in `buffer`.
+    member_start: usize,
+    /// A gzip member ended, and the next input byte tells whether another follows.
+    member_ended: bool,
     finished: bool,
 }
 
 #[wasm_bindgen]
 impl InflateStream {
-    /// `gzip` selects a gzip member; otherwise the input is raw deflate (ZIP method 8).
+    /// `gzip` selects a gzip file of one or more members; otherwise the input is raw deflate (ZIP method 8).
     #[wasm_bindgen(constructor)]
     pub fn new(gzip: bool, output_capacity: usize) -> InflateStream {
         let capacity = output_capacity.max(64 * 1024);
@@ -296,6 +310,9 @@ impl InflateStream {
             capacity,
             window_start: 0,
             out_len: 0,
+            gzip,
+            member_start: 0,
+            member_ended: false,
             finished: false,
         }
     }
@@ -316,20 +333,43 @@ impl InflateStream {
                 return Ok(2);
             }
             let limit = (self.window_start + self.capacity).min(self.buffer.len());
-            if self.window_start + self.out_len == limit {
+            if self.out_len > 0 && self.window_start + self.out_len == limit {
                 return Ok(1);
+            }
+            if self.member_ended {
+                match self.input.get(self.in_pos) {
+                    None => return Ok(0),
+                    Some(0x1f) => {
+                        self.member_ended = false;
+                        if self.out_len == 0 {
+                            self.window_start = 0;
+                        }
+                        self.member_start = self.window_start + self.out_len;
+                        continue;
+                    }
+                    // Like gzip itself, ignore padding or other bytes after the last member.
+                    Some(_) => {
+                        self.finished = true;
+                        continue;
+                    }
+                }
             }
             // Called even with no input left: a match cut off by a full window still has
             // bytes to write.
             let progress = self
                 .decoder
-                .decompress(&self.input[self.in_pos..], &mut self.buffer[..limit], false)
+                .decompress(
+                    &self.input[self.in_pos..],
+                    &mut self.buffer[self.member_start..limit],
+                    false,
+                )
                 .map_err(|error| JsValue::from_str(&format!("Inflate failed: {error}")))?;
             let produced = progress.output.len();
             self.in_pos += progress.consumed;
             self.out_len += produced;
             if progress.done {
-                self.finished = true;
+                self.member_ended = self.gzip;
+                self.finished = !self.gzip;
             } else if progress.consumed == 0 && produced == 0 {
                 if self.in_pos == self.input.len() {
                     return Ok(0);
@@ -337,6 +377,12 @@ impl InflateStream {
                 return Err(JsValue::from_str("Inflate made no progress"));
             }
         }
+    }
+
+    /// Tell the stream that no input follows. Returns false when it is cut off.
+    pub fn end_input(&mut self) -> bool {
+        self.finished |= self.member_ended;
+        self.finished
     }
 
     pub fn output_ptr(&self) -> usize {
@@ -351,9 +397,19 @@ impl InflateStream {
     /// of the buffer, so the next window starts right after it.
     pub fn reset_output(&mut self) {
         let end = self.window_start + self.out_len;
-        let dropped = self.decoder.make_room(&mut self.buffer[..end]);
-        self.window_start = end - dropped;
         self.out_len = 0;
+        if self.member_ended {
+            self.window_start = 0;
+            return;
+        }
+        let dropped = self
+            .decoder
+            .make_room(&mut self.buffer[self.member_start..end]);
+        let kept = end - self.member_start - dropped;
+        self.buffer
+            .copy_within(self.member_start..self.member_start + kept, 0);
+        self.member_start = 0;
+        self.window_start = kept;
     }
 }
 

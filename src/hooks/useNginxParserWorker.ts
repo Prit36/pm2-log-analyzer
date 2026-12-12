@@ -247,14 +247,15 @@ export function startNginxStreams(mode: "replace" | "append"): void {
   } satisfies NginxWorkerMessage);
 }
 
-export function openNginxStream(streamId: number, name: string, size: number): void {
+/** `source.size` may be a hint; the caller corrects it before closing the stream. */
+export function openNginxStream(streamId: number, source: NginxSource): void {
   if (!streamSession) return;
-  streamSession.sources.push({ name, size });
+  streamSession.sources.push(source);
   getWorker().postMessage({
     type: "STREAM_OPEN",
     id: streamSession.id,
     streamId,
-    size,
+    size: source.size,
   } satisfies NginxWorkerMessage);
 }
 

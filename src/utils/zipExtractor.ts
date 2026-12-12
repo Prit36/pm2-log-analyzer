@@ -409,6 +409,29 @@ function gzipTrailer(trailer: ArrayBuffer): GzipTrailer {
   return { key: `${view.getUint32(0, true)}:${size}`, size };
 }
 
+/**
+ * Whether another member follows the first in a GZIP file, so its trailer describes only
+ * the last one. Compressed data matches all the checked header fields by chance about
+ * once in 200 GB.
+ */
+function hasLaterGzipMember(bytes: Uint8Array): boolean {
+  for (let at = bytes.indexOf(0x1f, 1); at !== -1; at = bytes.indexOf(0x1f, at + 1)) {
+    if (bytes[at + 1] !== 0x8b || bytes[at + 2] !== 8 || bytes[at + 3]! >= 0x20) continue;
+    const os = bytes[at + 9]!;
+    if ([0, 2, 4].includes(bytes[at + 8]!) && (os <= 13 || os === 255)) return true;
+  }
+  return false;
+}
+
+/**
+ * Identity of a GZIP file with several members, which only an identical file shares. Its
+ * decoded size is unknown, so the compressed size stands in for it.
+ */
+function gzipMembersIdentity(trailerKey: string, bytes: Uint8Array) {
+  const size = bytes.byteLength;
+  return { contentKey: `${trailerKey}:${size}`, uncompressedSize: size };
+}
+
 /** Lines of PM2 streams whose length is only a hint end at the stream's last byte. */
 const UNBOUNDED = Number.MAX_SAFE_INTEGER;
 /** Whole PM2 buffers above this are split into ranges parsed on different shards. */
@@ -710,6 +733,25 @@ async function importLogFiles(
     }),
   );
 
+  // A trailer that matches another payload is no proof of a copy when the file has several
+  // members. Reading the whole file to find out is only worth it then.
+  const sizeUses = new Map<number, number>();
+  for (const size of [
+    ...initialTasks.map((t) => t.uncompressedSize),
+    ...rawFiles.map((f) => f.size),
+  ]) {
+    sizeUses.set(size, (sizeUses.get(size) ?? 0) + 1);
+  }
+  await Promise.all(
+    initialTasks.map(async (task) => {
+      if (task.kind !== "gz_file" || !task.file || !task.contentKey) return;
+      if (sizeUses.get(task.uncompressedSize) === 1) return;
+      const bytes = new Uint8Array(await task.file.arrayBuffer());
+      if (hasLaterGzipMember(bytes))
+        Object.assign(task, gzipMembersIdentity(task.contentKey, bytes));
+    }),
+  );
+
   // Skip byte-identical payloads (the same log in two archives, or a .gz next to
   // the archive holding its unpacked copy) before extracting them. The first one
   // in upload order is kept, matching the size-based de-duplication below.
@@ -821,7 +863,7 @@ async function importLogFiles(
       startNginxStreams(nginxMode);
     }
     const id = ++nextStreamId;
-    openNginxStream(id, log.name, log.size);
+    openNginxStream(id, log);
     openNginxStreams++;
     nginxStreamed++;
     return id;
@@ -985,9 +1027,15 @@ async function importLogFiles(
         // log that is also in another archive is skipped instead of decoded twice.
         const trailer =
           item.buffer.byteLength >= 18 ? gzipTrailer(item.buffer.slice(-8)) : undefined;
+        let uncompressedSize = trailer?.size ?? 0;
         if (trailer) {
-          if (seenContent.has(trailer.key)) return;
-          seenContent.add(trailer.key);
+          let contentKey = trailer.key;
+          const bytes = new Uint8Array(item.buffer);
+          if (hasLaterGzipMember(bytes)) {
+            ({ contentKey, uncompressedSize } = gzipMembersIdentity(contentKey, bytes));
+          }
+          if (seenContent.has(contentKey)) return;
+          seenContent.add(contentKey);
         }
         enqueue({
           id: ++nextTaskId,
@@ -997,7 +1045,7 @@ async function importLogFiles(
           cleanName: clean,
           category: cat,
           compressedSize: item.size,
-          uncompressedSize: trailer?.size ?? 0,
+          uncompressedSize,
           depth,
           archiveIndex: item.archiveIndex,
           entryIndex: item.entryIndex,
@@ -1202,7 +1250,7 @@ async function importLogFiles(
     const order = [task.archiveIndex, task.entryIndex];
     // ZIP sizes come from the central directory; gzip trailers store them modulo 2^32.
     const exactSize = task.kind === "zip_entry";
-    let route: { kind: "pm2" | "mongo" | "nginx"; id: number } | undefined;
+    let route: { kind: "pm2" | "mongo" | "nginx"; id: number; log: AcceptedLog } | undefined;
 
     return new Promise<void>((resolve) => {
       const handleMessage = async (e: MessageEvent<ZipWorkerResponse>) => {
@@ -1223,7 +1271,7 @@ async function importLogFiles(
                 ? acceptMongo(log)
                 : beginNginx(log);
           if (id !== undefined) {
-            route = { kind: p.category, id };
+            route = { kind: p.category, id, log };
             const spread = p.size >= PM2_SPREAD_BYTES;
             // The Nginx parser keeps no window pool, so its route returns no buffers.
             if (p.category === "nginx") p.recycle.close();
@@ -1238,6 +1286,7 @@ async function importLogFiles(
           cleanup();
           runningTasks.delete(task.id);
           task.uncompressedSize = res.payload.size;
+          if (route) route.log.size = res.payload.size;
           decodedBytes += res.payload.size;
           if (route?.kind === "pm2") closePm2Stream(route.id);
           else if (route?.kind === "mongo") closeMongoSource(route.id, res.payload.size);

@@ -224,6 +224,14 @@ export class InflateStream {
         wasm.__wbg_inflatestream_free(ptr, 0);
     }
     /**
+     * Tell the stream that no input follows. Returns false when it is cut off.
+     * @returns {boolean}
+     */
+    end_input() {
+        const ret = wasm.inflatestream_end_input(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * Pointer where JS writes the next `len` compressed bytes. Call only after `pump`
      * returned 0, which means the previous input was consumed.
      * @param {number} len
@@ -234,7 +242,7 @@ export class InflateStream {
         return ret >>> 0;
     }
     /**
-     * `gzip` selects a gzip member; otherwise the input is raw deflate (ZIP method 8).
+     * `gzip` selects a gzip file of one or more members; otherwise the input is raw deflate (ZIP method 8).
      * @param {boolean} gzip
      * @param {number} output_capacity
      */

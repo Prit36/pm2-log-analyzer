@@ -1710,7 +1710,9 @@ fn pipeline_archive_bytes(
             return IngestPipelineOutcome::default();
         }
         let trailer = archive::gzip_trailer(&data);
-        if trailer.is_some_and(|key| !progress.admit(key, path)) {
+        // A file of several members is identified by its compressed bytes, as in `plan`.
+        let key = trailer.unwrap_or_else(|| (libdeflater::crc32(&data), data.len() as u64));
+        if !progress.admit(key, path) {
             return IngestPipelineOutcome::default();
         }
         // A member nested in an archive streams into bounded chunk parsers, like large
@@ -1723,8 +1725,7 @@ fn pipeline_archive_bytes(
             let streamed = archive_stream::pipeline_gzip_entry(
                 clean_name, path, &data, depth, shard_options, progress, cpus,
             );
-            // The trailer holds the output size of a single-member stream only: a
-            // multi-member or damaged stream fails there and is decoded whole below.
+            // A stream that does not match its trailer fails there and is decoded whole below.
             if !streamed.files.is_empty() || streamed.archive_errors.is_empty() {
                 return streamed;
             }

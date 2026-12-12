@@ -59,12 +59,16 @@ export class InflateStream {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * Tell the stream that no input follows. Returns false when it is cut off.
+     */
+    end_input(): boolean;
+    /**
      * Pointer where JS writes the next `len` compressed bytes. Call only after `pump`
      * returned 0, which means the previous input was consumed.
      */
     input_ptr(len: number): number;
     /**
-     * `gzip` selects a gzip member; otherwise the input is raw deflate (ZIP method 8).
+     * `gzip` selects a gzip file of one or more members; otherwise the input is raw deflate (ZIP method 8).
      */
     constructor(gzip: boolean, output_capacity: number);
     output_len(): number;
@@ -143,6 +147,7 @@ export interface InitOutput {
     readonly fastdecompressor_output_crc: (a: number, b: number, c: number) => [number, number, number];
     readonly fastdecompressor_output_len: (a: number) => number;
     readonly fastdecompressor_output_ptr: (a: number) => number;
+    readonly inflatestream_end_input: (a: number) => number;
     readonly inflatestream_input_ptr: (a: number, b: number) => number;
     readonly inflatestream_new: (a: number, b: number) => number;
     readonly inflatestream_output_len: (a: number) => number;

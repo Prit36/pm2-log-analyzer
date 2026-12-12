@@ -25,6 +25,7 @@ export const fastdecompressor_new: () => number;
 export const fastdecompressor_output_crc: (a: number, b: number, c: number) => [number, number, number];
 export const fastdecompressor_output_len: (a: number) => number;
 export const fastdecompressor_output_ptr: (a: number) => number;
+export const inflatestream_end_input: (a: number) => number;
 export const inflatestream_input_ptr: (a: number, b: number) => number;
 export const inflatestream_new: (a: number, b: number) => number;
 export const inflatestream_output_len: (a: number) => number;

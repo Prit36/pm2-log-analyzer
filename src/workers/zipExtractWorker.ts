@@ -43,7 +43,7 @@ export type ExtractedEntryResponse = {
 };
 
 /**
- * Decode one ZIP entry or gzip member with bounded Wasm memory. PM2, Mongo and Nginx logs
+ * Decode one ZIP entry or gzip file with bounded Wasm memory. PM2, Mongo and Nginx logs
  * are streamed as ENTRY_BEGIN / ENTRY_CHUNK / ENTRY_END when `stream` is set; nested
  * archives and non-streamed logs come back whole as ENTRY_RESULT.
  */
@@ -355,7 +355,10 @@ async function decodeWindows(
       if (status === 0) {
         if (inputOffset >= input.length) {
           const next = await pieces.next();
-          if (next.done) throw new Error(`Truncated compressed data: ${job.name}`);
+          if (next.done) {
+            if (!stream.end_input()) throw new Error(`Truncated compressed data: ${job.name}`);
+            continue;
+          }
           input = next.value;
           inputOffset = 0;
           continue;
