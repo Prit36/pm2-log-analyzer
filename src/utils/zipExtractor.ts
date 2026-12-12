@@ -1,8 +1,10 @@
 import type {
   ArchiveEntryInfo,
+  ArchivePass,
   ArchiveStreamBegin,
   ArchiveWorkerResponse,
 } from "../workers/archiveExtractWorker";
+import { contentKey, createContentClaims, fileCrc32, type LogContent } from "./contentClaims";
 import { archiveSuffix, isArchiveName, isMultiFormatArchive } from "./archiveFormats";
 import ZipWorkerCtor from "../workers/zipExtractWorker.ts?worker";
 import type {
@@ -306,6 +308,7 @@ async function extractMultiFormat(
   onEntry?: (file: ExtractedEntryResponse) => void,
   decoderWorkers = Math.max(POOL_CAP, Math.min(navigator.hardwareConcurrency || 4, 8)),
   stream?: ArchiveStreamHandlers,
+  pass?: ArchivePass,
 ): Promise<ExtractedArchiveResult & { files: ExtractedEntryResponse[] }> {
   const { default: ArchiveWorker } = await import("../workers/archiveExtractWorker.ts?worker");
   return new Promise((resolve, reject) => {
@@ -350,7 +353,7 @@ async function extractMultiFormat(
         } else if (data.type === "ERROR") fail(data.payload.message);
       };
       worker.onerror = (error) => fail(error.message || "Archive worker error");
-      worker.postMessage({ file, decoderWorkers, stream: stream !== undefined, members });
+      worker.postMessage({ file, decoderWorkers, stream: stream !== undefined, members, pass });
     };
     start();
   });
@@ -395,8 +398,8 @@ interface BatchExtractTask {
   archiveIndex: number;
   entryIndex: number;
   lastModified?: number | undefined;
-  /** CRC-32 and size of the decompressed payload, when the archive stores them. */
-  contentKey?: string | undefined;
+  /** The payload's identity, when the archive or GZIP file tells it before decoding. */
+  content?: LogContent | undefined;
 }
 
 /** Content key (CRC-32 and size) and size (mod 2^32) of a GZIP payload. */
@@ -406,7 +409,7 @@ type GzipTrailer = { key: string; size: number };
 function gzipTrailer(trailer: ArrayBuffer): GzipTrailer {
   const view = new DataView(trailer);
   const size = view.getUint32(4, true);
-  return { key: `${view.getUint32(0, true)}:${size}`, size };
+  return { key: contentKey(view.getUint32(0, true), size), size };
 }
 
 /**
@@ -423,14 +426,28 @@ function hasLaterGzipMember(bytes: Uint8Array): boolean {
   return false;
 }
 
+const fileContent = (file: File): LogContent => ({
+  sizes: [file.size],
+  findKey: async () => contentKey(await fileCrc32(file), file.size),
+});
+
 /**
- * Identity of a GZIP file with several members, which only an identical file shares. Its
- * decoded size is unknown, so the compressed size stands in for it.
+ * A GZIP file stands for its payload. One with several members has no single trailer for
+ * the payload, so it is identified by its own bytes, like the ZIP entry that holds a copy
+ * of it. Telling them apart reads the whole file, so that waits for a matching size.
  */
-function gzipMembersIdentity(trailerKey: string, bytes: Uint8Array) {
-  const size = bytes.byteLength;
-  return { contentKey: `${trailerKey}:${size}`, uncompressedSize: size };
-}
+const gzipFileContent = (file: File, trailer: GzipTrailer): LogContent => ({
+  sizes: [trailer.size, file.size],
+  findKey: async () =>
+    hasLaterGzipMember(new Uint8Array(await file.arrayBuffer()))
+      ? contentKey(await fileCrc32(file), file.size)
+      : trailer.key,
+});
+
+const zipEntryContent = (entry: ZipCentralEntry): LogContent => ({
+  sizes: [entry.uncompressedSize],
+  key: contentKey(entry.crc32, entry.uncompressedSize),
+});
 
 /** Lines of PM2 streams whose length is only a hint end at the stream's last byte. */
 const UNBOUNDED = Number.MAX_SAFE_INTEGER;
@@ -596,24 +613,43 @@ async function importLogFiles(
   const categories = new Map(probes.map((probe) => [probe.file, probe.category]));
   const activeMode = appModeStore.getState().mode;
 
+  // Logs with the same bytes are imported once: the first in upload order, or the one
+  // that is already loaded.
+  const claims = createContentClaims();
+  if (uploadMode === "append") {
+    const loaded = [...analysisStore.getState().loadedFiles, ...mongoStore.getState().loadedFiles];
+    for (const file of loaded) if (!isPlaceholder(file)) claims.add(fileContent(file));
+  }
+  /** The view each raw file goes to, or null when it is not imported. */
+  const rawTargets = rawFiles.map((file, rawIndex): LogCategory | null => {
+    const category = categories.get(file) ?? "unknown";
+    if (category === "skip") return null;
+    const target = category === "unknown" ? activeMode : category;
+    return admits(-1, rawIndex, target) ? target : null;
+  });
+  const rawIsNew = rawFiles.map(
+    (file, rawIndex) => rawTargets[rawIndex] !== null && claims.claim(fileContent(file)),
+  );
+
   if (archives.length === 0) {
-    const pm2Files: File[] = [];
-    const mongoFiles: File[] = [];
-    const nginxFiles: File[] = [];
-    for (const [rawIndex, file] of rawFiles.entries()) {
-      const cat = categories.get(file) ?? "unknown";
-      if (!admits(-1, rawIndex, cat)) continue;
-      if (cat === "mongo") {
-        mongoFiles.push(file);
-      } else if (cat === "pm2") {
-        pm2Files.push(file);
-      } else if (cat === "nginx") {
-        nginxFiles.push(file);
-      } else if (cat === "unknown") {
-        if (activeMode === "mongo") mongoFiles.push(file);
-        else if (activeMode === "nginx") nginxFiles.push(file);
-        else pm2Files.push(file);
-      }
+    // Files of the same size are read before parsing starts, so show that it is busy.
+    if (rawTargets.includes("pm2")) setPm2Parsing(true);
+    if (rawTargets.includes("mongo")) setMongoParsing(true);
+    const isNew = await Promise.all(rawIsNew);
+    const takeFiles = (target: LogCategory) =>
+      rawFiles.filter((_, rawIndex) => isNew[rawIndex] && rawTargets[rawIndex] === target);
+    const pm2Files = takeFiles("pm2");
+    const mongoFiles = takeFiles("mongo");
+    const nginxFiles = takeFiles("nginx");
+    if (pm2Files.length === 0) setPm2Parsing(false);
+    if (mongoFiles.length === 0) setMongoParsing(false);
+    const copies = isNew.filter((first, i) => !first && rawTargets[i] !== null).length;
+    if (copies > 0) {
+      notify(
+        isNew.includes(true)
+          ? `Skipped ${copies} duplicate file${copies > 1 ? "s" : ""} (identical content)`
+          : "All selected files are already loaded (identical content)",
+      );
     }
 
     if (pm2Files.length > 0) {
@@ -687,7 +723,7 @@ async function importLogFiles(
           archiveIndex,
           entryIndex: 0,
           lastModified: archiveFile.lastModified,
-          contentKey: trailer?.key,
+          content: trailer && gzipFileContent(archiveFile, trailer),
         });
         return;
       }
@@ -723,7 +759,7 @@ async function importLogFiles(
               archiveIndex,
               entryIndex,
               lastModified: archiveFile.lastModified,
-              contentKey: `${entry.crc32}:${entry.uncompressedSize}`,
+              content: zipEntryContent(entry),
             });
           }
         }
@@ -733,42 +769,20 @@ async function importLogFiles(
     }),
   );
 
-  // A trailer that matches another payload is no proof of a copy when the file has several
-  // members. Reading the whole file to find out is only worth it then.
-  const sizeUses = new Map<number, number>();
-  for (const size of [
-    ...initialTasks.map((t) => t.uncompressedSize),
-    ...rawFiles.map((f) => f.size),
-  ]) {
-    sizeUses.set(size, (sizeUses.get(size) ?? 0) + 1);
-  }
-  await Promise.all(
-    initialTasks.map(async (task) => {
-      if (task.kind !== "gz_file" || !task.file || !task.contentKey) return;
-      if (sizeUses.get(task.uncompressedSize) === 1) return;
-      const bytes = new Uint8Array(await task.file.arrayBuffer());
-      if (hasLaterGzipMember(bytes))
-        Object.assign(task, gzipMembersIdentity(task.contentKey, bytes));
-    }),
-  );
-
-  // Skip byte-identical payloads (the same log in two archives, or a .gz next to
-  // the archive holding its unpacked copy) before extracting them. The first one
-  // in upload order is kept, matching the size-based de-duplication below.
-  const seenContent = new Set<string>();
-  const uniqueTasks = initialTasks
+  // Skip copies (the same log in two archives, or a .gz next to the archive holding its
+  // unpacked copy) before extracting them.
+  const admittedTasks = initialTasks
     .toSorted((a, b) => a.archiveIndex - b.archiveIndex || a.entryIndex - b.entryIndex)
     .filter((task) => {
       // Entries named as a category this upload does not feed are not decoded at all.
       const named =
         task.category === "pm2" || task.category === "mongo" || task.category === "nginx";
-      if (named && !admits(task.archiveIndex, 0, task.category)) return false;
-      if (task.contentKey === undefined) return true;
-      if (seenContent.has(task.contentKey)) return false;
-      seenContent.add(task.contentKey);
-      return true;
+      return !named || admits(task.archiveIndex, 0, task.category);
     });
-  initialTasks.splice(0, initialTasks.length, ...uniqueTasks);
+  const taskIsNew = await Promise.all(
+    admittedTasks.map((task) => !task.content || claims.claim(task.content)),
+  );
+  initialTasks.splice(0, initialTasks.length, ...admittedTasks.filter((_, i) => taskIsNew[i]));
 
   // Show the target analyzer right away when every entry is named for one of them.
   const target =
@@ -801,28 +815,21 @@ async function importLogFiles(
   };
   const pm2Accepted: AcceptedLog[] = [];
   const mongoAccepted: AcceptedLog[] = [];
-  const pm2Sizes = new Set<number>();
-  const mongoStreamSizes = new Set<number>();
   let nextStreamId = 0;
 
-  /** Registers a PM2 log unless one of the same size was already taken (first wins). */
-  const acceptPm2 = (log: AcceptedLog): number | undefined => {
-    if (pm2Sizes.has(log.size)) return undefined;
-    pm2Sizes.add(log.size);
+  /** Registers a PM2 log whose content was claimed. */
+  const acceptPm2 = (log: AcceptedLog): number => {
     if (pm2Accepted.length === 0) startPm2Streams();
     pm2Accepted.push(log);
     return ++nextStreamId;
   };
-  const acceptMongo = (log: AcceptedLog): number | undefined => {
-    if (mongoStreamSizes.has(log.size)) return undefined;
-    mongoStreamSizes.add(log.size);
+  const acceptMongo = (log: AcceptedLog): number => {
     if (mongoAccepted.length === 0) startMongoStreams();
     mongoAccepted.push(log);
     return ++nextStreamId;
   };
   const streamPm2Buffer = (log: AcceptedLog, buffer: ArrayBuffer) => {
     const id = acceptPm2(log);
-    if (id === undefined) return;
     const size = buffer.byteLength;
     const parts = Math.min(4, Math.ceil(size / PM2_RANGE_BYTES)) || 1;
     if (parts === 1) {
@@ -845,7 +852,6 @@ async function importLogFiles(
   };
   const streamMongoBuffer = (log: AcceptedLog, buffer: ArrayBuffer) => {
     const id = acceptMongo(log);
-    if (id === undefined) return;
     const size = buffer.byteLength;
     openMongoSource(id, log.order, size, true);
     pushMongoChunk(id, 0, buffer);
@@ -885,21 +891,8 @@ async function importLogFiles(
   const rawNginxItems: ExtractedBatchItem[] = [];
   await Promise.all(
     rawFiles.map(async (rawFile, rawIndex) => {
-      const cat = categories.get(rawFile) ?? "unknown";
-      if (cat === "skip") return;
-      const targetCat =
-        cat === "mongo"
-          ? "mongo"
-          : cat === "nginx"
-            ? "nginx"
-            : cat === "pm2"
-              ? "pm2"
-              : activeMode === "nginx"
-                ? "nginx"
-                : activeMode === "mongo"
-                  ? "mongo"
-                  : "pm2";
-      if (!admits(-1, rawIndex, targetCat)) return;
+      const targetCat = rawTargets[rawIndex];
+      if (!targetCat || !(await rawIsNew[rawIndex])) return;
       const buffer = await rawFile.arrayBuffer();
       const item: ExtractedBatchItem = {
         name: rawFile.name,
@@ -958,11 +951,6 @@ async function importLogFiles(
   const pm2Results: ExtractedBatchItem[] = [...rawPm2Items];
   const mongoResults: ExtractedBatchItem[] = [...rawMongoItems];
   const nginxResults: ExtractedBatchItem[] = streaming ? [] : [...rawNginxItems];
-  const pm2BySize = new Map<number, number>();
-  for (const [index, item] of pm2Results.entries()) {
-    if (!pm2BySize.has(item.size)) pm2BySize.set(item.size, index);
-  }
-  const mongoSizes = new Set(mongoResults.map((item) => item.size));
   let nginxDispatched = false;
   const nginxTasks: Promise<void>[] = [];
 
@@ -1024,18 +1012,13 @@ async function importLogFiles(
         const clean = stripPathAndGz(item.name);
         const cat = classifyByName(clean);
         // The trailer identifies the payload before it is inflated, so a .gz copy of a
-        // log that is also in another archive is skipped instead of decoded twice.
-        const trailer =
-          item.buffer.byteLength >= 18 ? gzipTrailer(item.buffer.slice(-8)) : undefined;
-        let uncompressedSize = trailer?.size ?? 0;
-        if (trailer) {
-          let contentKey = trailer.key;
-          const bytes = new Uint8Array(item.buffer);
-          if (hasLaterGzipMember(bytes)) {
-            ({ contentKey, uncompressedSize } = gzipMembersIdentity(contentKey, bytes));
-          }
-          if (seenContent.has(contentKey)) return;
-          seenContent.add(contentKey);
+        // log that is also in another archive is skipped instead of decoded twice. The
+        // bytes of a file with several members were claimed as the entry that held it.
+        let uncompressedSize = item.size;
+        if (item.size >= 18 && !hasLaterGzipMember(new Uint8Array(item.buffer))) {
+          const trailer = gzipTrailer(item.buffer.slice(-8));
+          if (!(await claims.claim({ sizes: [trailer.size], key: trailer.key }))) return;
+          uncompressedSize = trailer.size;
         }
         enqueue({
           id: ++nextTaskId,
@@ -1060,9 +1043,7 @@ async function importLogFiles(
           const nestedZip = item.buffer;
           const entries = await parseZipCentralDirectoryFromFile(nestedZip);
           if (entries) {
-            for (let idx = 0; idx < entries.length; idx++) {
-              const entry = entries[idx]!;
-              const contentKey = `${entry.crc32}:${entry.uncompressedSize}`;
+            const addEntry = async (entry: ZipCentralEntry, idx: number) => {
               if (
                 entry.isDir ||
                 entry.uncompressedSize === 0 ||
@@ -1071,8 +1052,7 @@ async function importLogFiles(
                 entry.name.endsWith(".DS_Store")
               ) {
                 skipped.push(entry.name);
-              } else if (!seenContent.has(contentKey)) {
-                seenContent.add(contentKey);
+              } else if (await claims.claim(zipEntryContent(entry))) {
                 enqueue({
                   id: ++nextTaskId,
                   kind: "zip_entry",
@@ -1090,7 +1070,8 @@ async function importLogFiles(
                   lastModified: item.lastModified,
                 });
               }
-            }
+            };
+            await Promise.all(entries.map(addEntry));
             return;
           }
         } catch {
@@ -1130,27 +1111,9 @@ async function importLogFiles(
       else streamPm2Buffer(log, item.buffer);
       item.buffer = new ArrayBuffer(0);
     } else if (item.category === "mongo") {
-      if (mongoSizes.has(item.size)) item.buffer = new ArrayBuffer(0);
-      else {
-        mongoSizes.add(item.size);
-        mongoResults.push(item);
-      }
+      mongoResults.push(item);
     } else if (item.category === "pm2" || item.category === "unknown") {
-      const duplicate = pm2BySize.get(item.size);
-      if (duplicate === undefined) {
-        pm2BySize.set(item.size, pm2Results.length);
-        pm2Results.push(item);
-      } else {
-        const previous = pm2Results[duplicate]!;
-        // Keep the same first file as the final archive/entry ordering, releasing duplicates early.
-        if (
-          item.archiveIndex < previous.archiveIndex ||
-          (item.archiveIndex === previous.archiveIndex && item.entryIndex < previous.entryIndex)
-        ) {
-          previous.buffer = new ArrayBuffer(0);
-          pm2Results[duplicate] = item;
-        } else item.buffer = new ArrayBuffer(0);
-      }
+      pm2Results.push(item);
     } else {
       skipped.push(item.name);
     }
@@ -1167,10 +1130,45 @@ async function importLogFiles(
         else if (route?.kind === "mongo") closeMongoSource(route.id, size);
         else if (route?.kind === "nginx") endNginx(route.id);
       };
+      const archiveFile = task.file;
+      const decoders = Math.max(1, Math.floor(POOL_CAP / concurrency));
+      let checksums: Promise<Map<number, number>> | undefined;
+      /** An entry without a stored CRC-32 gets it from another pass over the archive. */
+      const entryContent = (entry: {
+        id: number;
+        size: number;
+        crc32?: number | undefined;
+      }): LogContent =>
+        entry.crc32 !== undefined
+          ? { sizes: [entry.size], key: contentKey(entry.crc32, entry.size) }
+          : {
+              sizes: [entry.size],
+              findKey: async () => {
+                checksums ??= extractMultiFormat(
+                  archiveFile,
+                  undefined,
+                  undefined,
+                  undefined,
+                  decoders,
+                  undefined,
+                  { checksums: true },
+                ).then((result) => new Map(result.checksums));
+                const crc32 = (await checksums).get(entry.id);
+                if (crc32 === undefined) throw new Error(`No checksum for entry ${entry.id}`);
+                return contentKey(crc32, entry.size);
+              },
+            };
+      // Streamed logs whose size matches content with a CRC-32 that is not known yet. Their
+      // chunks are dropped rather than held, and the new ones are decoded again.
+      const undecided: { id: number; isNew: Promise<boolean> }[] = [];
+      let redecoding = false;
       // Archive entries have exact sizes, so their logs stream like ZIP entries.
       const streamHandlers: ArchiveStreamHandlers = {
         begin: (entry) => {
           if (!admits(task.archiveIndex, 0, entry.category)) return;
+          const isNew = redecoding || claims.claim(entryContent(entry));
+          if (isNew instanceof Promise) undecided.push({ id: entry.id, isNew });
+          if (isNew !== true) return;
           const order = [task.archiveIndex, task.entryIndex + entry.id * 0.001];
           const log = {
             name: entry.name,
@@ -1198,27 +1196,30 @@ async function importLogFiles(
           else if (route?.kind === "nginx") pushNginxChunk(route.id, buffer);
         },
         end: (entryId, size) => {
-          decodedBytes += size;
+          if (!redecoding) decodedBytes += size;
           closeRoute(entryId, size);
         },
       };
       // Whole entries (nested archives) are queued as they arrive, so they decode while
       // the rest of this archive does.
       const entries: Promise<void>[] = [];
+      const addEntry = async (item: ExtractedEntryResponse) => {
+        if (item.category !== "archive" && !admits(task.archiveIndex, 0, item.category)) return;
+        if (!(await claims.claim(entryContent(item)))) return;
+        await handleExtractedResult({
+          ...item,
+          archiveIndex: task.archiveIndex,
+          entryIndex: task.entryIndex + item.id * 0.001,
+          depth: task.depth ?? 0,
+          lastModified: task.lastModified,
+        });
+      };
       const onEntry = (item: ExtractedEntryResponse) => {
-        entries.push(
-          handleExtractedResult({
-            ...item,
-            archiveIndex: task.archiveIndex,
-            entryIndex: task.entryIndex + item.id * 0.001,
-            depth: task.depth ?? 0,
-            lastModified: task.lastModified,
-          }),
-        );
+        entries.push(addEntry(item));
       };
       try {
         const result = await extractMultiFormat(
-          task.file,
+          archiveFile,
           // A lone archive reports its own decode progress; batches count finished tasks.
           totalDispatched === 1
             ? ({ percent }) => {
@@ -1230,11 +1231,26 @@ async function importLogFiles(
             : undefined,
           undefined,
           onEntry,
-          Math.max(1, Math.floor(POOL_CAP / concurrency)),
+          decoders,
           streaming ? streamHandlers : undefined,
         );
         skipped.push(...result.skipped);
         await Promise.all(entries);
+        const isNew = await Promise.all(undecided.map((entry) => entry.isNew));
+        const only = undecided.filter((_, i) => isNew[i]).map((entry) => entry.id);
+        if (only.length > 0) {
+          redecoding = true;
+          await extractMultiFormat(
+            archiveFile,
+            undefined,
+            undefined,
+            // Nested archives are never undecided.
+            () => {},
+            decoders,
+            streamHandlers,
+            { only },
+          );
+        }
       } catch (error) {
         failedArchives.push(
           task.name + ": " + (error instanceof Error ? error.message : String(error)),
@@ -1294,7 +1310,6 @@ async function importLogFiles(
           resolve();
         } else if (res.type === "ENTRY_RESULT" && res.payload.id === task.id) {
           cleanup();
-          runningTasks.delete(task.id);
           const p = res.payload;
           task.uncompressedSize = p.size;
           if (p.category !== "archive") decodedBytes += p.size;
@@ -1308,6 +1323,8 @@ async function importLogFiles(
             entryIndex: task.entryIndex,
             lastModified: task.lastModified,
           });
+          // Kept running until here: the import ends when no task is queued or running.
+          runningTasks.delete(task.id);
           resolve();
         } else if (res.type === "ERROR" && res.payload.id === task.id) {
           cleanup();

@@ -186,73 +186,23 @@ export const analysisStore = createStore<AnalysisState>()(
         });
       },
       setLoadedFiles: (files) => {
-        const seenSizes = new Set<number>();
-        const uniqueFiles: File[] = [];
-        for (const file of files) {
-          if (!seenSizes.has(file.size)) {
-            seenSizes.add(file.size);
-            uniqueFiles.push(file);
-          }
-        }
-        if (uniqueFiles.length < files.length) {
-          const skipped = files.length - uniqueFiles.length;
-          get().showToast(
-            `Skipped ${skipped} duplicate file${skipped > 1 ? "s" : ""} (identical file size)`,
-          );
-        }
-        const totalSize = uniqueFiles.reduce((acc, f) => acc + f.size, 0);
-        const names = uniqueFiles.map((f) => f.name);
+        const totalSize = files.reduce((acc, f) => acc + f.size, 0);
+        const names = files.map((f) => f.name);
         const displayName =
-          uniqueFiles.length === 1
-            ? uniqueFiles[0]!.name
-            : `${uniqueFiles.length} log files (${uniqueFiles[0]!.name}, ...)`;
+          files.length === 1
+            ? files[0]!.name
+            : `${files.length} log files (${files[0]!.name}, ...)`;
         set({
           sourceKind: "file",
           fileName: displayName,
           fileNames: names,
           fileSize: totalSize,
-          loadedFiles: uniqueFiles,
+          loadedFiles: files,
           pasteOpen: false,
         });
-        return uniqueFiles;
+        return files;
       },
-      appendLoadedFiles: (newFiles) => {
-        const existing = get().loadedFiles;
-        const seenSizes = new Set(existing.map((f) => f.size));
-        const uniqueNew: File[] = [];
-        for (const file of newFiles) {
-          if (!seenSizes.has(file.size)) {
-            seenSizes.add(file.size);
-            uniqueNew.push(file);
-          }
-        }
-        if (uniqueNew.length === 0) {
-          get().showToast("All selected files are already loaded (identical file size)");
-          return existing;
-        }
-        if (uniqueNew.length < newFiles.length) {
-          const skipped = newFiles.length - uniqueNew.length;
-          get().showToast(
-            `Skipped ${skipped} duplicate file${skipped > 1 ? "s" : ""} (already loaded with same size)`,
-          );
-        }
-        const combined = [...existing, ...uniqueNew];
-        const totalSize = combined.reduce((acc, f) => acc + f.size, 0);
-        const names = combined.map((f) => f.name);
-        const displayName =
-          combined.length === 1
-            ? combined[0]!.name
-            : `${combined.length} log files (${combined[0]!.name}, ...)`;
-        set({
-          sourceKind: "file",
-          fileName: displayName,
-          fileNames: names,
-          fileSize: totalSize,
-          loadedFiles: combined,
-          pasteOpen: false,
-        });
-        return combined;
-      },
+      appendLoadedFiles: (newFiles) => get().setLoadedFiles([...get().loadedFiles, ...newFiles]),
       setSourcePaste: () =>
         set({
           sourceKind: "paste",

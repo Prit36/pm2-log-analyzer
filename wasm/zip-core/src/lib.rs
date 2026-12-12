@@ -270,6 +270,14 @@ impl FastDecompressor {
 /// of each window.
 const INFLATE_HISTORY: usize = 32 * 1024;
 
+/// CRC-32 of `bytes`, continuing from the CRC-32 of the bytes before them (0 at the start).
+#[wasm_bindgen]
+pub fn crc32(bytes: &[u8], previous: u32) -> u32 {
+    let mut hasher = crc32fast::Hasher::new_with_initial(previous);
+    hasher.update(bytes);
+    hasher.finalize()
+}
+
 /// Resumable raw-deflate or gzip inflater with bounded Wasm memory: JS writes compressed
 /// input into a small window and copies each filled output window out, so neither the
 /// whole compressed entry nor its decoded output lives in linear memory. Uses sirocco's

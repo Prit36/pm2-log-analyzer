@@ -2,6 +2,7 @@ import { archiveSuffix, isArchiveName } from "../utils/archiveFormats";
 import { compileZipCoreModule } from "../wasm/loadZipCore";
 import init, {
   classify_log_name_or_content,
+  crc32,
   extract_archive_stream,
   inspect_tar_blob,
 } from "../wasm/pkg_zip/zip_core.js";
@@ -15,7 +16,7 @@ export type ArchiveEntryInfo = {
 
 type ManifestEntry = { name: string; size: number; directory: boolean };
 type TarEntry = ManifestEntry & { offset: number };
-type RarManifestEntry = ManifestEntry & { packed: number; stored: boolean };
+type RarManifestEntry = ManifestEntry & { packed: number; stored: boolean; crc32: number | null };
 
 /** A log entry streamed in order as it decodes; `id` matches its ENTRY_RESULT numbering. */
 export type ArchiveStreamBegin = {
@@ -23,6 +24,16 @@ export type ArchiveStreamBegin = {
   name: string;
   category: "pm2" | "mongo" | "nginx";
   size: number;
+  /** CRC-32 of the bytes, when the archive stores it or the entry is small. */
+  crc32?: number | undefined;
+};
+
+/** What an additional pass over an archive that was already decoded returns. */
+export type ArchivePass = {
+  /** Decode only the entries with these ids. */
+  only?: number[];
+  /** Return the CRC-32 of every entry instead of its bytes. */
+  checksums?: boolean;
 };
 
 export type ArchiveWorkerResponse =
@@ -43,6 +54,7 @@ declare const self: {
           stream?: boolean;
           /** RAR member indices a sibling decoder extracts, from a SPLIT. */
           members?: number[];
+          pass?: ArchivePass | undefined;
         }>,
       ) => Promise<void>)
     | null;
@@ -52,11 +64,30 @@ declare const self: {
 /** Numbers entries in archive order across whole and streamed results. */
 let entrySeq = 0;
 
+/** Ids the current pass decodes; every entry when undefined. */
+let onlyIds: Set<number> | undefined;
+/** Entry ids and CRC-32s of a checksum pass. */
+let checksums: [number, number][] | undefined;
+
+/** Entries up to this size always get a CRC-32, which costs less than another pass. */
+const SMALL_ENTRY = 1024 * 1024;
+
 declare const FileReaderSync: {
   new (): { readAsArrayBuffer: (file: Blob) => ArrayBuffer };
 };
 
-function sendEntry(path: string, data: Uint8Array, reportProgress = true, id = ++entrySeq): void {
+function sendEntry(
+  path: string,
+  data: Uint8Array,
+  storedCrc: number | null = null,
+  reportProgress = true,
+  id = ++entrySeq,
+): void {
+  if (checksums) {
+    checksums.push([id, storedCrc ?? crc32(data, 0)]);
+    return;
+  }
+  const checksum = storedCrc ?? (data.length <= SMALL_ENTRY ? crc32(data, 0) : undefined);
   const name = path.replace(/\\/g, "/").split("/").pop() || path;
   // SAFETY: the Rust streaming adapter and parallel 7z decoder allocate standalone output arrays.
   const buffer = data.buffer as ArrayBuffer;
@@ -79,6 +110,7 @@ function sendEntry(path: string, data: Uint8Array, reportProgress = true, id = +
               : "pm2",
         size: buffer.byteLength,
         buffer,
+        crc32: checksum,
       },
     },
     [buffer],
@@ -90,7 +122,7 @@ function sendEntry(path: string, data: Uint8Array, reportProgress = true, id = +
 const STREAM_WINDOW = 8 * 1024 * 1024;
 
 type EntrySink = {
-  begin: (path: string, size: number) => void;
+  begin: (path: string, size: number, storedCrc?: number | null) => void;
   write: (view: Uint8Array) => void;
   end: () => void;
 };
@@ -104,7 +136,8 @@ function createEntrySink(stream: boolean, reportProgress: boolean): EntrySink {
   let path = "";
   let size = 0;
   let id = 0;
-  let mode: "stream" | "whole" | undefined;
+  let mode: "stream" | "whole" | "checksum" | "skip" | undefined;
+  let checksum: number | null = null;
   let window = new Uint8Array(0);
   let filled = 0;
   let whole = new Uint8Array(0);
@@ -123,6 +156,7 @@ function createEntrySink(stream: boolean, reportProgress: boolean): EntrySink {
           name,
           category: sniffed === "mongo" ? "mongo" : sniffed === "nginx" ? "nginx" : "pm2",
           size,
+          crc32: checksum ?? (filled === size && size <= SMALL_ENTRY ? crc32(head, 0) : undefined),
         },
       });
       return "stream";
@@ -143,17 +177,33 @@ function createEntrySink(stream: boolean, reportProgress: boolean): EntrySink {
   };
 
   return {
-    begin(entryPath, entrySize) {
+    begin(entryPath, entrySize, storedCrc = null) {
       path = entryPath;
       size = entrySize;
       id = ++entrySeq;
       written = 0;
       filled = 0;
+      checksum = storedCrc;
+      if (onlyIds && !onlyIds.has(id)) {
+        mode = "skip";
+        return;
+      }
+      if (checksums) {
+        mode = "checksum";
+        checksum = 0;
+        return;
+      }
       mode = stream ? undefined : "whole";
       if (stream) window = new Uint8Array(Math.min(STREAM_WINDOW, size));
       else whole = new Uint8Array(size);
     },
     write(view) {
+      if (mode === "skip") return;
+      if (mode === "checksum") {
+        // Copied first: the view may be in the memory that this call can grow.
+        checksum = crc32(view.slice(), checksum!);
+        return;
+      }
       if (mode === "whole") {
         whole.set(view, written);
         written += view.byteLength;
@@ -177,11 +227,17 @@ function createEntrySink(stream: boolean, reportProgress: boolean): EntrySink {
       }
     },
     end() {
+      if (mode === "skip") return;
+      if (mode === "checksum") {
+        checksums!.push([id, checksum!]);
+        return;
+      }
       if (mode === undefined) mode = decide();
       if (mode === "whole") {
         sendEntry(
           path,
           written === whole.byteLength ? whole : whole.slice(0, written),
+          checksum,
           reportProgress,
           id,
         );
@@ -255,8 +311,10 @@ function rarDecodeGroups(entries: RarManifestEntry[], wanted: number[], cap: num
   return best.map((group) => group.toSorted((a, b) => nested(a) - nested(b) || a - b));
 }
 
-self.onmessage = async ({ data: { file, decoderWorkers, stream = false, members } }) => {
+self.onmessage = async ({ data: { file, decoderWorkers, stream = false, members, pass } }) => {
   const t0 = performance.now();
+  onlyIds = pass?.only && new Set(pass.only);
+  checksums = pass?.checksums ? [] : undefined;
   try {
     const [header, wasm] = await Promise.all([
       file.slice(0, 512).arrayBuffer(),
@@ -303,7 +361,7 @@ self.onmessage = async ({ data: { file, decoderWorkers, stream = false, members 
         let indices = members ?? entries.map((_, index) => index);
         if (!members) {
           onManifest(entries);
-          if (!extractor.solid()) {
+          if (!pass && !extractor.solid()) {
             // Members of a non-solid archive decode independently, so siblings take some.
             const wanted = indices.filter((index) => extractable(entries[index]!));
             for (const entry of entries) if (!extractable(entry)) skipped.push(entry.name);
@@ -314,7 +372,7 @@ self.onmessage = async ({ data: { file, decoderWorkers, stream = false, members 
         }
         for (const index of indices) {
           const entry = entries[index]!;
-          if (!extractable(entry)) {
+          if (!extractable(entry) || (onlyIds && !onlyIds.has(index + 1))) {
             skipped.push(entry.name);
             extractor.skip(index);
             continue;
@@ -324,7 +382,7 @@ self.onmessage = async ({ data: { file, decoderWorkers, stream = false, members 
           const sink = createEntrySink(stream, false);
           // Ids follow the manifest, so entries keep archive order across decoders.
           entrySeq = index;
-          sink.begin(entry.name, entry.size);
+          sink.begin(entry.name, entry.size, entry.crc32);
           extractor.extract(index, (pointer: number, length: number) => {
             sink.write(new Uint8Array(rar.memory.buffer, pointer, length));
             progressDone += length;
@@ -381,7 +439,8 @@ self.onmessage = async ({ data: { file, decoderWorkers, stream = false, members 
         await Promise.all(
           Array.from({ length: Math.min(2, entries.length) }, async () => {
             while (next < entries.length) {
-              const entry = entries[next++]!;
+              const index = next++;
+              const entry = entries[index]!;
               if (
                 entryInfo(entry.name, entry.size, !entry.directory).category === "skip" ||
                 entry.size === 0
@@ -395,7 +454,8 @@ self.onmessage = async ({ data: { file, decoderWorkers, stream = false, members 
                 .slice(entry.offset, entry.offset + entry.size)
                 .arrayBuffer();
               totalBytes! += buffer.byteLength;
-              sendEntry(entry.name, new Uint8Array(buffer));
+              // Numbered by position, since two reads may finish in either order.
+              sendEntry(entry.name, new Uint8Array(buffer), null, true, index + 1);
             }
           }),
         );
@@ -434,6 +494,7 @@ self.onmessage = async ({ data: { file, decoderWorkers, stream = false, members 
         skipped,
         totalBytes,
         durationMs: Math.round(performance.now() - t0),
+        checksums,
       },
     });
   } catch (error) {

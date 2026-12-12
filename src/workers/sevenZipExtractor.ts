@@ -100,7 +100,7 @@ function decode(worker: Worker, job: SevenZipJob): Promise<SevenZipDecoded> {
 /** Parallelize only independently decodable LZMA2 ranges; retain the general decoder fallback. */
 export async function extractSevenZip(
   file: File,
-  onEntry: (path: string, bytes: Uint8Array) => void,
+  onEntry: (path: string, bytes: Uint8Array, crc32: number | null) => void,
   onSkipped: (path: string) => void,
   shouldSkip: (path: string) => boolean,
   workerCap = Math.max(4, Math.min(navigator.hardwareConcurrency || 4, 8)),
@@ -243,7 +243,7 @@ export async function extractSevenZip(
             if (entry.skip) onSkipped(entry.name);
             else {
               totalBytes += entry.size;
-              onEntry(entry.name, output!);
+              onEntry(entry.name, output!, entry.crc);
               output = undefined;
               current = undefined;
             }

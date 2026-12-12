@@ -2,6 +2,7 @@ import { archiveSuffix, isArchiveName } from "../utils/archiveFormats";
 import { compileZipCoreModule } from "../wasm/loadZipCore";
 import init, {
   classify_log_name_or_content,
+  crc32,
   FastDecompressor,
   InflateStream,
 } from "../wasm/pkg_zip/zip_core.js";
@@ -20,6 +21,8 @@ export type ExtractedArchiveResult = {
   skipped: string[];
   totalBytes: number;
   durationMs: number;
+  /** Entry ids and CRC-32s, from a checksum pass. */
+  checksums?: [number, number][] | undefined;
 };
 
 export type EntryExtractJob = {
@@ -40,6 +43,8 @@ export type ExtractedEntryResponse = {
   category: "pm2" | "mongo" | "nginx" | "archive";
   buffer: ArrayBuffer;
   size: number;
+  /** CRC-32 of the bytes, when the archive stores it. */
+  crc32?: number | undefined;
 };
 
 /**
@@ -78,6 +83,7 @@ export type EntryBeginResponse = {
 export type ZipWorkerMessage =
   | { type: "EXTRACT_ENTRY"; payload: EntryExtractJob }
   | { type: "STREAM_DECODE"; payload: StreamDecodeJob }
+  | { type: "CHECKSUM"; payload: { file: Blob } }
   | {
       type: "DECOMPRESS_GZ";
       payload: { id?: number | undefined; fileBuffer: ArrayBuffer; fileName: string };
@@ -89,6 +95,7 @@ export type ZipWorkerResponse =
   | { type: "ENTRY_BEGIN"; payload: EntryBeginResponse }
   | { type: "ENTRY_CHUNK"; payload: { id: number; offset: number; buffer: ArrayBuffer } }
   | { type: "ENTRY_END"; payload: { id: number; size: number } }
+  | { type: "CHECKSUM"; payload: { crc32: number } }
   | { type: "RESULT"; payload: ExtractedArchiveResult }
   | { type: "ERROR"; payload: { message: string; id?: number | undefined } };
 
@@ -485,11 +492,29 @@ async function handleStreamDecode(job: StreamDecodeJob): Promise<void> {
   );
 }
 
+/** CRC-32 of a file's bytes, read a window at a time. */
+async function handleChecksum(file: Blob): Promise<void> {
+  await ensureWasm();
+  const read = (at: number) => file.slice(at, at + OUTPUT_WINDOW).arrayBuffer();
+  let checksum = 0;
+  let next = read(0);
+  for (let at = 0; at < file.size; at += OUTPUT_WINDOW) {
+    const bytes = new Uint8Array(await next);
+    next = read(at + OUTPUT_WINDOW);
+    // An unreadable next window fails when it is awaited.
+    next.catch(() => {});
+    checksum = crc32(bytes, checksum);
+  }
+  self.postMessage({ type: "CHECKSUM", payload: { crc32: checksum } });
+}
+
 self.onmessage = async (e: MessageEvent<ZipWorkerMessage>) => {
   const msg = e.data;
   try {
     if (msg.type === "STREAM_DECODE") {
       await handleStreamDecode(msg.payload);
+    } else if (msg.type === "CHECKSUM") {
+      await handleChecksum(msg.payload.file);
     } else if (msg.type === "EXTRACT_ENTRY") {
       await handleExtractEntry(msg.payload);
     } else if (msg.type === "DECOMPRESS_GZ") {

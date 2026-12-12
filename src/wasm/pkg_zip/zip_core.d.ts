@@ -106,6 +106,11 @@ export class XzBlockDecoder {
  */
 export function classify_log_name_or_content(name: string, sample: Uint8Array): string;
 
+/**
+ * CRC-32 of `bytes`, continuing from the CRC-32 of the bytes before them (0 at the start).
+ */
+export function crc32(bytes: Uint8Array, previous: number): number;
+
 export function extract_archive_stream(length: number, format: string, read: Function, begin: Function, chunk: Function, commit: Function, skipped: Function, on_manifest: Function): number;
 
 /**
@@ -138,6 +143,7 @@ export interface InitOutput {
     readonly bzipscanner_new: () => number;
     readonly bzipscanner_scan: (a: number, b: number, c: number) => void;
     readonly classify_log_name_or_content: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly crc32: (a: number, b: number, c: number) => number;
     readonly extract_archive_stream: (a: number, b: number, c: number, d: any, e: any, f: any, g: any, h: any, i: any) => [number, number, number];
     readonly fastdecompressor_clear: (a: number) => void;
     readonly fastdecompressor_decompress_deflate: (a: number, b: number, c: number, d: number) => [number, number, number];

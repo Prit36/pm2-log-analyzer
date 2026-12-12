@@ -84,6 +84,8 @@ struct ManifestEntry<'a> {
     packed: u64,
     stored: bool,
     directory: bool,
+    /// CRC-32 of the unpacked bytes; archives made with BLAKE2 checksums have none.
+    crc32: Option<u32>,
     modified_ms: Option<f64>,
 }
 
@@ -148,6 +150,7 @@ impl RarExtractor {
                     || entry.is_symlink
                     || entry.is_hardlink
                     || entry.is_file_copy,
+                crc32: entry.crc32,
                 modified_ms: entry
                     .mtime
                     .and_then(|time| time.duration_since(UNIX_EPOCH).ok())

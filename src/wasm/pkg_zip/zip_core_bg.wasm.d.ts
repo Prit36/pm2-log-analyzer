@@ -16,6 +16,7 @@ export const bzipscanner_markers: (a: number) => [number, number];
 export const bzipscanner_new: () => number;
 export const bzipscanner_scan: (a: number, b: number, c: number) => void;
 export const classify_log_name_or_content: (a: number, b: number, c: number, d: number) => [number, number];
+export const crc32: (a: number, b: number, c: number) => number;
 export const extract_archive_stream: (a: number, b: number, c: number, d: any, e: any, f: any, g: any, h: any, i: any) => [number, number, number];
 export const fastdecompressor_clear: (a: number) => void;
 export const fastdecompressor_decompress_deflate: (a: number, b: number, c: number, d: number) => [number, number, number];

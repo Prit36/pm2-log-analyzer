@@ -402,6 +402,19 @@ export function classify_log_name_or_content(name, sample) {
 }
 
 /**
+ * CRC-32 of `bytes`, continuing from the CRC-32 of the bytes before them (0 at the start).
+ * @param {Uint8Array} bytes
+ * @param {number} previous
+ * @returns {number}
+ */
+export function crc32(bytes, previous) {
+    const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.crc32(ptr0, len0, previous);
+    return ret >>> 0;
+}
+
+/**
  * @param {number} length
  * @param {string} format
  * @param {Function} read
