@@ -1,11 +1,6 @@
-import path from "path";
-import { fileURLToPath } from "url";
 import tailwindcss from "@tailwindcss/vite";
 import solid from "@solidjs/vite-plugin";
 import { defineConfig } from "vite";
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
 
 /** COOP/COEP keep crossOriginIsolated available for any SAB use; Wasm path does not require it. */
 const coiHeaders = {
@@ -17,11 +12,6 @@ const coiHeaders = {
 export default defineConfig({
   clearScreen: false,
   plugins: [solid(), tailwindcss()],
-  resolve: {
-    alias: {
-      "@": path.resolve(__dirname, "src"),
-    },
-  },
   server: {
     port: 5173,
     strictPort: true,

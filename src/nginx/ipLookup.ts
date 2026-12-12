@@ -1,5 +1,5 @@
 import { reactive } from "../store/reactive";
-import { createStore } from "zustand/vanilla";
+import { createStore } from "../store/createStore";
 
 /**
  * Client IP → country / network lookups through the free country.is API
@@ -26,7 +26,7 @@ type IpInfoState = {
   error: string | null;
 };
 
-export const ipInfoStore = createStore<IpInfoState>()(() => ({
+export const ipInfoStore = createStore<IpInfoState>(() => ({
   infos: {},
   loading: 0,
   error: null,

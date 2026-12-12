@@ -36,7 +36,10 @@ mongo-core = { path = "../wasm/mongo-core" }
 nginx-core = { path = "../wasm/nginx-core" }
 memmap2 = "0.9"
 rayon = "1.12"
-hashbrown = "0.17"
+hashbrown = { version = "0.17", default-features = false, features = [
+  "default-hasher",
+  "inline-more",
+] }
 memchr = "2.8"
 libdeflater = "1.26.1"
 crc32fast = "1.5"

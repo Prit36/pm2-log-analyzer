@@ -41,6 +41,8 @@ error.
 
 - RAR4 browser timestamps go through JavaScript `Date`, which keeps the local
   time zone and daylight saving rules.
+- Browser builds leave out `rayon`: `lz/no_threads.rs` stands in for it, because
+  members decode on one thread there.
 - A header cut off inside its first seven bytes is an error.
 - Single-threaded RAR5 decoding stops when the input ends inside a block.
   Upstream loops forever there, so a damaged file froze the browser import.

@@ -15,7 +15,10 @@
 //! direction is Huffman-table state, and that is resolved before the next
 //! dispatch — see [`LzDecoder::run_block_controller`] for the full argument.
 
-use rayon::ThreadPool;
+#[cfg(target_family = "wasm")]
+use super::no_threads::{Scope, ThreadPool};
+#[cfg(not(target_family = "wasm"))]
+use rayon::{Scope, ThreadPool};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -1626,7 +1629,7 @@ fn plan_batch_dispatch(
 /// are enabled).
 #[allow(clippy::too_many_arguments)]
 fn spawn_batch_assignments<'scope>(
-    scope: &rayon::Scope<'scope>,
+    scope: &Scope<'scope>,
     input: &'scope [u8],
     blocks: &'scope [BlockInfo],
     assignments: &[BlockAssignment],
@@ -1778,8 +1781,14 @@ fn decoded_item_buffers(buffers: &mut Vec<DecodedItems>, active_len: usize) -> &
     &mut buffers[..active_len]
 }
 
+#[cfg(target_family = "wasm")]
+fn rar_decode_pool() -> Option<&'static ThreadPool> {
+    None
+}
+
 /// Dedicated bounded pool for RAR block decode. Keeps decode fan-out off the
 /// shared global pool and bounds wake/park churn.
+#[cfg(not(target_family = "wasm"))]
 fn rar_decode_pool() -> Option<&'static ThreadPool> {
     use std::sync::OnceLock;
 

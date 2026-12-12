@@ -75,7 +75,7 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
 
 | Layer | Technology | Details |
 |---|---|---|
-| **UI** | SolidJS 2, Tailwind CSS 4, Zustand (vanilla stores), hand-written SVG charts | Fine-grained signals (no virtual DOM), dark/light theme, virtualized data tables, worker bundles loaded as separate files; first load runs only the shell (each mode's dashboard, the upload pipeline and exports are lazy chunks, and parser workers start at idle, never at launch in the desktop app); self-hosted IBM Plex fonts; visited modes stay mounted, so switching back is instant |
+| **UI** | SolidJS 2, Tailwind CSS 4, small vanilla stores, hand-written SVG charts | Fine-grained signals (no virtual DOM), dark/light theme, virtualized data tables, worker bundles loaded as separate files; first load runs only the shell (each mode's dashboard, the upload pipeline and exports are lazy chunks, and parser workers start at idle, never at launch in the desktop app); self-hosted IBM Plex fonts; visited modes stay mounted, so switching back is instant |
 | **App Shell** | TypeScript 7 (strict), Vite 8 | Fast build, scoped Tailwind styles, zero network dependencies |
 | **Desktop Shell** | WebView2 (`webview2-com`, `windows`), Rayon | Win32 window, embedded compressed frontend, native file dialogs and drops, background progress streaming, loopback payload server |
 | **Tooling** | oxlint, oxfmt, Playwright | High-speed linting, formatting, and automated browser/CDP benchmarks |
@@ -262,7 +262,7 @@ File Drop / Pick (logs, archives, folders)
        Compact binary wire format (encode_shard + merge_shard_bytes)
        Immediate post-parse worker termination (reclaims 50% RSS)
   → RelHist logarithmic histogram sketch merge
-  → Zustand store → per-key Solid signals → SolidJS UI (virtualized tables)
+  → vanilla store → per-key Solid signals → SolidJS UI (virtualized tables)
 
 [ Native Desktop Target (WebView2) ]
 File Drop / Pick / Directory Picker
@@ -391,7 +391,7 @@ Benchmark histories and stage breakdowns are appended to `scripts/bench/*_histor
 │   ├── mongo/             # MongoDB domain types, formatting, and Excel export
 │   ├── nginx/             # Nginx report types, filters, and Excel export
 │   ├── services/          # Desktop bridge (desktop.ts messages, nativeBridge.ts ingest)
-│   ├── store/             # Zustand vanilla stores + reactive() Solid views (analysisStore, mongoStore, appModeStore)
+│   ├── store/             # Vanilla stores (createStore) + reactive() Solid views (analysisStore, mongoStore, appModeStore)
 │   ├── utils/             # Formatters, RelHist sketches, ZIP extractor (zipExtractor.ts), XLSX builder (xlsx.ts)
 │   ├── wasm/              # Embedded Wasm bytes, lazy RAR asset, wasm-bindgen glue
 │   └── workers/           # Web Workers (logParserWorker, mongoParserWorker, zipExtractWorker, xlsxWorker)

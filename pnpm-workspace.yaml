@@ -1,5 +1,2 @@
-allowBuilds:
-  esbuild: true
 minimumReleaseAgeExclude:
-  - "@types/node@26.6.3"
   - "@lucide/solid@1.90.0"

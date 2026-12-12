@@ -1,6 +1,5 @@
 import { reactive } from "./reactive";
-import { createStore } from "zustand/vanilla";
-import { persist } from "zustand/middleware";
+import { createStore } from "./createStore";
 import type {
   AggregatedEndpoint,
   AggregatedResult,
@@ -121,139 +120,131 @@ type AnalysisState = {
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
-export const analysisStore = createStore<AnalysisState>()(
-  persist(
-    (set, get) => ({
-      theme: "light",
-      sourceKind: "none",
-      fileName: null,
-      fileNames: [],
-      fileSize: null,
-      loadedFiles: [],
-      hasData: false,
-      result: null,
-      isParsing: false,
-      isWorkerReady: false,
-      progress: null,
-      error: null,
-      filters: { ...DEFAULT_FILTERS },
-      toast: null,
-      pasteOpen: false,
+export const analysisStore = createStore<AnalysisState>(
+  (set, get) => ({
+    theme: "light",
+    sourceKind: "none",
+    fileName: null,
+    fileNames: [],
+    fileSize: null,
+    loadedFiles: [],
+    hasData: false,
+    result: null,
+    isParsing: false,
+    isWorkerReady: false,
+    progress: null,
+    error: null,
+    filters: { ...DEFAULT_FILTERS },
+    toast: null,
+    pasteOpen: false,
 
-      toggleTheme: () => {
-        const next = get().theme === "light" ? "dark" : "light";
-        document.documentElement.classList.toggle("dark", next === "dark");
-        set({ theme: next });
-      },
-      setTheme: (theme) => {
-        document.documentElement.classList.toggle("dark", theme === "dark");
-        set({ theme });
-      },
-      setWorkerReady: (ready) => set({ isWorkerReady: ready }),
-      setParsing: (parsing) => set({ isParsing: parsing }),
-      setProgress: (progress) => set({ progress }),
-      setResult: (result) =>
-        set({
-          result,
-          hasData:
-            result !== null &&
-            (result.summary.matched > 0 ||
-              result.cronSummary.jobs > 0 ||
-              result.unmatchedCount > 0),
-        }),
-      setError: (error) => set({ error }),
-      setSourceFile: (name, size) =>
-        set({
-          sourceKind: "file",
-          fileName: name,
-          fileNames: [name],
-          fileSize: size,
-          pasteOpen: false,
-        }),
-      setSourceFiles: (files) => {
-        const totalSize = files.reduce((acc, f) => acc + f.size, 0);
-        const names = files.map((f) => f.name);
-        const displayName =
-          files.length === 1
-            ? files[0]!.name
-            : `${files.length} log files (${files[0]!.name}, ...)`;
-        set({
-          sourceKind: "file",
-          fileName: displayName,
-          fileNames: names,
-          fileSize: totalSize,
-          pasteOpen: false,
-        });
-      },
-      setLoadedFiles: (files) => {
-        const totalSize = files.reduce((acc, f) => acc + f.size, 0);
-        const names = files.map((f) => f.name);
-        const displayName =
-          files.length === 1
-            ? files[0]!.name
-            : `${files.length} log files (${files[0]!.name}, ...)`;
-        set({
-          sourceKind: "file",
-          fileName: displayName,
-          fileNames: names,
-          fileSize: totalSize,
-          loadedFiles: files,
-          pasteOpen: false,
-        });
-        return files;
-      },
-      appendLoadedFiles: (newFiles) => get().setLoadedFiles([...get().loadedFiles, ...newFiles]),
-      setSourcePaste: () =>
-        set({
-          sourceKind: "paste",
-          fileName: null,
-          fileNames: [],
-          fileSize: null,
-          loadedFiles: [],
-        }),
-      setFilters: (patch) => set({ filters: { ...get().filters, ...patch } }),
-      setDateFilter: (dateFilter) => set({ filters: { ...get().filters, dateFilter } }),
-      setMethodFilter: (methods) => set({ filters: { ...get().filters, methods } }),
-      toggleMethod: (method) => {
-        const { methods } = get().filters;
-        const next = methods.includes(method)
-          ? methods.filter((m) => m !== method)
-          : [...methods, method];
-        set({ filters: { ...get().filters, methods: next } });
-      },
-      showToast: (message) => {
-        if (toastTimer) clearTimeout(toastTimer);
-        set({ toast: message });
-        toastTimer = setTimeout(() => {
-          set({ toast: null });
-        }, 3200);
-      },
-      clearToast: () => {
-        if (toastTimer) clearTimeout(toastTimer);
-        set({ toast: null });
-      },
-      setPasteOpen: (open) => set({ pasteOpen: open }),
-      resetFilters: () => set({ filters: { ...DEFAULT_FILTERS } }),
-      clearAnalysis: () =>
-        set({
-          sourceKind: "none",
-          fileName: null,
-          fileNames: [],
-          fileSize: null,
-          loadedFiles: [],
-          hasData: false,
-          result: null,
-          progress: null,
-          error: null,
-          isParsing: false,
-          pasteOpen: false,
-        }),
-    }),
-    {
-      name: "pm2-analyzer-filters",
-      partialize: (s) => ({ filters: s.filters, theme: s.theme }),
+    toggleTheme: () => {
+      const next = get().theme === "light" ? "dark" : "light";
+      document.documentElement.classList.toggle("dark", next === "dark");
+      set({ theme: next });
     },
-  ),
+    setTheme: (theme) => {
+      document.documentElement.classList.toggle("dark", theme === "dark");
+      set({ theme });
+    },
+    setWorkerReady: (ready) => set({ isWorkerReady: ready }),
+    setParsing: (parsing) => set({ isParsing: parsing }),
+    setProgress: (progress) => set({ progress }),
+    setResult: (result) =>
+      set({
+        result,
+        hasData:
+          result !== null &&
+          (result.summary.matched > 0 || result.cronSummary.jobs > 0 || result.unmatchedCount > 0),
+      }),
+    setError: (error) => set({ error }),
+    setSourceFile: (name, size) =>
+      set({
+        sourceKind: "file",
+        fileName: name,
+        fileNames: [name],
+        fileSize: size,
+        pasteOpen: false,
+      }),
+    setSourceFiles: (files) => {
+      const totalSize = files.reduce((acc, f) => acc + f.size, 0);
+      const names = files.map((f) => f.name);
+      const displayName =
+        files.length === 1 ? files[0]!.name : `${files.length} log files (${files[0]!.name}, ...)`;
+      set({
+        sourceKind: "file",
+        fileName: displayName,
+        fileNames: names,
+        fileSize: totalSize,
+        pasteOpen: false,
+      });
+    },
+    setLoadedFiles: (files) => {
+      const totalSize = files.reduce((acc, f) => acc + f.size, 0);
+      const names = files.map((f) => f.name);
+      const displayName =
+        files.length === 1 ? files[0]!.name : `${files.length} log files (${files[0]!.name}, ...)`;
+      set({
+        sourceKind: "file",
+        fileName: displayName,
+        fileNames: names,
+        fileSize: totalSize,
+        loadedFiles: files,
+        pasteOpen: false,
+      });
+      return files;
+    },
+    appendLoadedFiles: (newFiles) => get().setLoadedFiles([...get().loadedFiles, ...newFiles]),
+    setSourcePaste: () =>
+      set({
+        sourceKind: "paste",
+        fileName: null,
+        fileNames: [],
+        fileSize: null,
+        loadedFiles: [],
+      }),
+    setFilters: (patch) => set({ filters: { ...get().filters, ...patch } }),
+    setDateFilter: (dateFilter) => set({ filters: { ...get().filters, dateFilter } }),
+    setMethodFilter: (methods) => set({ filters: { ...get().filters, methods } }),
+    toggleMethod: (method) => {
+      const { methods } = get().filters;
+      const next = methods.includes(method)
+        ? methods.filter((m) => m !== method)
+        : [...methods, method];
+      set({ filters: { ...get().filters, methods: next } });
+    },
+    showToast: (message) => {
+      if (toastTimer) clearTimeout(toastTimer);
+      set({ toast: message });
+      toastTimer = setTimeout(() => {
+        set({ toast: null });
+      }, 3200);
+    },
+    clearToast: () => {
+      if (toastTimer) clearTimeout(toastTimer);
+      set({ toast: null });
+    },
+    setPasteOpen: (open) => set({ pasteOpen: open }),
+    resetFilters: () => set({ filters: { ...DEFAULT_FILTERS } }),
+    clearAnalysis: () =>
+      set({
+        sourceKind: "none",
+        fileName: null,
+        fileNames: [],
+        fileSize: null,
+        loadedFiles: [],
+        hasData: false,
+        result: null,
+        progress: null,
+        error: null,
+        isParsing: false,
+        pasteOpen: false,
+      }),
+  }),
+  {
+    name: "pm2-analyzer-filters",
+    partialize: (s) => ({ filters: s.filters, theme: s.theme }),
+  },
 );
 
 export function workerParseOptions(filters: AnalysisFilters): ParseOptions {

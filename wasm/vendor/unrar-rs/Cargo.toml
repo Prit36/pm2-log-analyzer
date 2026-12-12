@@ -11,7 +11,9 @@ repository = "https://github.com/scryer-media/rarpar"
 crc32fast = "1"
 memchr = "2"
 ppmd-turbo = "0.1.1"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 rayon = "1.12"
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-js-sys = "=0.3.103"
+js-sys = { version = "=0.3.103", default-features = false }

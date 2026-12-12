@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::time::UNIX_EPOCH;
 use unrar_rs::{CompressionMethod, DecodeMode, MemberInfo, RarArchive};
@@ -75,18 +76,19 @@ fn open(
     Ok((archive, entries))
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ManifestEntry<'a> {
-    name: &'a str,
-    size: u64,
-    /// Compressed bytes and whether they are only copied (method 0), to balance decoders.
-    packed: u64,
-    stored: bool,
-    directory: bool,
-    /// CRC-32 of the unpacked bytes; archives made with BLAKE2 checksums have none.
-    crc32: Option<u32>,
-    modified_ms: Option<f64>,
+/// Appends `text` as a JSON string.
+fn push_json_string(json: &mut String, text: &str) {
+    json.push('"');
+    for character in text.chars() {
+        match character {
+            '"' | '\\' => json.extend(['\\', character]),
+            '\0'..='\x1f' => {
+                let _ = write!(json, "\\u{:04x}", character as u32);
+            }
+            _ => json.push(character),
+        }
+    }
+    json.push('"');
 }
 
 struct Output<'a> {
@@ -137,27 +139,36 @@ impl RarExtractor {
         Ok(Self { archive, entries })
     }
 
-    pub fn manifest(&self) -> Result<String, JsValue> {
-        let entries: Vec<_> = self
-            .entries
-            .iter()
-            .map(|entry| ManifestEntry {
-                name: &entry.name,
-                size: entry.unpacked_size.unwrap(),
-                packed: entry.compressed_size,
-                stored: entry.compression.method == CompressionMethod::Store,
-                directory: entry.is_directory
-                    || entry.is_symlink
-                    || entry.is_hardlink
-                    || entry.is_file_copy,
-                crc32: entry.crc32,
-                modified_ms: entry
+    /// JSON list of the members, the `RarManifestEntry[]` of `archiveExtractWorker.ts`.
+    /// `packed` and `stored` (method 0, only copied) balance decoders; `crc32` is of the
+    /// unpacked bytes, and archives made with BLAKE2 checksums have none.
+    pub fn manifest(&self) -> String {
+        let mut json = String::from("[");
+        for entry in &self.entries {
+            if json.len() > 1 {
+                json.push(',');
+            }
+            json.push_str("{\"name\":");
+            push_json_string(&mut json, &entry.name);
+            let directory = entry.is_directory
+                || entry.is_symlink
+                || entry.is_hardlink
+                || entry.is_file_copy;
+            let _ = write!(
+                json,
+                ",\"size\":{},\"packed\":{},\"stored\":{},\"directory\":{directory},\"crc32\":{},\"modifiedMs\":{}}}",
+                entry.unpacked_size.unwrap(),
+                entry.compressed_size,
+                entry.compression.method == CompressionMethod::Store,
+                entry.crc32.map_or("null".into(), |crc| crc.to_string()),
+                entry
                     .mtime
                     .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                    .map(|duration| duration.as_millis() as f64),
-            })
-            .collect();
-        serde_json::to_string(&entries).map_err(|error| JsValue::from_str(&error.to_string()))
+                    .map_or("null".into(), |time| time.as_millis().to_string()),
+            );
+        }
+        json.push(']');
+        json
     }
 
     /// Whether members continue an earlier member's dictionary and must decode in order.

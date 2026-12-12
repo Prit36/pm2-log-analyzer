@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js";
-import type { StoreApi } from "zustand/vanilla";
+import type { StoreApi } from "./createStore";
 
 /**
  * A read-only reactive view of a store: one signal per top-level state key, fed by the

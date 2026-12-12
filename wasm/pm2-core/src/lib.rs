@@ -15,11 +15,11 @@ mod parse;
 mod relhist;
 mod store;
 
-#[cfg(feature = "wasm-bindings")]
+#[cfg(all(feature = "wasm-bindings", target_arch = "wasm32"))]
 use wasm_bindgen::prelude::*;
 
 /// Merge shard PM2P partials into browser API columns; see [`store::merge_pm2_columns`].
-#[cfg(feature = "wasm-bindings")]
+#[cfg(all(feature = "wasm-bindings", target_arch = "wasm32"))]
 #[wasm_bindgen(js_name = merge_pm2_columns)]
 pub fn merge_pm2_columns_wasm(
     wires: &[u8],
@@ -33,7 +33,7 @@ pub fn merge_pm2_columns_wasm(
 
 /// Opaque engine handle for JS.
 #[cfg(feature = "wasm-bindings")]
-#[wasm_bindgen]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct Pm2Engine {
     inner: Engine,
 }
@@ -72,9 +72,9 @@ impl Pm2Engine {
 }
 
 #[cfg(feature = "wasm-bindings")]
-#[wasm_bindgen]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 impl Pm2Engine {
-    #[wasm_bindgen(constructor)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
     pub fn new() -> Pm2Engine {
         Pm2Engine {
             inner: Engine::new(),

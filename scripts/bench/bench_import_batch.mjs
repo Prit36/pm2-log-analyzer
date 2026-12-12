@@ -4,7 +4,7 @@ import { basename, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { createServer } from "node:net";
 import { performance } from "node:perf_hooks";
-import { chromium } from "playwright";
+import { chromium } from "playwright-core";
 
 const DEFAULT_FILES = [
   "monday-14-09.zip",

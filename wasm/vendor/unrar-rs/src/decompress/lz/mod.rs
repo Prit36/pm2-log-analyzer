@@ -23,6 +23,8 @@ pub mod bitstream;
 pub(super) mod block_reader;
 pub mod filter;
 pub mod huffman;
+#[cfg(target_family = "wasm")]
+mod no_threads;
 mod parallel;
 pub(super) mod phase_diagnostics;
 pub(super) mod staged_input;

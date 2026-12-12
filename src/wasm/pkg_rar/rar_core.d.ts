@@ -5,6 +5,11 @@ export class RarExtractor {
     free(): void;
     [Symbol.dispose](): void;
     extract(index: number, callback: Function): number;
+    /**
+     * JSON list of the members, the `RarManifestEntry[]` of `archiveExtractWorker.ts`.
+     * `packed` and `stored` (method 0, only copied) balance decoders; `crc32` is of the
+     * unpacked bytes, and archives made with BLAKE2 checksums have none.
+     */
     manifest(): string;
     constructor(length: number, read: Function);
     skip(index: number): void;
@@ -20,7 +25,7 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_rarextractor_free: (a: number, b: number) => void;
     readonly rarextractor_extract: (a: number, b: number, c: any) => [number, number, number];
-    readonly rarextractor_manifest: (a: number) => [number, number, number, number];
+    readonly rarextractor_manifest: (a: number) => [number, number];
     readonly rarextractor_new: (a: number, b: any) => [number, number, number];
     readonly rarextractor_skip: (a: number, b: number) => [number, number];
     readonly rarextractor_solid: (a: number) => number;

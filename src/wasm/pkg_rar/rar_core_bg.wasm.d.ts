@@ -3,7 +3,7 @@
 export const memory: WebAssembly.Memory;
 export const __wbg_rarextractor_free: (a: number, b: number) => void;
 export const rarextractor_extract: (a: number, b: number, c: any) => [number, number, number];
-export const rarextractor_manifest: (a: number) => [number, number, number, number];
+export const rarextractor_manifest: (a: number) => [number, number];
 export const rarextractor_new: (a: number, b: any) => [number, number, number];
 export const rarextractor_skip: (a: number, b: number) => [number, number];
 export const rarextractor_solid: (a: number) => number;

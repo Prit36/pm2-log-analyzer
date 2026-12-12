@@ -30,19 +30,16 @@
   "dependencies": {
     "@lucide/solid": "1.90.0",
     "@solidjs/web": "2.0.5",
-    "clsx": "2.1.1",
     "flag-icons": "7.5.0",
     "solid-js": "2.0.5",
-    "tailwind-merge": "3.7.0",
-    "zustand": "^5.0.15"
+    "tailwind-merge": "3.7.0"
   },
   "devDependencies": {
     "@solidjs/vite-plugin": "3.0.1",
     "@tailwindcss/vite": "4.3.3",
-    "@types/node": "^26.6.3",
     "oxfmt": "^0.70.0",
     "oxlint": "^1.85.0",
-    "playwright": "^1.63.0",
+    "playwright-core": "^1.63.0",
     "tailwindcss": "4.3.3",
     "typescript": "7.0.2",
     "vite": "8.3.1"
