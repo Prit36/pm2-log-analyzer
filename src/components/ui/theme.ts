@@ -1,4 +1,7 @@
-import { Database, FileText, Network, type LucideIcon } from "@lucide/solid";
+import Database from "@lucide/solid/icons/database";
+import FileText from "@lucide/solid/icons/file-text";
+import Network from "@lucide/solid/icons/network";
+import type { LucideIcon } from "@lucide/solid";
 import type { AppMode } from "../../store/appModeStore";
 
 /** Literal class strings per mode so Tailwind can see them. */

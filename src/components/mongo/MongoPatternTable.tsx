@@ -1,16 +1,14 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Dynamic } from "@solidjs/web";
-import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpDown,
-  Check,
-  Copy,
-  ExternalLink,
-  Flame,
-  Lightbulb,
-  RotateCcw,
-} from "@lucide/solid";
+import ArrowDown from "@lucide/solid/icons/arrow-down";
+import ArrowUp from "@lucide/solid/icons/arrow-up";
+import ArrowUpDown from "@lucide/solid/icons/arrow-up-down";
+import Check from "@lucide/solid/icons/check";
+import Copy from "@lucide/solid/icons/copy";
+import ExternalLink from "@lucide/solid/icons/external-link";
+import Flame from "@lucide/solid/icons/flame";
+import Lightbulb from "@lucide/solid/icons/lightbulb";
+import RotateCcw from "@lucide/solid/icons/rotate-ccw";
 import {
   countActiveMongoFilters,
   type MongoQueryPattern,

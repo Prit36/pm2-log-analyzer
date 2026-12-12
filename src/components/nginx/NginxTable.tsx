@@ -1,6 +1,10 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Dynamic, type JSX } from "@solidjs/web";
-import { ArrowDown, ArrowUp, ArrowUpDown, Search, X } from "@lucide/solid";
+import ArrowDown from "@lucide/solid/icons/arrow-down";
+import ArrowUp from "@lucide/solid/icons/arrow-up";
+import ArrowUpDown from "@lucide/solid/icons/arrow-up-down";
+import Search from "@lucide/solid/icons/search";
+import X from "@lucide/solid/icons/x";
 import { formatNum } from "../../utils/format";
 import { cn } from "../../utils/cn";
 import { VirtualList } from "../ui/VirtualList";

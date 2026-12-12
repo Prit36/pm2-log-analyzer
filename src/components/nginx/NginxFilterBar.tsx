@@ -1,5 +1,9 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { ChevronDown, RotateCcw, Search, SlidersHorizontal, X } from "@lucide/solid";
+import ChevronDown from "@lucide/solid/icons/chevron-down";
+import RotateCcw from "@lucide/solid/icons/rotate-ccw";
+import Search from "@lucide/solid/icons/search";
+import SlidersHorizontal from "@lucide/solid/icons/sliders-horizontal";
+import X from "@lucide/solid/icons/x";
 import { nginxState, nginxStore } from "../../store/nginxStore";
 import { reaggregateNginx } from "../../hooks/useNginxParserWorker";
 import { DEFAULT_NGINX_FILTERS } from "../../nginx/types";

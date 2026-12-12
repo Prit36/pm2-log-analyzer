@@ -1,6 +1,9 @@
 import { createMemo, createRoot, Show } from "solid-js";
 import { Dynamic } from "@solidjs/web";
-import { ArrowDown, ArrowUp, ArrowUpDown, Copy } from "@lucide/solid";
+import ArrowDown from "@lucide/solid/icons/arrow-down";
+import ArrowUp from "@lucide/solid/icons/arrow-up";
+import ArrowUpDown from "@lucide/solid/icons/arrow-up-down";
+import Copy from "@lucide/solid/icons/copy";
 import { EmptyNote, ghostButtonClass } from "./ui/primitives";
 import { VirtualList, type VirtualListApi } from "./ui/VirtualList";
 import type { AggregatedEndpoint } from "../parser";

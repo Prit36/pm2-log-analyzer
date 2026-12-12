@@ -1,6 +1,8 @@
 import { For, Show } from "solid-js";
 import { Dynamic } from "@solidjs/web";
-import { Moon, Sun, X } from "@lucide/solid";
+import Moon from "@lucide/solid/icons/moon";
+import Sun from "@lucide/solid/icons/sun";
+import X from "@lucide/solid/icons/x";
 import { appModeState, appModeStore, type AppMode } from "../../store/appModeStore";
 import { analysisState, analysisStore } from "../../store/analysisStore";
 import { mongoState, mongoStore } from "../../store/mongoStore";

@@ -1,5 +1,6 @@
 import { createSignal, For, lazy, Loading, Match, Show, Switch } from "solid-js";
-import { AlertTriangle, Info } from "@lucide/solid";
+import AlertTriangle from "@lucide/solid/icons/triangle-exclamation-point";
+import Info from "@lucide/solid/icons/info";
 import { nginxState } from "../../store/nginxStore";
 import type { NginxResult, NginxView } from "../../nginx/types";
 import { formatNum } from "../../utils/format";

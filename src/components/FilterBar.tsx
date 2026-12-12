@@ -1,5 +1,8 @@
 import { For, Show } from "solid-js";
-import { RotateCcw, Search, SlidersHorizontal, X } from "@lucide/solid";
+import RotateCcw from "@lucide/solid/icons/rotate-ccw";
+import Search from "@lucide/solid/icons/search";
+import SlidersHorizontal from "@lucide/solid/icons/sliders-horizontal";
+import X from "@lucide/solid/icons/x";
 import {
   countActiveAnalysisFilters,
   EMPTY_DATES,

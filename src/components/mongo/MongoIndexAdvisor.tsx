@@ -1,5 +1,6 @@
 import { createMemo, For, Show } from "solid-js";
-import { Copy, Lightbulb } from "@lucide/solid";
+import Copy from "@lucide/solid/icons/copy";
+import Lightbulb from "@lucide/solid/icons/lightbulb";
 import type { MongoQueryPattern } from "../../mongo/types";
 import { mongoState, mongoStore } from "../../store/mongoStore";
 import { formatDuration, formatNum } from "../../utils/format";

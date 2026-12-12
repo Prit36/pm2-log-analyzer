@@ -1,19 +1,17 @@
 import { createMemo, createSignal, For, Show, type Accessor } from "solid-js";
-import {
-  AlertTriangle,
-  ArrowRight,
-  CheckCircle2,
-  Clock,
-  ExternalLink,
-  Flame,
-  Globe,
-  RotateCcw,
-  Search,
-  ShieldAlert,
-  Terminal,
-  User,
-  X,
-} from "@lucide/solid";
+import AlertTriangle from "@lucide/solid/icons/triangle-exclamation-point";
+import ArrowRight from "@lucide/solid/icons/arrow-right";
+import CheckCircle2 from "@lucide/solid/icons/circle-check";
+import Clock from "@lucide/solid/icons/clock";
+import ExternalLink from "@lucide/solid/icons/external-link";
+import Flame from "@lucide/solid/icons/flame";
+import Globe from "@lucide/solid/icons/globe";
+import RotateCcw from "@lucide/solid/icons/rotate-ccw";
+import Search from "@lucide/solid/icons/search";
+import ShieldAlert from "@lucide/solid/icons/shield-exclamation-point";
+import Terminal from "@lucide/solid/icons/terminal";
+import User from "@lucide/solid/icons/user";
+import X from "@lucide/solid/icons/x";
 import { mongoState, mongoStore } from "../../store/mongoStore";
 import { reaggregateMongo, resetMongoFilters } from "../../hooks/useMongoParserWorker";
 import { countActiveMongoFilters, type MongoUserActivity } from "../../mongo/types";

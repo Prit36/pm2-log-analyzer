@@ -1,6 +1,9 @@
 import { createMemo, For, Show } from "solid-js";
 import { Dynamic } from "@solidjs/web";
-import { ArrowDown, ArrowUp, Copy, Filter } from "@lucide/solid";
+import ArrowDown from "@lucide/solid/icons/arrow-down";
+import ArrowUp from "@lucide/solid/icons/arrow-up";
+import Copy from "@lucide/solid/icons/copy";
+import Filter from "@lucide/solid/icons/funnel";
 import { nginxState, nginxStore } from "../../store/nginxStore";
 import type { NginxEndpoint, NginxMetric, NginxResult, NginxSortKey } from "../../nginx/types";
 import { formatBytes, formatNum } from "../../utils/format";

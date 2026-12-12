@@ -1,5 +1,7 @@
 import { For, Show } from "solid-js";
-import { ClipboardPaste, FolderOpen, UploadCloud } from "@lucide/solid";
+import ClipboardPaste from "@lucide/solid/icons/clipboard-paste";
+import FolderOpen from "@lucide/solid/icons/folder-open";
+import UploadCloud from "@lucide/solid/icons/cloud-upload";
 import type { AppMode } from "../../store/appModeStore";
 import { analysisState } from "../../store/analysisStore";
 import { mongoState } from "../../store/mongoStore";

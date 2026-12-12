@@ -1,6 +1,12 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Dynamic, type JSX } from "@solidjs/web";
-import { Bot, Copy, Globe, Link2, Monitor, Terminal, X } from "@lucide/solid";
+import Bot from "@lucide/solid/icons/bot";
+import Copy from "@lucide/solid/icons/copy";
+import Globe from "@lucide/solid/icons/globe";
+import Link2 from "@lucide/solid/icons/link-horizontal";
+import Monitor from "@lucide/solid/icons/monitor";
+import Terminal from "@lucide/solid/icons/terminal";
+import X from "@lucide/solid/icons/x";
 import { nginxStore } from "../../store/nginxStore";
 import type { NginxBreakdown, NginxResult } from "../../nginx/types";
 import { agentKindLabel, parseUserAgent, type AgentKind } from "../../nginx/userAgent";

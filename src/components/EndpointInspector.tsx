@@ -1,5 +1,8 @@
 import { createMemo, createSignal, For, isPending, Loading, Show } from "solid-js";
-import { ChevronDown, ChevronUp, Copy, X } from "@lucide/solid";
+import ChevronDown from "@lucide/solid/icons/chevron-down";
+import ChevronUp from "@lucide/solid/icons/chevron-up";
+import Copy from "@lucide/solid/icons/copy";
+import X from "@lucide/solid/icons/x";
 import type { AggregatedEndpoint } from "../parser";
 import { formatDuration, formatMs, formatNum } from "../utils/format";
 import { binOf, LATENCY_BIN_COUNT } from "../utils/latencyBins";

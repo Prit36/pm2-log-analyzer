@@ -1,5 +1,9 @@
 import { createMemo, createSignal, Match, Show, Switch } from "solid-js";
-import { AlertTriangle, ArrowRight, House, Loader2, RotateCcw } from "@lucide/solid";
+import AlertTriangle from "@lucide/solid/icons/triangle-exclamation-point";
+import ArrowRight from "@lucide/solid/icons/arrow-right";
+import House from "@lucide/solid/icons/house";
+import Loader2 from "@lucide/solid/icons/loader-circle";
+import RotateCcw from "@lucide/solid/icons/rotate-ccw";
 import type { NginxBreakdown, NginxResult } from "../../nginx/types";
 import { countryName, retryIpLookup, ipInfoState, type IpInfo } from "../../nginx/ipLookup";
 import { formatNum } from "../../utils/format";

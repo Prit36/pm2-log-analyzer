@@ -1,5 +1,7 @@
 import { For, Show } from "solid-js";
-import { RotateCcw, Search, X } from "@lucide/solid";
+import RotateCcw from "@lucide/solid/icons/rotate-ccw";
+import Search from "@lucide/solid/icons/search";
+import X from "@lucide/solid/icons/x";
 import { mongoState, mongoStore, type MongoActiveView } from "../../store/mongoStore";
 import { ariaBool } from "../../utils/aria";
 import { reaggregateMongo, resetMongoFilters } from "../../hooks/useMongoParserWorker";

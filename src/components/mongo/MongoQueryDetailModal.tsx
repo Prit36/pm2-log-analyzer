@@ -1,5 +1,10 @@
 import { createSignal, onSettled, Show, type Accessor } from "solid-js";
-import { Check, Copy, Flame, Lightbulb, User, X } from "@lucide/solid";
+import Check from "@lucide/solid/icons/check";
+import Copy from "@lucide/solid/icons/copy";
+import Flame from "@lucide/solid/icons/flame";
+import Lightbulb from "@lucide/solid/icons/lightbulb";
+import User from "@lucide/solid/icons/user";
+import X from "@lucide/solid/icons/x";
 import type { MongoSlowQuery } from "../../mongo/types";
 import { mongoState, mongoStore } from "../../store/mongoStore";
 import { reaggregateMongo } from "../../hooks/useMongoParserWorker";
