@@ -27,7 +27,6 @@
     "wasm/zip-core/target/**",
     "wasm/rar-core/target/**",
     "wasm/xlsx-core/target/**",
-    "tools/oxlint/anti-slop/**",
     "*.md",
     "scripts/bench/history.json",
     "scripts/bench/mongo_history.json",
