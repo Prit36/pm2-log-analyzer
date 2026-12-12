@@ -315,7 +315,7 @@ type ContentKey = (u32, u64);
 struct DuplicateFilter {
     owners: hashbrown::HashMap<ContentKey, String>,
     raw_keys: hashbrown::HashMap<String, ContentKey>,
-    claimed: Mutex<hashbrown::HashSet<ContentKey>>,
+    claimed: Mutex<hashbrown::HashMap<ContentKey, String>>,
 }
 
 /// One top-level log payload seen while planning duplicates.
@@ -390,12 +390,13 @@ impl DuplicateFilter {
         (filter, total)
     }
 
-    /// Claim `key` for the source at `path`; false when another copy owns it.
+    /// Claim `key` for the source at `path`; false when another copy owns it. A joined
+    /// GZIP inside a ZIP claims the same key twice: as a ZIP entry, then as a GZIP.
     fn admit(&self, key: ContentKey, path: &str) -> bool {
         if self.owners.get(&key).is_some_and(|owner| owner != path) {
             return false;
         }
-        self.claimed.lock().unwrap().insert(key)
+        self.claimed.lock().unwrap().entry(key).or_insert_with(|| path.to_string()) == path
     }
 }
 
@@ -605,7 +606,7 @@ fn expand_zip_bytes(data: &[u8], archive_path: &str, depth: usize) -> Vec<LogSou
 
 /// A ZIP directory row worth decompressing.
 fn is_extractable_entry(entry: &archive::ZipEntryMeta) -> bool {
-    let clean = entry.name.rsplit('/').next().unwrap_or(&entry.name);
+    let clean = entry.name.rsplit('/').next().unwrap_or(&entry.name).to_ascii_lowercase();
     !clean.starts_with('.')
         && !clean.starts_with("__macosx")
         && !entry.name.ends_with('/')
@@ -1185,9 +1186,11 @@ fn ingest_single_zip(
     t0: Instant,
     nginx_context: &nginx::Ingest<'_>,
 ) -> Result<NativeIngestResult, String> {
-    let ZipEntryGroups { pm2, mongo, nginx, unknown } = classify_zip_entries(archive::parse_zip_entries(mmap)?);
+    let mut seen = hashbrown::HashSet::new();
+    let ZipEntryGroups { pm2, mongo, nginx, unknown } =
+        classify_zip_entries(archive::parse_zip_entries(mmap)?, &mut seen);
     let progress_bytes = zip_progress_bytes(&pm2, &mongo) + nginx.iter().map(|entry| entry.uncompressed_size as u64 * 2).sum::<u64>();
-    let (extra_pm2, extra_mongo, extra_nginx) = classify_unknown_zip_entries(mmap, zip_path, unknown);
+    let (extra_pm2, extra_mongo, extra_nginx) = classify_unknown_zip_entries(mmap, zip_path, unknown, &mut seen);
     if pm2.is_empty() && mongo.is_empty() && nginx.is_empty() && extra_pm2.is_empty() && extra_mongo.is_empty() && extra_nginx.is_empty() {
         return Err("No valid log files found in ZIP archive".into());
     }
@@ -1235,7 +1238,7 @@ fn ingest_single_zip(
             }
         }
         let entries = nginx.into_par_iter().map(|entry| {
-            let content = archive::extract_zip_entry(mmap, &entry)?;
+            let content = archive::extract_zip_log(mmap, &entry)?;
             progress.add(entry.uncompressed_size as u64);
             Ok(zip_entry_item(content, &entry.name, zip_path, LogCategory::Nginx))
         }).chain(extra_nginx.into_par_iter().map(Ok));
@@ -1320,8 +1323,12 @@ struct ZipEntryGroups {
     unknown: Vec<archive::ZipEntryMeta>,
 }
 
-/// Split a ZIP's entries by name, dropping the ones not worth inflating.
-fn classify_zip_entries(entries: Vec<archive::ZipEntryMeta>) -> ZipEntryGroups {
+/// Split a ZIP's entries by name, dropping the ones not worth inflating and every
+/// repeat of a log whose content key is already in `seen`.
+fn classify_zip_entries(
+    entries: Vec<archive::ZipEntryMeta>,
+    seen: &mut hashbrown::HashSet<ContentKey>,
+) -> ZipEntryGroups {
     let mut groups = ZipEntryGroups {
         pm2: Vec::new(),
         mongo: Vec::new(),
@@ -1329,7 +1336,7 @@ fn classify_zip_entries(entries: Vec<archive::ZipEntryMeta>) -> ZipEntryGroups {
         unknown: Vec::new(),
     };
     for entry in entries {
-        if !is_extractable_entry(&entry) {
+        if !is_extractable_entry(&entry) || !seen.insert((entry.crc32, entry.uncompressed_size as u64)) {
             continue;
         }
         if entry.name.to_ascii_lowercase().ends_with(".gz") {
@@ -1355,11 +1362,14 @@ fn classify_zip_entries(entries: Vec<archive::ZipEntryMeta>) -> ZipEntryGroups {
     groups
 }
 
-/// Inflate the entries whose names were inconclusive and classify their bytes.
+/// Inflate the entries whose names were inconclusive and classify their bytes. Logs
+/// unpacked from a nested archive are checked against `seen` here, because only the
+/// archive's own content key is in the ZIP directory.
 fn classify_unknown_zip_entries(
     mmap: &memmap2::Mmap,
     zip_path: &str,
     entries: Vec<archive::ZipEntryMeta>,
+    seen: &mut hashbrown::HashSet<ContentKey>,
 ) -> (Vec<LogSourceItem>, Vec<LogSourceItem>, Vec<LogSourceItem>) {
     let mut pm2 = Vec::new();
     let mut mongo = Vec::new();
@@ -1369,7 +1379,14 @@ fn classify_unknown_zip_entries(
             continue;
         };
         let path = format!("{zip_path}/{}", entry.name);
+        let nested = matches!(
+            classifier::classify_content(&cow),
+            LogCategory::Zip | LogCategory::Gzip | LogCategory::Archive
+        );
         for item in expand_archive_bytes(&entry.name, &path, cow, 1) {
+            if nested && !seen.insert((libdeflater::crc32(&item.data), item.size as u64)) {
+                continue;
+            }
             match item.category {
                 LogCategory::Pm2 => pm2.push(item),
                 LogCategory::Mongo => mongo.push(item),
@@ -1410,7 +1427,7 @@ fn inflate_zip_entries(
     entries
         .into_par_iter()
         .filter_map(|entry| {
-            let cow = archive::extract_zip_entry(mmap, &entry).ok()?;
+            let cow = archive::extract_zip_log(mmap, &entry).ok()?;
             progress.add(entry.uncompressed_size as u64);
             Some(zip_entry_item(cow, &entry.name, zip_path, category))
         })
@@ -1806,7 +1823,11 @@ fn pipeline_zip_bytes(
             return IngestPipelineOutcome::default();
         }
     };
-    let mut valid_entries: Vec<_> = entries.into_iter().filter(is_extractable_entry).collect();
+    let mut seen = hashbrown::HashSet::new();
+    let mut valid_entries: Vec<_> = entries
+        .into_iter()
+        .filter(|entry| is_extractable_entry(entry) && seen.insert((entry.crc32, entry.uncompressed_size as u64)))
+        .collect();
     valid_entries.sort_by_key(|entry| std::cmp::Reverse(entry.compressed_size));
 
     let outcomes: Vec<IngestPipelineOutcome> = valid_entries

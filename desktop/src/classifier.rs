@@ -135,7 +135,8 @@ pub fn classify_file_or_entry(name: &str, sample: &[u8]) -> LogCategory {
     if content_cat == LogCategory::Nginx {
         return content_cat;
     }
-    if name_cat != LogCategory::Unknown {
+    // A `.gz` name on content that is already unpacked says nothing about the log type.
+    if !matches!(name_cat, LogCategory::Unknown | LogCategory::Gzip) {
         return name_cat;
     }
     content_cat

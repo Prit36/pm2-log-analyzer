@@ -133,7 +133,7 @@ fn little_endian_u32(bytes: &[u8], offset: usize) -> u32 {
 
 
 /// Decompress or slice a single ZIP entry.
-/// Handles Method 0 (Stored), Method 8 (Deflated), and nested GZIP.
+/// Handles Method 0 (Stored) and Method 8 (Deflated); a nested GZIP stays packed.
 pub fn extract_zip_entry<'a>(
     zip_bytes: &'a [u8],
     entry: &ZipEntryMeta,
@@ -141,17 +141,7 @@ pub fn extract_zip_entry<'a>(
     let raw_slice = &zip_bytes[entry.data_start..entry.data_start + entry.compressed_size];
 
     let decompressed = match entry.compression_method {
-        0 => {
-            // Stored: uncompressed
-            if raw_slice.len() >= 2 && raw_slice[0] == 0x1f && raw_slice[1] == 0x8b {
-                // Nested GZIP
-                let mut out = Vec::new();
-                decompress_gzip(raw_slice, &mut out)?;
-                Cow::Owned(out)
-            } else {
-                Cow::Borrowed(raw_slice)
-            }
-        }
+        0 => Cow::Borrowed(raw_slice),
         8 => {
             // Raw Deflate (RFC 1951). Large entries decode on all threads; the rest,
             // and any stream that cannot be split, use libdeflate, which is
@@ -185,14 +175,7 @@ pub fn extract_zip_entry<'a>(
                 }
             };
 
-            // Check if decompressed bytes have nested GZIP header
-            if out.len() >= 2 && out[0] == 0x1f && out[1] == 0x8b {
-                let mut nested_out = Vec::new();
-                decompress_gzip(&out, &mut nested_out)?;
-                Cow::Owned(nested_out)
-            } else {
-                Cow::Owned(out)
-            }
+            Cow::Owned(out)
         }
         other => {
             return Err(format!(
@@ -203,6 +186,20 @@ pub fn extract_zip_entry<'a>(
     };
 
     Ok(decompressed)
+}
+
+/// Extract a ZIP entry whose name says it is a log, unpacking it when it is a GZIP.
+pub fn extract_zip_log<'a>(
+    zip_bytes: &'a [u8],
+    entry: &ZipEntryMeta,
+) -> Result<Cow<'a, [u8]>, String> {
+    let content = extract_zip_entry(zip_bytes, entry)?;
+    if !content.starts_with(&[0x1f, 0x8b]) {
+        return Ok(content);
+    }
+    let mut output = Vec::new();
+    decompress_gzip(&content, &mut output)?;
+    Ok(Cow::Owned(output))
 }
 
 /// The CRC-32 and size (mod 2^32) of a GZIP file's decompressed bytes, read from
