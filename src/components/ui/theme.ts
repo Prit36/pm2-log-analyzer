@@ -8,7 +8,6 @@ import type { AppMode } from "../../store/appModeStore";
 export type ModeTheme = {
   label: string;
   short: string;
-  tagline: string;
   Icon: LucideIcon;
   text: string;
   solid: string;
@@ -25,7 +24,6 @@ export const MODE_THEME = {
   pm2: {
     label: "PM2 / API",
     short: "PM2",
-    tagline: "Endpoint latency, errors and cron runs",
     Icon: FileText,
     text: "text-blue-600 dark:text-blue-400",
     solid: "bg-blue-600 text-white hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-400",
@@ -42,7 +40,6 @@ export const MODE_THEME = {
   mongo: {
     label: "MongoDB",
     short: "MongoDB",
-    tagline: "Slow queries, collection scans and index advice",
     Icon: Database,
     text: "text-emerald-600 dark:text-emerald-400",
     solid:
@@ -60,7 +57,6 @@ export const MODE_THEME = {
   nginx: {
     label: "Nginx",
     short: "Nginx",
-    tagline: "Traffic, status codes, clients and timings",
     Icon: Network,
     text: "text-violet-600 dark:text-violet-400",
     solid:

@@ -323,7 +323,7 @@ export function NginxFailingPanel(props: { result: NginxResult; title?: JSX.Elem
   const max = () => rows()[0]?.errorCount ?? 0;
   return (
     <section class={panelClass}>
-      <PanelHeader title={props.title ?? "Most errors"} subtitle="4xx + 5xx" />
+      <PanelHeader title={props.title ?? "Most errors"} />
       <Show
         when={rows().length > 0}
         fallback={<Empty>No error responses in this selection.</Empty>}
@@ -376,7 +376,7 @@ export function NginxLatencyProfile(props: { result: NginxResult }) {
   );
   return (
     <section class={panelClass}>
-      <PanelHeader title="Latency profile" subtitle="rt vs urt" />
+      <PanelHeader title="Latency profile" />
       <Show
         when={rt().count > 0 || urt().count > 0}
         fallback={<Empty>No rt= or urt= timings in these logs.</Empty>}

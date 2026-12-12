@@ -106,7 +106,7 @@ function LookupStatus(props: { rows: ClientRow[] }) {
     return { located, privateCount, publicCount: props.rows.length - privateCount };
   });
   return (
-    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+    <div class="mt-auto flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-slate-100 px-3 py-1.5 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
       <Switch
         fallback={
           <span>
@@ -138,9 +138,7 @@ function LookupStatus(props: { rows: ClientRow[] }) {
           </span>
         </Match>
       </Switch>
-      <span class="text-slate-400 dark:text-slate-500">
-        Locations via country.is (GeoLite2) · approximate network location
-      </span>
+      <span class="text-slate-400 dark:text-slate-500">country.is (GeoLite2)</span>
     </div>
   );
 }
@@ -224,7 +222,6 @@ export default function NginxClientsView(props: { result: NginxResult }) {
       id: "network",
       label: "Network",
       width: "minmax(140px,1fr)",
-      title: "Autonomous system (ISP, hosting, or cloud provider)",
       sort: (row) => row.org ?? "~",
       render: (row) =>
         row.org ? (
@@ -256,10 +253,10 @@ export default function NginxClientsView(props: { result: NginxResult }) {
   ]);
   return (
     <div class="flex flex-col gap-3">
-      <LookupStatus rows={rows()} />
-      <div class="grid items-start gap-3 md:grid-cols-2">
+      <div class="grid gap-3 md:grid-cols-2">
         <RankPanel
           title="Countries"
+          footer={<LookupStatus rows={rows()} />}
           subtitle={coverageNote(props.result.clients, props.result.clientCount, total())}
           total={total()}
           active={selection()?.panel === "country" ? (selection()?.key ?? null) : null}
@@ -280,7 +277,6 @@ export default function NginxClientsView(props: { result: NginxResult }) {
         />
         <RankPanel
           title="Networks"
-          subtitle="ISP / hosting provider"
           total={total()}
           active={selection()?.panel === "network" ? (selection()?.key ?? null) : null}
           onSelect={(key) => setSelection(key ? { panel: "network", key } : null)}

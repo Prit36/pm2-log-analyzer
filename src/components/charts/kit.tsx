@@ -184,7 +184,7 @@ const TAB_ACTIVE = {
 /** Compact segmented control for chart-local views. */
 export function ChartTabs<T extends string>(props: {
   label: string;
-  options: { value: T; label: string; title?: string; testId?: string }[];
+  options: { value: T; label: string; testId?: string }[];
   value: T;
   onChange: (value: T) => void;
   mode: AppMode;
@@ -199,7 +199,6 @@ export function ChartTabs<T extends string>(props: {
         {(option) => (
           <button
             type="button"
-            title={option.title}
             data-testid={option.testId}
             aria-pressed={ariaBool(props.value === option.value)}
             onClick={() => props.onChange(option.value)}

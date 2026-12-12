@@ -151,6 +151,7 @@ export function RankPanel(props: {
   active?: string | null;
   onSelect?: (key: string | null) => void;
   limit?: number;
+  footer?: JSX.Element;
 }) {
   const [expanded, setExpanded] = createSignal(false);
   const limit = () => props.limit ?? 8;
@@ -228,6 +229,7 @@ export function RankPanel(props: {
           {expanded() ? "Show less" : `Show all ${formatNum(props.items.length)}`}
         </button>
       </Show>
+      {props.footer}
     </section>
   );
 }
@@ -251,7 +253,7 @@ export function SelectionChip(props: { label: JSX.Element; onClear: () => void }
 
 /** Coverage note: summary panels aggregate only the core's top-N rows. */
 export function coverageNote(rows: NginxBreakdown[], distinct: number, total: number): string {
-  if (distinct <= rows.length) return "all values";
+  if (distinct <= rows.length) return "";
   const covered = rows.reduce((sum, row) => sum + row.count, 0);
   return `top ${formatNum(rows.length)} · ${percent(covered, total)} of requests`;
 }
@@ -469,7 +471,7 @@ export function NginxUserAgentsView(props: { result: NginxResult }) {
     }));
   return (
     <div class="flex flex-col gap-3">
-      <div class="grid items-start gap-3 md:grid-cols-3">
+      <div class="grid gap-3 md:grid-cols-3">
         <RankPanel
           title="Client type"
           subtitle={subtitle()}

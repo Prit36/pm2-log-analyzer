@@ -109,9 +109,7 @@ function QueryDetail(props: { query: Accessor<MongoSlowQuery> }) {
                 <Lightbulb class="size-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
                 <div class="min-w-0">
                   <p class="font-semibold text-emerald-900 dark:text-emerald-200">
-                    {isTemplate()
-                      ? "Index template: the log does not show which fields were filtered"
-                      : "Recommended index"}
+                    {isTemplate() ? "Index template" : "Recommended index"}
                   </p>
                   <code class="block truncate font-mono text-[11px] text-emerald-800 dark:text-emerald-300">
                     {q().indexSuggestion}

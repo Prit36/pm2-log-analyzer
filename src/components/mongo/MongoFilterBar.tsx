@@ -95,7 +95,7 @@ export function MongoFilterBar() {
   } satisfies Record<MongoActiveView, () => number | null>;
 
   return (
-    <div class="z-20 -mx-4 border-b border-slate-200 bg-slate-50/90 px-4 backdrop-blur md:sticky md:top-0 lg:-mx-8 lg:px-8 dark:border-slate-800 dark:bg-slate-950/85">
+    <div class="z-20 -mx-3 border-b border-slate-200 bg-slate-50/90 px-3 backdrop-blur md:sticky md:top-0 lg:-mx-6 lg:px-6 dark:border-slate-800 dark:bg-slate-950/85">
       <nav
         aria-label="MongoDB analysis views"
         class="-mx-1 flex gap-1 overflow-x-auto border-b border-slate-200 [scrollbar-width:none] lg:hidden dark:border-slate-800"
@@ -227,7 +227,6 @@ export function MongoFilterBar() {
               ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200"
               : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800",
           )}
-          title="Only queries that examined more than 100 documents per document returned"
         >
           Scanned &gt; 100× returned
         </button>

@@ -77,7 +77,7 @@ export function MongoUserActivityPanel() {
       {
         label: "Identified users",
         value: formatNum(list.filter((u) => u.userName !== "system").length),
-        detail: `${formatNum(list.length)} total incl. system`,
+        detail: `${formatNum(list.length)} with system`,
         tone: "",
       },
       {
@@ -85,13 +85,13 @@ export function MongoUserActivityPanel() {
         value: formatNum(
           connections?.authSuccess ?? list.reduce((acc, u) => acc + u.authSuccessCount, 0),
         ),
-        detail: "successful logins",
+        detail: "",
         tone: "",
       },
       {
         label: "Auth failures",
         value: formatNum(authFail),
-        detail: authFail > 0 ? "failed authentication attempts" : "none",
+        detail: "",
         tone: authFail > 0 ? "text-rose-600 dark:text-rose-400" : "",
       },
       {
@@ -110,17 +110,21 @@ export function MongoUserActivityPanel() {
           {(item) => (
             <div class="flex min-w-0 flex-col bg-white px-3.5 py-2.5 dark:bg-slate-900">
               <div class="text-xs font-medium text-slate-500 dark:text-slate-400">{item.label}</div>
-              <div
-                class={cn(
-                  "mt-1 truncate font-mono-data text-lg font-semibold tabular-nums text-slate-900 dark:text-slate-100",
-                  item.tone,
-                )}
-                title={item.value}
-              >
-                {item.value}
-              </div>
-              <div class="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
-                {item.detail}
+              <div class="mt-1 flex min-w-0 flex-wrap items-baseline gap-x-2">
+                <span
+                  class={cn(
+                    "truncate font-mono-data text-lg font-semibold tabular-nums text-slate-900 dark:text-slate-100",
+                    item.tone,
+                  )}
+                  title={item.value}
+                >
+                  {item.value}
+                </span>
+                <Show when={item.detail}>
+                  <span class="shrink-0 text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                    {item.detail}
+                  </span>
+                </Show>
               </div>
             </div>
           )}
@@ -140,9 +144,6 @@ export function MongoUserActivityPanel() {
               <h2 class="text-sm font-semibold text-slate-900 dark:text-slate-100">Users</h2>
               <span class="text-xs text-slate-500 tabular-nums dark:text-slate-400">
                 {formatNum(users().length)}
-              </span>
-              <span class="hidden text-xs text-slate-500 sm:inline dark:text-slate-400">
-                · select a user for their collections and auth history
               </span>
             </div>
 
@@ -613,7 +614,7 @@ function UserDetail(props: { user: Accessor<MongoUserActivity> }) {
           onClick={() => jumpToUserQueries(d().userName)}
           class="flex items-center gap-1.5 text-xs font-semibold text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300"
         >
-          <span>Show their {formatNum(d().slowQueryCount)} queries in the slow query log</span>
+          <span>Show {formatNum(d().slowQueryCount)} slow queries</span>
           <ExternalLink class="size-3.5" />
         </button>
       </div>

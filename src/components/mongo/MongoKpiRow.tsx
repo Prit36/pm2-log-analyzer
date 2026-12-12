@@ -35,10 +35,7 @@ function KpiTiles(props: { result: NonNullable<typeof mongoState.result> }) {
       {
         label: "Collection scans",
         value: formatNum(summary.collscanCount),
-        detail:
-          summary.collscanCount > 0
-            ? `${collscanShare < 1 && collscanShare > 0 ? "<1" : Math.round(collscanShare)}% of slow queries`
-            : "every query used an index",
+        detail: `${collscanShare < 1 && collscanShare > 0 ? "<1" : Math.round(collscanShare)}% of slow queries`,
         tone:
           summary.collscanCount > 0
             ? "text-amber-600 dark:text-amber-400"

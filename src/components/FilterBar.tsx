@@ -16,7 +16,7 @@ import { formatDate, formatNum } from "../utils/format";
 import { ariaBool } from "../utils/aria";
 import { cn } from "../utils/cn";
 import { MODE_THEME } from "./ui/theme";
-import { Field, inputClass, labelClass, Menu } from "./ui/primitives";
+import { Field, inputClass, Menu } from "./ui/primitives";
 import { filteredApi } from "./ApiTable";
 
 const ring = MODE_THEME.pm2.ring;
@@ -107,7 +107,7 @@ export function FilterBar() {
     (filters().normalizeMode !== "collapseIds" ? 1 : 0) + (filters().topN !== 50 ? 1 : 0);
 
   return (
-    <div class="z-20 -mx-4 border-b border-slate-200 bg-slate-50/90 px-4 py-2.5 backdrop-blur md:sticky md:top-0 lg:-mx-8 lg:px-8 dark:border-slate-800 dark:bg-slate-950/85">
+    <div class="z-20 -mx-3 border-b border-slate-200 bg-slate-50/90 px-3 py-2.5 backdrop-blur md:sticky md:top-0 lg:-mx-6 lg:px-6 dark:border-slate-800 dark:bg-slate-950/85">
       <div class="flex flex-wrap items-center gap-2">
         <div class="relative min-w-52 flex-1">
           <Search
@@ -237,9 +237,6 @@ export function FilterBar() {
                   class={cn(inputClass, ring, "w-full tabular-nums")}
                 />
               </Field>
-              <p class={cn(labelClass, "font-normal tracking-normal normal-case")}>
-                Sort by clicking a column header.
-              </p>
             </div>
           </Menu>
           <button
@@ -285,7 +282,7 @@ export function FilterBar() {
               </span>{" "}
               of {formatNum(totalRequests())} requests (
               {share() > 0 && share() < 0.1 ? "<0.1" : share().toFixed(share() >= 10 ? 0 : 1)}%) in{" "}
-              {formatNum(filteredApi().matchedEndpoints)} endpoints · summary cards are not filtered
+              {formatNum(filteredApi().matchedEndpoints)} endpoints
             </p>
           </Show>
         </div>

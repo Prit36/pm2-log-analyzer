@@ -207,7 +207,7 @@ export function NginxFilterBar() {
   return (
     <section
       aria-label="Nginx filters"
-      class="z-20 -mx-4 border-b border-slate-200 bg-slate-50/90 px-4 backdrop-blur md:sticky md:top-0 lg:-mx-8 lg:px-8 dark:border-slate-800 dark:bg-slate-950/85"
+      class="z-20 -mx-3 border-b border-slate-200 bg-slate-50/90 px-3 backdrop-blur md:sticky md:top-0 lg:-mx-6 lg:px-6 dark:border-slate-800 dark:bg-slate-950/85"
     >
       <ViewTabs />
       <fieldset
@@ -225,7 +225,6 @@ export function NginxFilterBar() {
             data-testid="nginx-filter-search"
             class={cn(fieldClass, "w-full pl-8")}
             placeholder="Search paths or client IPs"
-            title="Search a path or IP. Use ip:ADDRESS /path to combine an exact client with a path."
             value={filters().query}
             onInput={(event) => updateNginxFilters({ query: event.currentTarget.value })}
           />

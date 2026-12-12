@@ -22,38 +22,42 @@ type Metric = "request" | "upstream";
 function Diagnostics(props: { result: NginxResult }) {
   const d = () => props.result.diagnostics;
   const warn = () => d().unmatchedCount > 0 || d().invalidTimingCount > 0;
+  const box = () =>
+    cn(
+      "rounded-xl border px-3.5 py-2.5 text-[13px]",
+      warn()
+        ? "border-amber-200 bg-amber-50/60 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/20 dark:text-amber-300"
+        : "border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400",
+    );
+  const line = () => (
+    <>
+      <Show when={warn()} fallback={<Info class="size-3.5 shrink-0" aria-hidden="true" />}>
+        <AlertTriangle class="size-3.5 shrink-0" aria-hidden="true" />
+      </Show>
+      <span>
+        Parsed {formatNum(d().matchedLines)} of {formatNum(d().totalLines)} lines (
+        {percent(d().matchedLines, d().totalLines)})
+        {d().unmatchedCount > 0 ? ` · ${formatNum(d().unmatchedCount)} unrecognized` : ""}
+        {d().invalidTimingCount > 0
+          ? ` · ${formatNum(d().invalidTimingCount)} invalid timings`
+          : ""}
+      </span>
+    </>
+  );
   return (
-    <details
-      class={cn(
-        "rounded-xl border px-3.5 py-2.5 text-[13px]",
-        warn()
-          ? "border-amber-200 bg-amber-50/60 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/20 dark:text-amber-300"
-          : "border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400",
-      )}
+    <Show
+      when={d().unmatchedSample.length > 0}
+      fallback={<div class={cn(box(), "flex items-center gap-2")}>{line()}</div>}
     >
-      <summary class="flex cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
-        <Show when={warn()} fallback={<Info class="size-3.5 shrink-0" aria-hidden="true" />}>
-          <AlertTriangle class="size-3.5 shrink-0" aria-hidden="true" />
-        </Show>
-        <span>
-          Parsed {formatNum(d().matchedLines)} of {formatNum(d().totalLines)} lines (
-          {percent(d().matchedLines, d().totalLines)})
-          {d().unmatchedCount > 0 ? ` · ${formatNum(d().unmatchedCount)} unrecognized` : ""}
-          {d().invalidTimingCount > 0
-            ? ` · ${formatNum(d().invalidTimingCount)} invalid timings`
-            : ""}
-        </span>
-      </summary>
-      <p class="mt-2">
-        Expects the combined log format with optional rt= / urt= fields. Missing timings are
-        unavailable; zero is a valid measurement. Referrers and user agents keep the logged values.
-      </p>
-      <Show when={d().unmatchedSample.length > 0}>
+      <details class={box()}>
+        <summary class="flex cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
+          {line()}
+        </summary>
         <pre class="mt-2 overflow-x-auto whitespace-pre-wrap break-all rounded bg-white/70 p-2 font-mono-data text-[11px] dark:bg-slate-950/50">
           {d().unmatchedSample.join("\n")}
         </pre>
-      </Show>
-    </details>
+      </details>
+    </Show>
   );
 }
 

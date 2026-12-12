@@ -68,19 +68,17 @@ export function FileInputs() {
   );
 }
 
-type Zone = { mode: UploadMode; title: string; detail: string; Icon: typeof FilePlus2 };
+type Zone = { mode: UploadMode; title: string; Icon: typeof FilePlus2 };
 
 const LOADED_ZONES: Zone[] = [
   {
     mode: "append",
     title: "Add to current analysis",
-    detail: "Merge with the logs already loaded",
     Icon: FilePlus2,
   },
   {
     mode: "replace",
     title: "Replace current analysis",
-    detail: "Start over with only these files",
     Icon: RefreshCw,
   },
 ];
@@ -88,7 +86,6 @@ const EMPTY_ZONES: Zone[] = [
   {
     mode: "replace",
     title: "Drop to analyze",
-    detail: "Logs, folders and archives. PM2, MongoDB and Nginx logs are detected automatically.",
     Icon: FilePlus2,
   },
 ];
@@ -129,7 +126,7 @@ export function DropOverlay(props: { onDone: () => void }) {
               }}
               onDragLeave={() => setOver(null)}
               class={cn(
-                "flex min-h-56 flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed bg-white/95 p-8 text-center transition-all dark:bg-slate-900/95",
+                "flex min-h-44 flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed bg-white/95 p-8 text-center transition-all dark:bg-slate-900/95",
                 over() === z.mode
                   ? "scale-[1.02] border-current shadow-2xl " + theme().text
                   : "border-slate-300 dark:border-slate-600",
@@ -141,9 +138,6 @@ export function DropOverlay(props: { onDone: () => void }) {
                 <z.Icon class="size-6" aria-hidden="true" />
               </span>
               <span class="text-base font-semibold text-slate-900 dark:text-white">{z.title}</span>
-              <span class="max-w-xs text-[13px] text-slate-500 dark:text-slate-400">
-                {z.detail}
-              </span>
             </div>
           )}
         </For>
@@ -189,19 +183,13 @@ function PasteDialogBody() {
         aria-labelledby="paste-title"
         class="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
       >
-        <div class="flex items-center gap-3 border-b border-slate-100 px-5 py-4 dark:border-slate-800">
+        <div class="flex items-center gap-3 border-b border-slate-100 px-5 py-3 dark:border-slate-800">
           <span class={cn("flex size-8 items-center justify-center rounded-lg", theme().soft)}>
             <Dynamic component={theme().Icon} class="size-4" aria-hidden="true" />
           </span>
-          <div class="min-w-0">
-            <h2 id="paste-title" class="text-[15px] font-semibold text-slate-900 dark:text-white">
-              Paste {theme().label} log lines
-            </h2>
-            <p class="text-xs text-slate-500 dark:text-slate-400">
-              Replaces the current {theme().short} analysis · up to {formatBytes(PASTE_LIMIT_BYTES)}{" "}
-              · not saved anywhere
-            </p>
-          </div>
+          <h2 id="paste-title" class="text-[15px] font-semibold text-slate-900 dark:text-white">
+            Paste {theme().label} log lines
+          </h2>
           <button
             type="button"
             onClick={() => openPaste(false)}
@@ -249,10 +237,48 @@ function PasteDialogBody() {
             }}
             class={cn(solidButtonBase, theme().solid)}
           >
-            Analyze
+            {MODE_STATE[mode()].hasData ? "Replace analysis" : "Analyze"}
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Switches between the log types: the mobile top bar and the start page. */
+export function ModeTabs(props: { class?: string }) {
+  return (
+    <div
+      role="group"
+      aria-label="Log type"
+      class={cn(
+        "flex justify-center gap-1 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800",
+        props.class,
+      )}
+    >
+      <For each={MODES}>
+        {(m) => {
+          const theme = MODE_THEME[m];
+          const active = () => appModeState.mode === m;
+          return (
+            <button
+              type="button"
+              aria-pressed={ariaBool(active())}
+              onClick={() => setMode(m)}
+              class={cn(
+                "relative flex flex-1 items-center justify-center gap-1.5 rounded-md py-1 font-semibold",
+                active() ? theme.segActive : "text-slate-600 dark:text-slate-400",
+              )}
+            >
+              <theme.Icon class="size-3.5" aria-hidden="true" />
+              {theme.short}
+              <Show when={MODE_STATE[m].hasData && !active()}>
+                <span class={cn("size-1.5 rounded-full", theme.dot)} aria-hidden="true" />
+              </Show>
+            </button>
+          );
+        }}
+      </For>
     </div>
   );
 }
@@ -268,31 +294,7 @@ export function MobileBar(props: { onMenu: () => void }) {
       >
         <MenuIcon class="size-5" aria-hidden="true" />
       </button>
-      <div class="flex flex-1 justify-center gap-1 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800">
-        <For each={MODES}>
-          {(m) => {
-            const theme = MODE_THEME[m];
-            const active = () => appModeState.mode === m;
-            return (
-              <button
-                type="button"
-                aria-pressed={ariaBool(active())}
-                onClick={() => setMode(m)}
-                class={cn(
-                  "relative flex flex-1 items-center justify-center gap-1.5 rounded-md py-1 text-xs font-semibold",
-                  active() ? theme.segActive : "text-slate-600 dark:text-slate-400",
-                )}
-              >
-                <theme.Icon class="size-3.5" aria-hidden="true" />
-                {theme.short}
-                <Show when={MODE_STATE[m].hasData && !active()}>
-                  <span class={cn("size-1.5 rounded-full", theme.dot)} aria-hidden="true" />
-                </Show>
-              </button>
-            );
-          }}
-        </For>
-      </div>
+      <ModeTabs class="flex-1 text-xs" />
     </div>
   );
 }

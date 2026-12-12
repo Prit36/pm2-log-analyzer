@@ -221,13 +221,10 @@ export function MongoPatternTable() {
     <Show
       when={sortedPatterns().length > 0}
       fallback={
-        <div class="flex h-64 flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center dark:border-slate-700 dark:bg-slate-900">
+        <div class="flex h-48 flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center dark:border-slate-700 dark:bg-slate-900">
           <Lightbulb class="size-8 text-slate-400" />
           <p class="mt-2 text-sm font-semibold text-slate-700 dark:text-slate-300">
             No query patterns found
-          </p>
-          <p class="text-xs text-slate-500 dark:text-slate-400">
-            Try adjusting the search query, duration, or plan filters.
           </p>
           <Show when={activeFilterCount() > 0}>
             <button
@@ -248,9 +245,6 @@ export function MongoPatternTable() {
           <h2 class="text-sm font-semibold text-slate-900 dark:text-slate-100">Query shapes</h2>
           <span class="text-xs text-slate-500 tabular-nums dark:text-slate-400">
             {formatNum(sortedPatterns().length)}
-          </span>
-          <span class="text-xs text-slate-500 dark:text-slate-400">
-            · select a row to see an example query
           </span>
         </header>
         <div class="overflow-x-auto">

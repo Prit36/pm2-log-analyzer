@@ -332,9 +332,9 @@ export function Pm2TopEndpoints(props: {
           value={by()}
           onChange={setBy}
           options={[
-            { value: "time", label: "Time spent", title: "Share of total response time" },
-            { value: "p95", label: "p95", title: "Slowest by 95th percentile" },
-            { value: "errors", label: "Errors", title: "Most responses ≥ 400" },
+            { value: "time", label: "Time spent" },
+            { value: "p95", label: "p95" },
+            { value: "errors", label: "Errors" },
           ]}
         />
       }

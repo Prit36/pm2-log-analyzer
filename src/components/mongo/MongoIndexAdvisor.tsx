@@ -61,9 +61,6 @@ export function MongoIndexAdvisor() {
         <header class="flex items-center gap-2 px-3.5 py-2.5">
           <Lightbulb class="size-4 text-amber-600 dark:text-amber-400" aria-hidden="true" />
           <h2 class="text-sm font-semibold text-slate-900 dark:text-slate-100">Index advisor</h2>
-          <span class="text-xs text-slate-500 dark:text-slate-400">
-            scans that cost the most time, with the index that would serve them
-          </span>
         </header>
         <ul class="grid gap-px border-t border-amber-200/70 bg-amber-200/70 md:grid-cols-2 dark:border-amber-900/40 dark:bg-amber-900/40">
           <For each={picks()}>

@@ -209,7 +209,7 @@ export function MongoSlowQueryTable() {
     <Show
       when={sortedQueries().length > 0}
       fallback={
-        <div class="flex h-64 flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center dark:border-slate-700 dark:bg-slate-900">
+        <div class="flex h-48 flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center dark:border-slate-700 dark:bg-slate-900">
           <Info class="size-8 text-slate-400" />
           <p class="mt-2 text-sm font-semibold text-slate-700 dark:text-slate-300">
             No slow query occurrences match filters
@@ -235,9 +235,6 @@ export function MongoSlowQueryTable() {
             {totalSlow() > sortedQueries().length
               ? `slowest ${formatNum(sortedQueries().length)} of ${formatNum(totalSlow())}`
               : formatNum(sortedQueries().length)}
-          </span>
-          <span class="text-xs text-slate-500 dark:text-slate-400">
-            · select a row for the full command and plan
           </span>
         </header>
         <div class="overflow-x-auto">

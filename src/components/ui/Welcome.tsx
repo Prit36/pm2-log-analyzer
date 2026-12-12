@@ -1,143 +1,149 @@
 import { For, Show } from "solid-js";
 import ClipboardPaste from "@lucide/solid/icons/clipboard-paste";
 import FolderOpen from "@lucide/solid/icons/folder-open";
-import UploadCloud from "@lucide/solid/icons/cloud-upload";
+import ArrowUp from "@lucide/solid/icons/arrow-up";
 import type { AppMode } from "../../store/appModeStore";
 import { analysisState } from "../../store/analysisStore";
 import { mongoState } from "../../store/mongoStore";
 import { nginxState } from "../../store/nginxStore";
 import { cn } from "../../utils/cn";
-import { MODE_THEME } from "./theme";
-import { ghostButtonClass, Panel } from "./primitives";
+import { MODE_THEME, type ModeTheme } from "./theme";
+import { ghostButtonClass, solidButtonBase } from "./primitives";
 import { cancelParse, chooseFiles, openPaste } from "../shell/actions";
+import { ModeTabs } from "../shell/Overlays";
 
-/** Start page: one large drop target, one example line, and the panels a load fills. */
 const STATE = { pm2: analysisState, mongo: mongoState, nginx: nginxState } as const;
 
-export function Welcome(props: {
-  mode: AppMode;
-  title: string;
-  formats: string;
-  example: string;
-  panels: [string, string];
-}) {
+/** Idle and parsing share these boxes, so a load never moves the card. */
+const DROP_AREA = "flex h-60 w-full flex-col items-center justify-center rounded-xl border";
+const FOOTER = "flex h-12 items-center gap-1 px-1 pt-2";
+
+/** A flat pill; it lifts when the drop area is hovered. */
+const BROWSE =
+  "mt-4 h-10 rounded-full px-6 text-sm transition duration-200 ease-out group-hover:-translate-y-px group-active:translate-y-0 group-active:scale-[0.98] motion-reduce:transition-none";
+
+/** Start page: log type tabs above one centred upload card. */
+export function Welcome(props: { mode: AppMode; title: string }) {
   const mode = props.mode;
   const theme = MODE_THEME[mode];
   const progress = () => STATE[mode].progress;
   return (
-    <div class="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-6 lg:px-8 lg:py-8">
-      <div>
-        <h1 class="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
-          {props.title}
-        </h1>
-        <p class="mt-1 text-[13px] text-slate-500 dark:text-slate-400">{theme.tagline}</p>
-      </div>
-
-      <Show
-        when={STATE[mode].isParsing}
-        fallback={
-          <div class="rounded-2xl border-2 border-dashed border-slate-300 bg-white transition-colors hover:border-slate-400 dark:border-slate-700 dark:bg-slate-900 dark:hover:border-slate-600">
-            <button
-              type="button"
-              onClick={() => chooseFiles("replace")}
-              class="group flex w-full flex-col items-center gap-3 rounded-t-2xl px-6 pt-10 pb-4 text-center"
-            >
-              <span
-                class={cn(
-                  "flex size-14 items-center justify-center rounded-2xl transition-transform group-hover:-translate-y-0.5",
-                  theme.soft,
-                )}
-              >
-                <UploadCloud class="size-7" aria-hidden="true" />
-              </span>
-              <span class="text-base font-semibold text-slate-900 dark:text-white">
-                Drop log files anywhere, or <span class={theme.text}>browse</span>
-              </span>
-              <span class="max-w-lg text-[13px] text-slate-500 dark:text-slate-400">
-                {props.formats}
-              </span>
-            </button>
-            <div class="flex flex-wrap items-center justify-center gap-1 pb-4">
-              <button
-                type="button"
-                onClick={() => chooseFiles("replace", true)}
-                class={ghostButtonClass}
-              >
-                <FolderOpen class="size-4" aria-hidden="true" />
-                Choose a folder
-              </button>
-              <button type="button" onClick={() => openPaste(true)} class={ghostButtonClass}>
-                <ClipboardPaste class="size-4" aria-hidden="true" />
-                Paste log lines
-              </button>
-            </div>
-            <div class="border-t border-dashed border-slate-200 px-6 py-3 text-center dark:border-slate-800">
-              <code class="font-mono-data text-xs break-all text-slate-500 dark:text-slate-400">
-                {props.example}
-              </code>
-            </div>
-          </div>
-        }
-      >
-        <div
-          role="status"
-          class="flex min-h-64 flex-col items-center justify-center gap-4 rounded-2xl border border-slate-200 bg-white p-8 dark:border-slate-800 dark:bg-slate-900"
-        >
-          <span class="text-sm font-medium text-slate-700 capitalize dark:text-slate-200">
-            {progress()?.stage ?? "Reading"}…
-          </span>
-          <div class="h-2 w-full max-w-md overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
-            <div
-              class={cn("h-full rounded-full transition-[width] duration-150", theme.dot)}
-              style={{ width: `${progress()?.percent ?? 0}%` }}
-            />
-          </div>
-          <span class="font-mono-data text-2xl font-semibold tabular-nums text-slate-900 dark:text-white">
-            {progress()?.percent ?? 0}%
-          </span>
-          <button
-            type="button"
-            onClick={() => cancelParse(mode)}
-            class="text-[13px] font-medium text-rose-600 hover:underline dark:text-rose-400"
+    <div class="flex min-h-full flex-col items-center justify-center px-4 pt-6 pb-[12vh]">
+      <div class="w-full max-w-2xl">
+        <h1 class="sr-only">{props.title}</h1>
+        {/* Below lg the top bar holds the same tabs. */}
+        <ModeTabs class="mx-auto mb-4 max-w-sm bg-slate-200/60 text-[13px] max-lg:hidden [&>button]:py-1.5" />
+        <div class="rounded-2xl border border-slate-200 bg-white p-2 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <Show
+            when={STATE[mode].isParsing}
+            fallback={
+              <>
+                <button
+                  type="button"
+                  onClick={() => chooseFiles("replace")}
+                  class={cn(
+                    DROP_AREA,
+                    "group border-dashed border-slate-300 bg-slate-50 transition-colors hover:border-slate-400 hover:bg-slate-100/70 dark:border-slate-700 dark:bg-slate-950/40 dark:hover:border-slate-600 dark:hover:bg-slate-950/70",
+                  )}
+                >
+                  <FileSheets theme={theme} />
+                  <span class="mt-5 text-lg font-semibold tracking-tight text-slate-900 dark:text-white">
+                    Drop log files here
+                  </span>
+                  <span class={cn(solidButtonBase, theme.solid, BROWSE)}>Browse files</span>
+                </button>
+                <div class={FOOTER}>
+                  <button
+                    type="button"
+                    onClick={() => chooseFiles("replace", true)}
+                    class={ghostButtonClass}
+                  >
+                    <FolderOpen class="size-4" aria-hidden="true" />
+                    Open folder
+                  </button>
+                  <button type="button" onClick={() => openPaste(true)} class={ghostButtonClass}>
+                    <ClipboardPaste class="size-4" aria-hidden="true" />
+                    Paste lines
+                  </button>
+                  <span class="ml-auto pr-2 font-mono-data text-xs text-slate-500 max-sm:hidden dark:text-slate-400">
+                    .log .txt .zip .gz .rar .7z .tar
+                  </span>
+                </div>
+              </>
+            }
           >
-            Cancel
-          </button>
-        </div>
-      </Show>
-
-      <div class="grid gap-5 lg:grid-cols-5">
-        <Panel title={props.panels[0]} class="lg:col-span-3">
-          <SkeletonRows />
-        </Panel>
-        <Panel title={props.panels[1]} class="lg:col-span-2">
-          <div class="flex h-[188px] items-end gap-1.5 px-4 pt-6 pb-4" aria-hidden="true">
-            <For each={[30, 45, 38, 60, 52, 75, 64, 82, 70, 58, 44, 36]}>
-              {(h) => (
-                <span
-                  class="flex-1 rounded-t bg-slate-100 dark:bg-slate-800/80"
-                  style={{ height: `${h}%` }}
-                />
+            <div
+              role="status"
+              class={cn(
+                DROP_AREA,
+                "border-slate-200 bg-slate-50 px-6 dark:border-slate-800 dark:bg-slate-950/40",
               )}
-            </For>
-          </div>
-        </Panel>
+            >
+              <div class="flex w-full max-w-sm items-baseline justify-between text-[15px] font-semibold text-slate-900 dark:text-white">
+                <span class="capitalize">{progress()?.stage ?? "Reading"}…</span>
+                <span class="tabular-nums">{progress()?.percent ?? 0}%</span>
+              </div>
+              <div class="mt-3 h-1.5 w-full max-w-sm overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                <div
+                  class={cn("h-full rounded-full transition-[width] duration-150", theme.dot)}
+                  style={{ width: `${progress()?.percent ?? 0}%` }}
+                />
+              </div>
+            </div>
+            <div class={cn(FOOTER, "justify-center")}>
+              <button type="button" onClick={() => cancelParse(mode)} class={ghostButtonClass}>
+                Cancel
+              </button>
+            </div>
+          </Show>
+        </div>
       </div>
     </div>
   );
 }
 
-function SkeletonRows() {
+const SHEET =
+  "absolute top-0 left-1/2 flex h-20 w-16 -translate-x-1/2 flex-col gap-1.5 rounded-lg border border-slate-200 bg-white p-2 shadow-sm transition-transform duration-200 ease-out motion-reduce:transition-none dark:border-slate-700 dark:bg-slate-800";
+
+/** Three log files fanned out, the front one in the mode's colour; they spread on hover. */
+function FileSheets(props: { theme: ModeTheme }) {
   return (
-    <div class="divide-y divide-slate-100 dark:divide-slate-800" aria-hidden="true">
-      <For each={[72, 58, 66, 44, 52]}>
-        {(w) => (
-          <div class="flex items-center gap-3 px-4 py-2.5">
-            <span class="h-4 w-12 rounded bg-slate-100 dark:bg-slate-800" />
-            <span class="h-3 rounded bg-slate-100 dark:bg-slate-800" style={{ width: `${w}%` }} />
-            <span class="ml-auto h-3 w-10 rounded bg-slate-100 dark:bg-slate-800" />
-          </div>
+    <span class="relative block h-[5.5rem] w-40" aria-hidden="true">
+      <span
+        class={cn(
+          SHEET,
+          "translate-y-1.5 -translate-x-[5.25rem] -rotate-12 group-hover:-translate-x-[5.75rem] group-hover:-rotate-[16deg]",
         )}
-      </For>
-    </div>
+      >
+        <SheetLines widths={[70, 100, 55, 85]} class="bg-slate-200 dark:bg-slate-600" />
+      </span>
+      <span
+        class={cn(
+          SHEET,
+          "translate-x-5 translate-y-1.5 rotate-12 group-hover:translate-x-7 group-hover:rotate-[16deg]",
+        )}
+      >
+        <SheetLines widths={[90, 60, 100, 45]} class="bg-slate-200 dark:bg-slate-600" />
+      </span>
+      <span class={cn(SHEET, "shadow-md group-hover:-translate-y-1")}>
+        <SheetLines widths={[60, 100, 80, 40]} class={props.theme.bar} />
+        <span
+          class={cn(
+            "absolute -bottom-2.5 left-1/2 flex size-7 -translate-x-1/2 items-center justify-center rounded-full ring-4 ring-slate-50 dark:ring-slate-950",
+            props.theme.solid,
+          )}
+        >
+          <ArrowUp class="size-4" stroke-width={2.5} />
+        </span>
+      </span>
+    </span>
+  );
+}
+
+function SheetLines(props: { widths: number[]; class: string }) {
+  return (
+    <For each={props.widths}>
+      {(w) => <span class={cn("h-1 rounded-full", props.class)} style={{ width: `${w}%` }} />}
+    </For>
   );
 }
