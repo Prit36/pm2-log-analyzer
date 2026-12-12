@@ -85,7 +85,7 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
 | **ZIP Engine** | Rust → Wasm / Native (`wasm/zip-core`) | Pure-Rust `sirocco` (browser streaming `InflateStream` windows and whole-entry inflate, about 17% faster than `zlib-rs` in Wasm), `flate2`/`zlib-rs` (browser TAR.GZ streams), and `libdeflater` (native), zero-copy slice extraction |
 | **Browser TAR / 7z / Bzip2 / XZ** | Rust → Wasm (`wasm/zip-core`) | `tar`, `sevenz-rust2`, `pbz2-core`, `lzma-rust2`; bounded streaming and block parallelism |
 | **Browser RAR** | Rust → Wasm (`wasm/rar-core`) | Patched `unrar-rs` 0.11.0; separate lazy Wasm asset, bounded 8 MiB reader |
-| **Excel Export** | Rust → Wasm (`wasm/xlsx-core`) | In-house XLSX writer (`src/utils/xlsx.ts`): sorted rows stream in 4,096-row batches to a short-lived worker, which writes sheet XML through a 256 KiB window straight into `sirocco` deflate |
+| **Excel Export** | Rust → Wasm (`wasm/xlsx-core`) | In-house XLSX writer (`src/utils/xlsx.ts`): sorted rows stream in 4,096-row batches to a short-lived worker, which writes sheet XML into a 256 KiB window and deflates it with a built-in encoder that takes match positions from the sheet layout |
 
 ---
 
@@ -182,12 +182,12 @@ The in-house writer (`wasm/xlsx-core`, `src/utils/xlsx.ts`) against the ExcelJS 
 
 | Export | Click → File Ready | Added Memory (Process Tree) | Longest Main-Thread Task | File Size |
 |---|---|---|---|---|
-| **PM2**, 131,554 endpoints (`7-TO-11-DEC.rar`) | **4,424 → 332 ms** | **1,078 → 66 MB** | 2,171 → 62 ms | 7.0 → 8.0 MB |
-| **PM2**, 27,805 endpoints (methaq ZIP) | **1,100 → 125 ms** | **271 → 43 MB** | 483 ms → none over 50 ms | 1.7 → 2.0 MB |
-| **Nginx**, 16,136 endpoints (`19-10-nginx.rar`) | **780 → 152 ms** | **214 → 58 MB** | 494 ms → none over 50 ms | 0.75 → 0.82 MB |
-| **MongoDB** (methaq ZIP) | **158 → 33 ms** | **33 → 16 MB** | 94 ms → none over 50 ms | 79 → 92 KB |
+| **PM2**, 131,554 endpoints (`7-TO-11-DEC.rar`) | **4,424 → 171 ms** | **1,078 → 77 MB** | 2,171 ms → none over 50 ms | 7.0 → 8.0 MB |
+| **PM2**, 27,805 endpoints (methaq ZIP) | **1,100 → 78 ms** | **271 → 43 MB** | 483 ms → none over 50 ms | 1.7 → 2.0 MB |
+| **Nginx**, 16,136 endpoints (`19-10-nginx.rar`) | **780 → 115 ms** | **214 → 63 MB** | 494 ms → none over 50 ms | 0.75 → 0.71 MB |
+| **MongoDB** (methaq ZIP) | **158 → 29 ms** | **33 → 10 MB** | 94 ms → none over 50 ms | 79 → 93 KB |
 
-December 12, 2026: medians of five fresh headless Chromium runs per build, alternating on one machine, first export after import, RSS sampled every ~25 ms. Cell values, tables, filters, totals, conditional formatting and chart images match the ExcelJS files.
+December 12, 2026: medians of five fresh headless Chromium runs per build on one machine, first export after import, RSS sampled every ~25 ms. `2b5f8f9`, the first in-house version, took 331, 124, 152 and 33 ms when alternated with this one; it used `sirocco` deflate. The desktop app's export of the first corpus went from 325 to 192 ms (medians of nine). Cell values, tables, filters, totals, conditional formatting and chart images match the ExcelJS files.
 
 ### 5. Browser Archive Optimization (October 17–18, 2026)
 

@@ -1,6 +1,7 @@
 import type { AggregatedEndpoint, DaySummary, HourlyBucket } from "../parser";
 import { formatDate, formatMs, formatNum } from "./format";
 import { PALETTE } from "./palette";
+import { nextTask } from "./xlsx";
 
 export type ChartImageResults = {
   timeVsLatency?: ImageBitmap | undefined;
@@ -539,12 +540,16 @@ export async function generateAllChartImages(
   dailyStats: DaySummary[] = [],
   theme: ChartTheme = "light",
 ): Promise<ChartImageResults> {
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  const [timeVsLatency, hourlyVolume, distribution, dailyTrend] = await Promise.all([
-    renderTimeVsLatencyChart(hourlyStats, theme),
-    renderHourlyVolumeChart(hourlyStats, theme),
-    renderDistributionChart(rows, theme),
-    dailyStats.length > 1 ? renderDailyTrendChart(dailyStats, theme) : undefined,
-  ]);
+  // One task each, so the page and starting workers get a turn in between, and the one that
+  // reads every endpoint last.
+  await nextTask();
+  const timeVsLatency = await renderTimeVsLatencyChart(hourlyStats, theme);
+  await nextTask();
+  const hourlyVolume = await renderHourlyVolumeChart(hourlyStats, theme);
+  await nextTask();
+  const dailyTrend =
+    dailyStats.length > 1 ? await renderDailyTrendChart(dailyStats, theme) : undefined;
+  await nextTask();
+  const distribution = await renderDistributionChart(rows, theme);
   return { timeVsLatency, hourlyVolume, distribution, dailyTrend };
 }

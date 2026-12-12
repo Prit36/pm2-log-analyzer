@@ -193,107 +193,110 @@ export async function exportNginxSpreadsheet(): Promise<void> {
   showToast("Preparing Nginx spreadsheet…");
   try {
     const { filters, fileNames, sourceKind } = snapshot;
-    const result = await getNginxExportResult(filters);
-    if (!result) throw new Error("Analysis changed during export. Please export again.");
     const generated = new Date();
-    const s = result.summary;
-    const request = s.requestTime.count > 0;
-    const upstream = s.upstreamTime.count > 0;
-    const selectedTiming = filters.metric === "request" ? request : upstream;
-    const timingLabel = filters.metric === "request" ? "Request" : "Upstream";
-    const meta = `Generated ${generated.toLocaleString()} · ${s.count.toLocaleString()} matching requests · Active filters listed in Summary`;
-    const diagnostics = result.diagnostics;
-    const endpoints = result.endpoints.slice(0, MAX_TABLE_ROWS);
-    const summaryRows: MetricRow[] = [
-      { label: "Matching requests", value: s.count },
-      { label: "4xx / 5xx errors", value: s.errorCount },
-      { label: "Error rate", value: ratio(s.errorCount, s.count), format: PERCENT_FMT },
-      { label: "Body bytes sent", value: s.bodyBytes, format: BYTE_FMT },
-      { label: "Unique clients", value: s.uniqueClients },
-      { label: "Matching endpoint groups", value: result.endpointCount },
-      { label: "Exported endpoint groups", value: endpoints.length },
-    ];
-    for (const [label, time] of [
-      ["Request", s.requestTime],
-      ["Upstream", s.upstreamTime],
-    ] as const) {
-      summaryRows.push({
-        label: `${label} timing coverage`,
-        value: ratio(time.count, s.count),
-        format: PERCENT_FMT,
-      });
-      if (time.count > 0)
-        for (const [name, field] of TIME_FIELDS)
-          summaryRows.push({
-            label: `${label} ${name}`,
-            value: time[field] ?? "",
-            format: numberFormat(name),
-          });
-    }
-    summaryRows.push(
-      {
-        label: "Endpoint scope",
-        value: "All matching endpoint groups; the screen's Top N display limit is ignored.",
-      },
-      { label: "Source", value: sourceKind === "paste" ? "Pasted text" : fileNames.join("; ") },
-      {
-        label: "Date filter (log-local)",
-        value: filters.dateFilter === "all" ? "All dates" : filters.dateFilter,
-      },
-      {
-        label: "Methods",
-        value: filters.methods.length ? filters.methods.join(", ") : "All methods",
-      },
-      { label: "Path / client search", value: filters.query || "None" },
-      { label: "Status family", value: filters.statusFamily },
-      { label: "Exact HTTP status", value: filters.statusCode || "All statuses" },
-      { label: "Minimum latency (ms)", value: filters.minMs, format: MS_FMT },
-      { label: "Latency metric", value: timingLabel },
-      {
-        label: "Path grouping",
-        value:
-          filters.normalizeMode === "collapseIds"
-            ? "Collapse IDs and strip query"
-            : filters.normalizeMode === "stripQuery"
-              ? "Strip query"
-              : "Exact path",
-      },
-      { label: "Endpoint sort", value: `${filters.sortKey} (${filters.sortDir})` },
-      {
-        label: "Time grouping",
-        value: "Log-local time; no timezone conversion. Date filters apply to all report tables.",
-      },
-      {
-        label: "Timing values",
-        value:
-          "Milliseconds. Blank = unavailable; zero is measured. Upstream sums recorded attempts. Percentiles are approximate.",
-      },
-      {
-        label: "Breakdown scope",
-        value:
-          "Clients, referrers and user agents: top 100 by requests, exact counts. Shares use all matching requests; these tables may not sum to 100%.",
-      },
-      {
-        label: "Client locations",
-        value:
-          "Only cached lookups from the Clients tab; blank means not resolved. Export performs no network lookups.",
-      },
-      {
-        label: "Diagnostics scope",
-        value:
-          "All input lines, before request filters. Unmatched samples are a limited sample, not all rejected lines.",
-      },
-    );
-    const coverage = (rows: NginxBreakdown[], distinct: number) =>
-      `${rows.length} of ${distinct} values · ${rows.reduce((sum, row) => sum + row.count, 0).toLocaleString()} of ${s.count.toLocaleString()} matching requests · Top 100 by requests`;
-    // Locations already resolved on the Clients tab; export never starts new lookups.
-    const { infos } = ipInfoStore.getState();
-    const publicNetwork = (row: NginxBreakdown) => {
-      const info = infos[row.value];
-      return info?.kind === "public" ? info : null;
-    };
-
+    let exported = 0;
     const blob = await buildXlsx({ creator: "Nginx Log Analyzer" }, async (book) => {
+      // The worker starts in the meantime.
+      const result = await getNginxExportResult(filters);
+      if (!result) throw new Error("Analysis changed during export. Please export again.");
+      const s = result.summary;
+      const request = s.requestTime.count > 0;
+      const upstream = s.upstreamTime.count > 0;
+      const selectedTiming = filters.metric === "request" ? request : upstream;
+      const timingLabel = filters.metric === "request" ? "Request" : "Upstream";
+      const meta = `Generated ${generated.toLocaleString()} · ${s.count.toLocaleString()} matching requests · Active filters listed in Summary`;
+      const diagnostics = result.diagnostics;
+      const endpoints = result.endpoints.slice(0, MAX_TABLE_ROWS);
+      exported = endpoints.length;
+      const summaryRows: MetricRow[] = [
+        { label: "Matching requests", value: s.count },
+        { label: "4xx / 5xx errors", value: s.errorCount },
+        { label: "Error rate", value: ratio(s.errorCount, s.count), format: PERCENT_FMT },
+        { label: "Body bytes sent", value: s.bodyBytes, format: BYTE_FMT },
+        { label: "Unique clients", value: s.uniqueClients },
+        { label: "Matching endpoint groups", value: result.endpointCount },
+        { label: "Exported endpoint groups", value: endpoints.length },
+      ];
+      for (const [label, time] of [
+        ["Request", s.requestTime],
+        ["Upstream", s.upstreamTime],
+      ] as const) {
+        summaryRows.push({
+          label: `${label} timing coverage`,
+          value: ratio(time.count, s.count),
+          format: PERCENT_FMT,
+        });
+        if (time.count > 0)
+          for (const [name, field] of TIME_FIELDS)
+            summaryRows.push({
+              label: `${label} ${name}`,
+              value: time[field] ?? "",
+              format: numberFormat(name),
+            });
+      }
+      summaryRows.push(
+        {
+          label: "Endpoint scope",
+          value: "All matching endpoint groups; the screen's Top N display limit is ignored.",
+        },
+        { label: "Source", value: sourceKind === "paste" ? "Pasted text" : fileNames.join("; ") },
+        {
+          label: "Date filter (log-local)",
+          value: filters.dateFilter === "all" ? "All dates" : filters.dateFilter,
+        },
+        {
+          label: "Methods",
+          value: filters.methods.length ? filters.methods.join(", ") : "All methods",
+        },
+        { label: "Path / client search", value: filters.query || "None" },
+        { label: "Status family", value: filters.statusFamily },
+        { label: "Exact HTTP status", value: filters.statusCode || "All statuses" },
+        { label: "Minimum latency (ms)", value: filters.minMs, format: MS_FMT },
+        { label: "Latency metric", value: timingLabel },
+        {
+          label: "Path grouping",
+          value:
+            filters.normalizeMode === "collapseIds"
+              ? "Collapse IDs and strip query"
+              : filters.normalizeMode === "stripQuery"
+                ? "Strip query"
+                : "Exact path",
+        },
+        { label: "Endpoint sort", value: `${filters.sortKey} (${filters.sortDir})` },
+        {
+          label: "Time grouping",
+          value: "Log-local time; no timezone conversion. Date filters apply to all report tables.",
+        },
+        {
+          label: "Timing values",
+          value:
+            "Milliseconds. Blank = unavailable; zero is measured. Upstream sums recorded attempts. Percentiles are approximate.",
+        },
+        {
+          label: "Breakdown scope",
+          value:
+            "Clients, referrers and user agents: top 100 by requests, exact counts. Shares use all matching requests; these tables may not sum to 100%.",
+        },
+        {
+          label: "Client locations",
+          value:
+            "Only cached lookups from the Clients tab; blank means not resolved. Export performs no network lookups.",
+        },
+        {
+          label: "Diagnostics scope",
+          value:
+            "All input lines, before request filters. Unmatched samples are a limited sample, not all rejected lines.",
+        },
+      );
+      const coverage = (rows: NginxBreakdown[], distinct: number) =>
+        `${rows.length} of ${distinct} values · ${rows.reduce((sum, row) => sum + row.count, 0).toLocaleString()} of ${s.count.toLocaleString()} matching requests · Top 100 by requests`;
+      // Locations already resolved on the Clients tab; export never starts new lookups.
+      const { infos } = ipInfoStore.getState();
+      const publicNetwork = (row: NginxBreakdown) => {
+        const info = infos[row.value];
+        return info?.kind === "public" ? info : null;
+      };
+
       await addMetricSheet(book, "Summary", meta, summaryRows);
       await addSheet(
         book,
@@ -431,7 +434,7 @@ export async function exportNginxSpreadsheet(): Promise<void> {
         );
     });
     downloadXlsx(blob, `nginx-analysis-${generated.toISOString().slice(0, 10)}.xlsx`);
-    showToast(`Exported ${endpoints.length.toLocaleString()} Nginx endpoints`);
+    showToast(`Exported ${exported.toLocaleString()} Nginx endpoints`);
   } catch (error) {
     showToast(`Export failed: ${error instanceof Error ? error.message : String(error)}`);
   } finally {

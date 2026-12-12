@@ -12,14 +12,15 @@ export class XlsxWriter {
         wasm.__wbg_xlsxwriter_free(ptr, 0);
     }
     /**
-     * Adds a choice to the last column.
+     * Adds a choice to the column at `index`.
+     * @param {number} index
      * @param {string} text
      * @param {number} style
      */
-    add_choice(text, style) {
+    add_choice(index, text, style) {
         const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
-        wasm.xlsxwriter_add_choice(this.__wbg_ptr, ptr0, len0, style);
+        wasm.xlsxwriter_add_choice(this.__wbg_ptr, index, ptr0, len0, style);
     }
     /**
      * Starts a block of rows at `first_row`; columns are added next, left to right from A.
@@ -28,6 +29,15 @@ export class XlsxWriter {
      */
     begin_rows(first_row, has_height) {
         wasm.xlsxwriter_begin_rows(this.__wbg_ptr, first_row, has_height);
+    }
+    /**
+     * CRC-32 of the first `len` input bytes, for an entry stored uncompressed.
+     * @param {number} len
+     * @returns {number}
+     */
+    checksum(len) {
+        const ret = wasm.xlsxwriter_checksum(this.__wbg_ptr, len);
+        return ret >>> 0;
     }
     /**
      * A column of repeated values: each row holds an index into the choices.
@@ -55,7 +65,7 @@ export class XlsxWriter {
         wasm.xlsxwriter_end_entry(this.__wbg_ptr);
     }
     /**
-     * Pointer where JS writes up to `len` bytes for `write` or `write_rows`.
+     * Pointer where JS writes up to `len` bytes for `write`, `write_rows` or `checksum`.
      * @param {number} len
      * @returns {number}
      */
@@ -63,11 +73,8 @@ export class XlsxWriter {
         const ret = wasm.xlsxwriter_input_ptr(this.__wbg_ptr, len);
         return ret >>> 0;
     }
-    /**
-     * @param {number} level
-     */
-    constructor(level) {
-        const ret = wasm.xlsxwriter_new(level);
+    constructor() {
+        const ret = wasm.xlsxwriter_new();
         this.__wbg_ptr = ret;
         XlsxWriterFinalization.register(this, this.__wbg_ptr, this);
         return this;

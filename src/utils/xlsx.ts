@@ -1,5 +1,5 @@
 import XlsxWorker from "../workers/xlsxWorker.ts?worker";
-import type { XlsxColumnSpec, XlsxOp, XlsxReply } from "../workers/xlsxWorker";
+import type { XlsxChoice, XlsxColumnSpec, XlsxOp, XlsxReply } from "../workers/xlsxWorker";
 
 /** Characters a cell can hold; Excel refuses to open a file with longer ones. */
 const MAX_CELL_CHARS = 32_767;
@@ -53,9 +53,9 @@ export type XlsxTable = {
   totals?: boolean;
 };
 
-/** An image over a 1-based, inclusive cell range. */
+/** An image, added with `XlsxBook.image`, over a 1-based, inclusive cell range. */
 export type XlsxImage = {
-  image: ImageBitmap;
+  image: string;
   from: [column: number, row: number];
   to: [column: number, row: number];
 };
@@ -72,8 +72,8 @@ export type XlsxSheet<Row> = {
     columns: XlsxColumn<Row>[];
     height?: (row: Row) => number;
   };
-  /** Rows after the streamed ones. */
-  foot?: XlsxRow[];
+  /** The row after the streamed ones, given the sum of each number column. */
+  foot?: (sums: number[]) => XlsxRow;
   merges?: string[];
   tables?: XlsxTable[];
   /** Ranges whose numbers above zero show in bold red. */
@@ -83,7 +83,11 @@ export type XlsxSheet<Row> = {
 };
 
 export type XlsxBook = {
+  /** The worker cannot start while the page is busy, so await this before long work. */
+  ready: Promise<unknown>;
   style: (style: XlsxStyle) => number;
+  /** Encodes an image while sheets are written, so add it early. */
+  image: (image: ImageBitmap) => string;
   /** Await each sheet before adding the next. */
   sheet: <Row>(sheet: XlsxSheet<Row>) => Promise<void>;
 };
@@ -273,31 +277,31 @@ function createStyles() {
   };
 }
 
+/** Lets the page handle input, paint and take messages. */
+export function nextTask(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 function cellText(value: string): string {
   const text = value.length > MAX_CELL_CHARS ? value.slice(0, MAX_CELL_CHARS) : value;
   // NUL separates cells on the way to the worker, and XML cannot hold it anyway.
   return text.includes("\0") ? text.replaceAll("\0", "") : text;
 }
 
-/** Streams rows to the worker in batches, so it compresses the first while the rest are read. */
+/**
+ * Streams rows to the worker in batches, so it compresses the first while the rest are read.
+ * Returns each column's sum, 0 for those without numbers.
+ */
 async function postRows<Row>(
   post: (op: XlsxOp, transfer?: Transferable[]) => void,
   { rows, columns, height }: NonNullable<XlsxSheet<Row>["body"]>,
   firstRow: number,
-) {
+): Promise<number[]> {
+  const sums = columns.map(() => 0);
   const choiceIds = columns.map(() => new Map<string, number>());
-  const specs = columns.map((column, i): XlsxColumnSpec => {
-    if (column.kind !== "choice") return { kind: column.kind, style: column.style ?? 0 };
-    const ids = choiceIds[i]!;
-    for (const row of rows) {
-      const value = column.value(row);
-      if (!ids.has(value)) ids.set(value, ids.size);
-    }
-    return {
-      kind: "choice",
-      choices: [...ids.keys()].map((text) => ({ text, style: column.style(text) })),
-    };
-  });
+  const specs = columns.map((column): XlsxColumnSpec =>
+    column.kind === "choice" ? { kind: "choice" } : { kind: column.kind, style: column.style ?? 0 },
+  );
   post({ type: "columns", firstRow, hasHeight: height !== undefined, columns: specs });
 
   const perRow = (height ? 1 : 0) + columns.filter((column) => column.kind !== "text").length;
@@ -305,6 +309,7 @@ async function postRows<Row>(
     const end = Math.min(rows.length, start + ROWS_PER_BATCH);
     const cells = new Float64Array((end - start) * perRow);
     const text: string[] = [];
+    const choices: XlsxChoice[] = [];
     let at = 0;
     for (let r = start; r < end; r++) {
       const row = rows[r]!;
@@ -312,15 +317,29 @@ async function postRows<Row>(
       for (let c = 0; c < columns.length; c++) {
         const column = columns[c]!;
         if (column.kind === "text") text.push(cellText(column.value(row)));
-        else if (column.kind === "number") cells[at++] = column.value(row) ?? NaN;
-        else cells[at++] = choiceIds[c]!.get(column.value(row))!;
+        else if (column.kind === "number") {
+          const value = column.value(row);
+          cells[at++] = value ?? NaN;
+          sums[c]! += value ?? 0;
+        } else {
+          const value = column.value(row);
+          const ids = choiceIds[c]!;
+          let id = ids.get(value);
+          if (id === undefined) {
+            ids.set(value, (id = ids.size));
+            choices.push({ column: c, text: value, style: column.style(value) });
+          }
+          cells[at++] = id;
+        }
       }
     }
     if (text.length > 0) text.push("");
-    post({ type: "rows", count: end - start, cells, text: text.join("\0") }, [cells.buffer]);
-    if ((end / ROWS_PER_BATCH) % BATCHES_PER_TASK === 0)
-      await new Promise((resolve) => setTimeout(resolve, 0));
+    post({ type: "rows", count: end - start, cells, text: text.join("\0"), choices }, [
+      cells.buffer,
+    ]);
+    if ((end / ROWS_PER_BATCH) % BATCHES_PER_TASK === 0) await nextTask();
   }
+  return sums;
 }
 
 /** The worker's next message: the finished file's chunks, or none when it is ready. */
@@ -345,13 +364,14 @@ export async function buildXlsx(
 ): Promise<Blob> {
   const worker = new XlsxWorker();
   try {
-    // Reading rows first would keep the page too busy for the worker to start.
-    await nextReply(worker);
-    const done = nextReply(worker);
+    // Chromium holds back what a page posts in the task that hears from a new worker until
+    // that task ends, so the first rows would reach it late without another task.
+    const ready = nextReply(worker).then(nextTask);
+    const done = ready.then(() => nextReply(worker));
     // A worker failure before `build` returns is reported by the final await.
     done.catch(() => {});
     const post = (op: XlsxOp, transfer: Transferable[] = []) => worker.postMessage(op, transfer);
-    await writeParts(post, properties, build);
+    await writeParts(post, ready, properties, build);
     return new Blob(await done, { type: MIME });
   } finally {
     worker.terminate();
@@ -360,6 +380,7 @@ export async function buildXlsx(
 
 async function writeParts(
   post: (op: XlsxOp, transfer?: Transferable[]) => void,
+  ready: Promise<unknown>,
   properties: XlsxProperties,
   build: (book: XlsxBook) => Promise<void>,
 ) {
@@ -379,13 +400,20 @@ async function writeParts(
     post({ type: "xml", text });
   };
 
+  function image(bitmap: ImageBitmap): string {
+    const name = `image${++imageCount}.png`;
+    post({ type: "png", path: `xl/media/${name}`, image: bitmap }, [bitmap]);
+    return name;
+  }
+
   async function sheet<Row>(spec: XlsxSheet<Row>) {
-    const { head, body, foot = [], merges = [], tables = [], alerts = [], images = [] } = spec;
+    await ready;
+    const { head, body, foot, merges = [], tables = [], alerts = [], images = [] } = spec;
     const { print } = spec;
     const index = sheets.push({ name: spec.name, titleRows: print?.titleRows ?? 0 });
     const bodyRow = head.length + 1;
     const footRow = bodyRow + (body?.rows.length ?? 0);
-    const lastRow = footRow + foot.length - 1;
+    const lastRow = footRow - 1 + (foot ? 1 : 0);
     const relations: { type: string; target: string }[] = [];
     const cols = spec.widths.map(
       (width, i) => `<col min="${i + 1}" max="${i + 1}" width="${width}" customWidth="1"/>`,
@@ -396,9 +424,9 @@ async function writeParts(
       "officedocument.spreadsheetml.worksheet",
       `${XML_HEADER}<worksheet xmlns="${NS_MAIN}" xmlns:r="${NS_REL}">${print ? '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>' : ""}<dimension ref="A1:${columnName(spec.widths.length)}${lastRow}"/>${viewXml(spec)}<sheetFormatPr defaultRowHeight="15"/><cols>${cols.join("")}</cols><sheetData>${rowsXml(head, 1)}`,
     );
-    if (body && body.rows.length > 0) await postRows(post, body, bodyRow);
+    const sums = body?.rows.length ? await postRows(post, body, bodyRow) : [];
 
-    let tail = `${rowsXml(foot, footRow)}</sheetData>`;
+    let tail = `${foot ? rowXml(foot(sums), footRow) : ""}</sheetData>`;
     if (merges.length > 0)
       tail += `<mergeCells count="${merges.length}">${merges.map((ref) => `<mergeCell ref="${ref}"/>`).join("")}</mergeCells>`;
     alerts.forEach((ref, i) => {
@@ -428,16 +456,15 @@ async function writeParts(
     if (images.length > 0) {
       const path = `xl/drawings/drawing${drawingCount}.xml`;
       part(path, "officedocument.drawing", drawingXml(images));
-      const targets = images.map(({ image }) => {
-        const name = `media/image${++imageCount}.png`;
-        post({ type: "png", path: `xl/${name}`, image }, [image]);
-        return { type: `${NS_REL}/image`, target: `../${name}` };
-      });
+      const targets = images.map(({ image: name }) => ({
+        type: `${NS_REL}/image`,
+        target: `../media/${name}`,
+      }));
       part(`xl/drawings/_rels/drawing${drawingCount}.xml.rels`, null, relationshipsXml(targets));
     }
   }
 
-  await build({ style: styles.style, sheet });
+  await build({ ready, style: styles.style, image, sheet });
 
   const sheetList = sheets.map(
     ({ name }, i) => `<sheet name="${escapeXml(name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`,

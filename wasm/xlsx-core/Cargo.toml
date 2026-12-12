@@ -10,7 +10,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 wasm-bindgen = "=0.2.126"
-sirocco = "0.4.2"
+crc32fast = "1.5.5"
 zmij = "1.0.23"
 itoa = "1.0.18"
 memchr = "2.8"

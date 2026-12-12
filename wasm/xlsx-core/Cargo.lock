@@ -3,12 +3,6 @@
 version = 4
 
 [[package]]
-name = "adler32furious"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a7de6b57eacbfc41e2b56113b8ddc1e884ec7f65c10f8613d90923444f195bc"
-
-[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -70,16 +64,6 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
-
-[[package]]
-name = "sirocco"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "444375b554f6d8b8ab1cdd0df013dc5840b74027c33247e5b89e5c2fb3a0c7b2"
-dependencies = [
- "adler32furious",
- "crc32fast",
-]
 
 [[package]]
 name = "syn"
@@ -147,9 +131,9 @@ dependencies = [
 name = "xlsx-core"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "itoa",
  "memchr",
- "sirocco",
  "wasm-bindgen",
  "zmij",
 ]

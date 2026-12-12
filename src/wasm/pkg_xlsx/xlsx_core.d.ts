@@ -5,13 +5,17 @@ export class XlsxWriter {
     free(): void;
     [Symbol.dispose](): void;
     /**
-     * Adds a choice to the last column.
+     * Adds a choice to the column at `index`.
      */
-    add_choice(text: string, style: number): void;
+    add_choice(index: number, text: string, style: number): void;
     /**
      * Starts a block of rows at `first_row`; columns are added next, left to right from A.
      */
     begin_rows(first_row: number, has_height: boolean): void;
+    /**
+     * CRC-32 of the first `len` input bytes, for an entry stored uncompressed.
+     */
+    checksum(len: number): number;
     /**
      * A column of repeated values: each row holds an index into the choices.
      */
@@ -26,10 +30,10 @@ export class XlsxWriter {
      */
     end_entry(): void;
     /**
-     * Pointer where JS writes up to `len` bytes for `write` or `write_rows`.
+     * Pointer where JS writes up to `len` bytes for `write`, `write_rows` or `checksum`.
      */
     input_ptr(len: number): number;
-    constructor(level: number);
+    constructor();
     number_column(style: number): void;
     out_len(): number;
     out_ptr(): number;
@@ -52,14 +56,15 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_xlsxwriter_free: (a: number, b: number) => void;
-    readonly xlsxwriter_add_choice: (a: number, b: number, c: number, d: number) => void;
+    readonly xlsxwriter_add_choice: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly xlsxwriter_begin_rows: (a: number, b: number, c: number) => void;
+    readonly xlsxwriter_checksum: (a: number, b: number) => number;
     readonly xlsxwriter_choice_column: (a: number) => void;
     readonly xlsxwriter_clear_out: (a: number) => void;
     readonly xlsxwriter_crc: (a: number) => number;
     readonly xlsxwriter_end_entry: (a: number) => void;
     readonly xlsxwriter_input_ptr: (a: number, b: number) => number;
-    readonly xlsxwriter_new: (a: number) => number;
+    readonly xlsxwriter_new: () => number;
     readonly xlsxwriter_number_column: (a: number, b: number) => void;
     readonly xlsxwriter_out_len: (a: number) => number;
     readonly xlsxwriter_out_ptr: (a: number) => number;
