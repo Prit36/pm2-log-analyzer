@@ -50,6 +50,7 @@ wasm/mongo-core/target/
 wasm/nginx-core/target/
 wasm/zip-core/target/
 wasm/rar-core/target/
+wasm/xlsx-core/target/
 src-tauri/target/
 src-tauri/gen/
 

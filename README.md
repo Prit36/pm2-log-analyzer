@@ -85,6 +85,7 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
 | **ZIP Engine** | Rust → Wasm / Native (`wasm/zip-core`) | Pure-Rust `sirocco` (browser streaming `InflateStream` windows and whole-entry inflate, about 17% faster than `zlib-rs` in Wasm), `flate2`/`zlib-rs` (browser TAR.GZ streams), and `libdeflater` (native), zero-copy slice extraction |
 | **Browser TAR / 7z / Bzip2 / XZ** | Rust → Wasm (`wasm/zip-core`) | `tar`, `sevenz-rust2`, `pbz2-core`, `lzma-rust2`; bounded streaming and block parallelism |
 | **Browser RAR** | Rust → Wasm (`wasm/rar-core`) | Patched `unrar-rs` 0.11.0; separate lazy Wasm asset, bounded 8 MiB reader |
+| **Excel Export** | Rust → Wasm (`wasm/xlsx-core`) | In-house XLSX writer (`src/utils/xlsx.ts`): sorted rows stream in 4,096-row batches to a short-lived worker, which writes sheet XML through a 256 KiB window straight into `sirocco` deflate |
 
 ---
 
@@ -175,6 +176,18 @@ December 12, 2026, the two builds alternating on one machine. Browser: medians o
 - **Native:** nested `.gz` members of 32 MiB or more stream through the chunk parsers instead of inflating whole, so the three outputs (1.4 GB) are never resident at once, and the RAR visits its nested archives first. Streaming keeps more chunk engines (114 versus 64), hence the slightly higher memory after import and full-view reaggregate.
 
 The browser's Excel export (every API row, the daily, cron and hourly sheets) is identical to `ce7a7dd`, as are its dashboards for four other ZIP and RAR corpora. The native payload matches `ce7a7dd` canonically except for the overall average, which differs in its 15th significant digit because more engines sum it. Rows tied on the sort column can list in a different order from run to run, as they already did natively, because two decoders now feed the shards. Natively, a nested multi-member `.gz` still yields only its first member, as before: it fails the streamed size check and falls back to the whole-buffer decoder.
+
+### 4c. Excel Export (Browser)
+The in-house writer (`wasm/xlsx-core`, `src/utils/xlsx.ts`) against the ExcelJS 4.4.0 build of `077afc8`:
+
+| Export | Click → File Ready | Added Memory (Process Tree) | Longest Main-Thread Task | File Size |
+|---|---|---|---|---|
+| **PM2**, 131,554 endpoints (`7-TO-11-DEC.rar`) | **4,424 → 332 ms** | **1,078 → 66 MB** | 2,171 → 62 ms | 7.0 → 8.0 MB |
+| **PM2**, 27,805 endpoints (methaq ZIP) | **1,100 → 125 ms** | **271 → 43 MB** | 483 ms → none over 50 ms | 1.7 → 2.0 MB |
+| **Nginx**, 16,136 endpoints (`19-10-nginx.rar`) | **780 → 152 ms** | **214 → 58 MB** | 494 ms → none over 50 ms | 0.75 → 0.82 MB |
+| **MongoDB** (methaq ZIP) | **158 → 33 ms** | **33 → 16 MB** | 94 ms → none over 50 ms | 79 → 92 KB |
+
+December 12, 2026: medians of five fresh headless Chromium runs per build, alternating on one machine, first export after import, RSS sampled every ~25 ms. Cell values, tables, filters, totals, conditional formatting and chart images match the ExcelJS files.
 
 ### 5. Browser Archive Optimization (October 17–18, 2026)
 
@@ -293,7 +306,7 @@ npm run fmt:check
 
 ### 4. Rebuild WebAssembly Modules (Optional)
 
-Recompiles all five Rust cores and regenerates checked-in artifacts. PM2, MongoDB, Nginx, and ZIP/archive cores embed optimized bytes in `src/wasm/*Bytes.ts`; RAR emits a separate `.wasm` asset under `src/wasm/pkg_rar/` for on-demand loading. Normal web builds use these checked-in artifacts without requiring Rust.
+Recompiles all six Rust cores and regenerates checked-in artifacts. PM2, MongoDB, Nginx, ZIP/archive, and XLSX cores embed optimized bytes in `src/wasm/*Bytes.ts`; RAR emits a separate `.wasm` asset under `src/wasm/pkg_rar/` for on-demand loading. Normal web builds use these checked-in artifacts without requiring Rust.
 
 - Requires `wasm32-unknown-unknown` target.
 - Requires `wasm-bindgen-cli` (v0.2.126 matching `Cargo.toml`).
@@ -355,9 +368,9 @@ Benchmark histories and stage breakdowns are appended to `scripts/bench/*_histor
 │   ├── nginx/             # Nginx report types, filters, and Excel export
 │   ├── services/          # Native Tauri IPC bridge (nativeBridge.ts)
 │   ├── store/             # Zustand vanilla stores + reactive() Solid views (analysisStore, mongoStore, appModeStore)
-│   ├── utils/             # Formatters, RelHist sketches, ZIP extractor (zipExtractor.ts)
+│   ├── utils/             # Formatters, RelHist sketches, ZIP extractor (zipExtractor.ts), XLSX builder (xlsx.ts)
 │   ├── wasm/              # Embedded Wasm bytes, lazy RAR asset, wasm-bindgen glue
-│   └── workers/           # Web Workers (logParserWorker, mongoParserWorker, zipExtractWorker)
+│   └── workers/           # Web Workers (logParserWorker, mongoParserWorker, zipExtractWorker, xlsxWorker)
 ├── src-tauri/             # Tauri v2 native desktop application (Rust)
 │   ├── src/
 │   │   ├── archive.rs     # Decompression engine (libdeflater, DeflateStream)
@@ -372,6 +385,7 @@ Benchmark histories and stage breakdowns are appended to `scripts/bench/*_histor
 │   ├── nginx-core/        # Rust crate: Nginx combined parsing and aggregation
 │   ├── zip-core/          # Rust crate: ZIP, Gzip, TAR, 7z, Bzip2, XZ decoding
 │   ├── rar-core/          # Rust crate: bounded browser RAR extraction
+│   ├── xlsx-core/         # Rust crate: streaming XLSX sheet writer
 │   └── vendor/unrar-rs/   # Pinned decoder source with documented browser patches
 ├── scripts/
 │   ├── bench/             # Benchmark scripts & historical JSON logs

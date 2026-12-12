@@ -14,7 +14,7 @@ import {
 } from "../store/analysisStore";
 import { generateAllChartImages } from "./chartRenderer";
 import { formatBytes, formatDate, formatMs, formatNum } from "./format";
-import type ExcelJS from "exceljs";
+import type { XlsxBook, XlsxCell, XlsxColumn, XlsxImage, XlsxRow, XlsxTable } from "./xlsx";
 
 export function sortApiEndpoints(
   rows: AggregatedEndpoint[],
@@ -65,6 +65,8 @@ export function sortCronJobs(
 
 const MS_FMT = '#,##0.0" ms"';
 const TABLE_HEADER_ROW = 4;
+/** Excel's row limit, less the rows above the data and the totals row. */
+const MAX_TABLE_ROWS = 1_048_576 - TABLE_HEADER_ROW - 1;
 
 const API_SORT_LABEL = {
   p95Ms: "p95",
@@ -88,68 +90,113 @@ const CRON_SORT_LABEL = {
   name: "job",
 } satisfies Record<CronSortKey, string>;
 
-type MethodStyle = { argb: string; text: string };
 const METHOD_FILL = {
-  GET: { argb: "FFDBEAFE", text: "FF1E40AF" },
-  POST: { argb: "FFD1FAE5", text: "FF065F46" },
+  GET: { fill: "DBEAFE", color: "1E40AF" },
+  POST: { fill: "D1FAE5", color: "065F46" },
 } as const;
-const METHOD_OTHER: MethodStyle = { argb: "FFFEF3C7", text: "FF92400E" };
+const METHOD_OTHER = { fill: "FEF3C7", color: "92400E" };
 
-function methodFill(method: string): MethodStyle {
+function methodFill(method: string) {
   if (method === "GET") return METHOD_FILL.GET;
   if (method === "POST") return METHOD_FILL.POST;
   return METHOD_OTHER;
 }
 
-function styleTitleMeta(ws: ExcelJS.Worksheet, lastCol: number, title: string, meta: string) {
-  ws.mergeCells(1, 1, 1, lastCol);
-  const titleCell = ws.getCell(1, 1);
-  titleCell.value = title;
-  titleCell.font = { name: "Calibri", size: 16, bold: true, color: { argb: "FF0F172A" } };
-  titleCell.alignment = { horizontal: "left", vertical: "middle" };
-  ws.getRow(1).height = 28;
-
-  ws.mergeCells(2, 1, 2, lastCol);
-  const metaCell = ws.getCell(2, 1);
-  metaCell.value = meta;
-  metaCell.font = { name: "Calibri", size: 11, color: { argb: "FF475569" } };
-  metaCell.alignment = { horizontal: "left", vertical: "middle" };
-  ws.getRow(2).height = 18;
-  ws.getRow(3).height = 8;
+/** The title, meta and spacer rows above every table. */
+function titleRows(book: XlsxBook, title: string, meta: string): XlsxRow[] {
+  const titleStyle = book.style({
+    size: 16,
+    bold: true,
+    color: "0F172A",
+    align: "left",
+    middle: true,
+  });
+  const metaStyle = book.style({ color: "475569", align: "left", middle: true });
+  return [
+    { height: 28, cells: [{ value: title, style: titleStyle }] },
+    { height: 18, cells: [{ value: meta, style: metaStyle }] },
+    { height: 8, cells: [] },
+  ];
 }
 
-function applyMethodBadges(ws: ExcelJS.Worksheet, rowCount: number, col = 1) {
-  for (let i = 0; i < rowCount; i++) {
-    const cell = ws.getCell(TABLE_HEADER_ROW + 1 + i, col);
-    const fill = methodFill(String(cell.value ?? ""));
-    cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: fill.argb } };
-    cell.font = { name: "Calibri", size: 11, bold: true, color: { argb: fill.text } };
-    cell.alignment = { horizontal: "center", vertical: "middle" };
-  }
+type ReportColumn<Row> = XlsxColumn<Row> & {
+  name: string;
+  width: number;
+  total?: "sum" | "label";
+};
+
+function headerCells<Row>(columns: ReportColumn<Row>[]): XlsxCell[] {
+  return columns.map(({ name }) => ({ value: name }));
 }
 
-function applyMsFmt(ws: ExcelJS.Worksheet, cols: number[], rowCount: number) {
-  for (let i = 0; i < rowCount; i++) {
-    const row = TABLE_HEADER_ROW + 1 + i;
-    for (const col of cols) ws.getCell(row, col).numFmt = MS_FMT;
-  }
+function totalCells<Row>(
+  tableName: string,
+  columns: ReportColumn<Row>[],
+  rows: Row[],
+): (XlsxCell | null)[] {
+  return columns.map((column) => {
+    if (column.total === "label") return { value: "Total" };
+    if (column.total !== "sum" || column.kind !== "number") return null;
+    return {
+      value: rows.reduce((sum, row) => sum + (column.value(row) ?? 0), 0),
+      formula: `SUBTOTAL(109,${tableName}[${column.name}])`,
+    };
+  });
 }
 
-function highlightErrors(ws: ExcelJS.Worksheet, colLetter: string, rowCount: number) {
-  if (rowCount === 0) return;
-  const start = TABLE_HEADER_ROW + 1;
-  const end = TABLE_HEADER_ROW + rowCount;
-  ws.addConditionalFormatting({
-    ref: `${colLetter}${start}:${colLetter}${end}`,
-    rules: [
-      {
-        type: "cellIs",
-        operator: "greaterThan",
-        formulae: ["0"],
-        priority: 1,
-        style: { font: { bold: true, color: { argb: "FFDC2626" } } },
-      },
+function reportTable<Row>(
+  name: string,
+  columns: ReportColumn<Row>[],
+  rowCount: number,
+  column = 1,
+): XlsxTable {
+  return {
+    name,
+    row: TABLE_HEADER_ROW,
+    column,
+    rowCount,
+    columns: columns.map(({ name: header, total }) =>
+      total ? { name: header, total } : { name: header },
+    ),
+    totals: true,
+  };
+}
+
+function errorRange(column: string, rowCount: number): string[] {
+  if (rowCount === 0) return [];
+  return [`${column}${TABLE_HEADER_ROW + 1}:${column}${TABLE_HEADER_ROW + rowCount}`];
+}
+
+/** A titled sheet holding one sortable, filterable table with a totals row. */
+async function addReportSheet<Row>(
+  book: XlsxBook,
+  report: {
+    name: string;
+    tableName: string;
+    title: string;
+    meta: string;
+    lastColumn: string;
+    errorColumn: string;
+    columns: ReportColumn<Row>[];
+    rows: Row[];
+  },
+) {
+  const { tableName, columns, rows, lastColumn } = report;
+  await book.sheet({
+    name: report.name,
+    widths: columns.map(({ width }) => width),
+    freeze: { rows: TABLE_HEADER_ROW, columns: 0 },
+    head: [
+      ...titleRows(book, report.title, report.meta),
+      { cells: headerCells(columns) },
+      // A table keeps one blank row when there is no data.
+      ...(rows.length === 0 ? [{ cells: [] }] : []),
     ],
+    body: { rows, columns },
+    foot: [{ cells: totalCells(tableName, columns, rows) }],
+    merges: [`A1:${lastColumn}1`, `A2:${lastColumn}2`],
+    tables: [reportTable(tableName, columns, rows.length)],
+    alerts: errorRange(report.errorColumn, rows.length),
   });
 }
 
@@ -220,8 +267,8 @@ function buildCronFilterMeta(
 
 // ── Sheets ──────────────────────────────────────────────────────────────────
 
-function buildApiSheet(
-  wb: ExcelJS.Workbook,
+async function buildApiSheet(
+  book: XlsxBook,
   rows: AggregatedEndpoint[],
   sortKey: ApiSortKey,
   sortDir: SortDirection = "desc",
@@ -229,126 +276,80 @@ function buildApiSheet(
   sourceLabel?: string | null,
 ) {
   const sortedRows = sortApiEndpoints(rows, sortKey, sortDir);
-  const ws = wb.addWorksheet("API Endpoints", {
-    views: [{ state: "frozen", ySplit: TABLE_HEADER_ROW }],
-  });
-  ws.columns = [
-    { width: 10 },
-    { width: 48 },
-    { width: 10 },
-    { width: 12 },
-    { width: 12 },
-    { width: 12 },
-    { width: 12 },
-    { width: 12 },
-    { width: 10 },
-  ];
-
-  styleTitleMeta(
-    ws,
-    9,
-    "PM2 Log Analyzer — API Endpoints",
-    buildApiFilterMeta(filters, sortKey, sortDir, sortedRows.length, sourceLabel),
-  );
-
-  const tableRows = sortedRows.map((r) => [
-    r.method,
-    r.path,
-    r.count,
-    r.avgMs,
-    r.p95Ms,
-    r.p99Ms,
-    r.maxMs,
-    r.minMs,
-    r.errorCount,
-  ]);
-
-  ws.addTable({
-    name: "ApiEndpoints",
-    ref: `A${TABLE_HEADER_ROW}`,
-    headerRow: true,
-    totalsRow: true,
-    style: { theme: "TableStyleMedium2", showRowStripes: true },
+  const ms = book.style({ numFmt: MS_FMT });
+  const meta = buildApiFilterMeta(filters, sortKey, sortDir, rows.length, sourceLabel);
+  await addReportSheet(book, {
+    name: "API Endpoints",
+    tableName: "ApiEndpoints",
+    title: "PM2 Log Analyzer — API Endpoints",
+    meta:
+      rows.length > MAX_TABLE_ROWS
+        ? `${meta}  |  First ${formatNum(MAX_TABLE_ROWS)} endpoints (Excel's row limit)`
+        : meta,
+    lastColumn: "I",
+    errorColumn: "I",
+    rows: sortedRows.slice(0, MAX_TABLE_ROWS),
     columns: [
-      { name: "Method", filterButton: true, totalsRowLabel: "Total" },
-      { name: "Endpoint", filterButton: true },
-      { name: "Count", filterButton: true, totalsRowFunction: "sum" },
-      { name: "Avg", filterButton: true },
-      { name: "p95", filterButton: true },
-      { name: "p99", filterButton: true },
-      { name: "Max", filterButton: true },
-      { name: "Min", filterButton: true },
-      { name: "Errors", filterButton: true, totalsRowFunction: "sum" },
+      {
+        name: "Method",
+        width: 10,
+        total: "label",
+        kind: "choice",
+        value: (r) => r.method,
+        style: (method) =>
+          book.style({ ...methodFill(method), bold: true, align: "center", middle: true }),
+      },
+      { name: "Endpoint", width: 48, kind: "text", value: (r) => r.path },
+      { name: "Count", width: 10, total: "sum", kind: "number", value: (r) => r.count },
+      { name: "Avg", width: 12, kind: "number", style: ms, value: (r) => r.avgMs },
+      { name: "p95", width: 12, kind: "number", style: ms, value: (r) => r.p95Ms },
+      { name: "p99", width: 12, kind: "number", style: ms, value: (r) => r.p99Ms },
+      { name: "Max", width: 12, kind: "number", style: ms, value: (r) => r.maxMs },
+      { name: "Min", width: 12, kind: "number", style: ms, value: (r) => r.minMs },
+      { name: "Errors", width: 10, total: "sum", kind: "number", value: (r) => r.errorCount },
     ],
-    rows: tableRows,
   });
-
-  applyMethodBadges(ws, sortedRows.length);
-  applyMsFmt(ws, [4, 5, 6, 7, 8], sortedRows.length);
-  highlightErrors(ws, "I", sortedRows.length);
 }
 
-function buildDailySummarySheet(
-  wb: ExcelJS.Workbook,
+async function buildDailySummarySheet(
+  book: XlsxBook,
   dailyStats: DaySummary[],
   sourceLabel?: string | null,
 ) {
-  if (!dailyStats.length) return;
-  const ws = wb.addWorksheet("Daily Summary", {
-    views: [{ state: "frozen", ySplit: TABLE_HEADER_ROW }],
-  });
-  ws.columns = [
-    { width: 16 },
-    { width: 14 },
-    { width: 14 },
-    { width: 14 },
-    { width: 14 },
-    { width: 14 },
-    { width: 12 },
-    { width: 14 },
-  ];
-
   const metaParts = [`Generated: ${new Date().toLocaleString()}`];
   if (sourceLabel) metaParts.push(`Source: ${sourceLabel}`);
   metaParts.push(`Days: ${dailyStats.length}`);
-  styleTitleMeta(ws, 8, "PM2 Log Analyzer — Daily Summary", metaParts.join("  |  "));
 
-  const tableRows = dailyStats.map((d) => [
-    formatDate(d.date),
-    d.count,
-    d.avgMs,
-    d.p95Ms,
-    d.p99Ms,
-    d.maxMs,
-    d.errorCount,
-    d.slowCount,
-  ]);
-
-  ws.addTable({
-    name: "DailySummary",
-    ref: `A${TABLE_HEADER_ROW}`,
-    headerRow: true,
-    totalsRow: true,
-    style: { theme: "TableStyleMedium2", showRowStripes: true },
+  const ms = book.style({ numFmt: MS_FMT });
+  await addReportSheet(book, {
+    name: "Daily Summary",
+    tableName: "DailySummary",
+    title: "PM2 Log Analyzer — Daily Summary",
+    meta: metaParts.join("  |  "),
+    lastColumn: "H",
+    errorColumn: "G",
+    rows: dailyStats,
     columns: [
-      { name: "Date", filterButton: true, totalsRowLabel: "Total" },
-      { name: "Requests", filterButton: true, totalsRowFunction: "sum" },
-      { name: "Avg", filterButton: true },
-      { name: "P95", filterButton: true },
-      { name: "P99", filterButton: true },
-      { name: "Max", filterButton: true },
-      { name: "Errors", filterButton: true, totalsRowFunction: "sum" },
-      { name: "Slow (≥3s)", filterButton: true, totalsRowFunction: "sum" },
+      {
+        name: "Date",
+        width: 16,
+        total: "label",
+        kind: "text",
+        value: (d) => formatDate(d.date),
+      },
+      { name: "Requests", width: 14, total: "sum", kind: "number", value: (d) => d.count },
+      { name: "Avg", width: 14, kind: "number", style: ms, value: (d) => d.avgMs },
+      { name: "P95", width: 14, kind: "number", style: ms, value: (d) => d.p95Ms },
+      { name: "P99", width: 14, kind: "number", style: ms, value: (d) => d.p99Ms },
+      { name: "Max", width: 14, kind: "number", style: ms, value: (d) => d.maxMs },
+      { name: "Errors", width: 12, total: "sum", kind: "number", value: (d) => d.errorCount },
+      { name: "Slow (≥3s)", width: 14, total: "sum", kind: "number", value: (d) => d.slowCount },
     ],
-    rows: tableRows,
   });
-
-  applyMsFmt(ws, [3, 4, 5, 6], dailyStats.length);
-  highlightErrors(ws, "G", dailyStats.length);
 }
 
-function buildCronSheet(
-  wb: ExcelJS.Workbook,
+async function buildCronSheet(
+  book: XlsxBook,
   rows: CronAggregated[],
   sortKey: CronSortKey,
   sortDir: SortDirection = "desc",
@@ -356,68 +357,35 @@ function buildCronSheet(
   sourceLabel?: string | null,
 ) {
   const sortedRows = sortCronJobs(rows, sortKey, sortDir);
-  const ws = wb.addWorksheet("Cron Jobs", {
-    views: [{ state: "frozen", ySplit: TABLE_HEADER_ROW }],
-  });
-  ws.columns = [
-    { width: 40 },
-    { width: 10 },
-    { width: 10 },
-    { width: 10 },
-    { width: 12 },
-    { width: 12 },
-    { width: 12 },
-    { width: 12 },
-    { width: 12 },
-    { width: 22 },
-    { width: 14 },
-  ];
-
-  styleTitleMeta(
-    ws,
-    11,
-    "PM2 Log Analyzer — Cron Jobs",
-    buildCronFilterMeta(filters, sortKey, sortDir, sortedRows.length, sourceLabel),
-  );
-
-  const tableRows = sortedRows.map((r) => [
-    r.name,
-    r.runs,
-    r.starts,
-    r.fails,
-    r.avgMs,
-    r.p95Ms,
-    r.p99Ms,
-    r.maxMs,
-    r.minMs,
-    r.lastRunTs ?? "-",
-    r.lastDurationMs ?? null,
-  ]);
-
-  ws.addTable({
-    name: "CronJobs",
-    ref: `A${TABLE_HEADER_ROW}`,
-    headerRow: true,
-    totalsRow: true,
-    style: { theme: "TableStyleMedium2", showRowStripes: true },
+  const ms = book.style({ numFmt: MS_FMT });
+  await addReportSheet(book, {
+    name: "Cron Jobs",
+    tableName: "CronJobs",
+    title: "PM2 Log Analyzer — Cron Jobs",
+    meta: buildCronFilterMeta(filters, sortKey, sortDir, sortedRows.length, sourceLabel),
+    lastColumn: "K",
+    errorColumn: "D",
+    rows: sortedRows,
     columns: [
-      { name: "Cron Job", filterButton: true, totalsRowLabel: "Total" },
-      { name: "Runs", filterButton: true, totalsRowFunction: "sum" },
-      { name: "Starts", filterButton: true, totalsRowFunction: "sum" },
-      { name: "Fails", filterButton: true, totalsRowFunction: "sum" },
-      { name: "Avg", filterButton: true },
-      { name: "p95", filterButton: true },
-      { name: "p99", filterButton: true },
-      { name: "Max", filterButton: true },
-      { name: "Min", filterButton: true },
-      { name: "Last Run", filterButton: true },
-      { name: "Last Duration", filterButton: true },
+      { name: "Cron Job", width: 40, total: "label", kind: "text", value: (r) => r.name },
+      { name: "Runs", width: 10, total: "sum", kind: "number", value: (r) => r.runs },
+      { name: "Starts", width: 10, total: "sum", kind: "number", value: (r) => r.starts },
+      { name: "Fails", width: 10, total: "sum", kind: "number", value: (r) => r.fails },
+      { name: "Avg", width: 12, kind: "number", style: ms, value: (r) => r.avgMs },
+      { name: "p95", width: 12, kind: "number", style: ms, value: (r) => r.p95Ms },
+      { name: "p99", width: 12, kind: "number", style: ms, value: (r) => r.p99Ms },
+      { name: "Max", width: 12, kind: "number", style: ms, value: (r) => r.maxMs },
+      { name: "Min", width: 12, kind: "number", style: ms, value: (r) => r.minMs },
+      { name: "Last Run", width: 22, kind: "text", value: (r) => r.lastRunTs ?? "-" },
+      {
+        name: "Last Duration",
+        width: 14,
+        kind: "number",
+        style: ms,
+        value: (r) => r.lastDurationMs,
+      },
     ],
-    rows: tableRows,
   });
-
-  applyMsFmt(ws, [5, 6, 7, 8, 9, 11], sortedRows.length);
-  highlightErrors(ws, "D", sortedRows.length);
 }
 
 // ── Hourly & Distribution split ─────────────────────────────────────────────
@@ -463,73 +431,92 @@ function fillDistributionBuckets(
   }
 }
 
-function addHourlyTrendsTable(ws: ExcelJS.Worksheet, hourlyStats: HourlyBucket[]): void {
-  ws.addTable({
-    name: "HourlyTrends",
-    ref: `A${TABLE_HEADER_ROW}`,
-    headerRow: true,
-    totalsRow: true,
-    style: { theme: "TableStyleMedium2", showRowStripes: true },
-    columns: [
-      { name: "Hour", filterButton: true, totalsRowLabel: "Total" },
-      { name: "Total Requests", filterButton: true, totalsRowFunction: "sum" },
-      { name: "Avg Latency", filterButton: true },
-      { name: "P95 Latency", filterButton: true },
-      { name: "P99 Latency", filterButton: true },
-      { name: "Errors", filterButton: true, totalsRowFunction: "sum" },
-    ],
-    rows: hourlyStats.map((h) => [h.label, h.count, h.avgMs, h.p95Ms, h.p99Ms, h.errorCount]),
-  });
-  applyMsFmt(ws, [3, 4, 5], hourlyStats.length);
-  highlightErrors(ws, "F", hourlyStats.length);
+/** Header, data and totals cells of a table small enough to sit beside another one. */
+function tableLines<Row>(
+  tableName: string,
+  columns: ReportColumn<Row>[],
+  rows: Row[],
+): (XlsxCell | null)[][] {
+  return [
+    headerCells(columns),
+    ...rows.map((row) =>
+      columns.map((column): XlsxCell => {
+        const value = column.value(row) ?? null;
+        return column.kind === "number" && column.style
+          ? { value, style: column.style }
+          : { value };
+      }),
+    ),
+    totalCells(tableName, columns, rows),
+  ];
 }
 
-function addDistributionTable(ws: ExcelJS.Worksheet, apiRows: AggregatedEndpoint[]): void {
-  const buckets = createDistributionBuckets();
-  fillDistributionBuckets(buckets, apiRows);
-  ws.addTable({
-    name: "LatencyDistribution",
-    ref: `H${TABLE_HEADER_ROW}`,
-    headerRow: true,
-    totalsRow: true,
-    style: { theme: "TableStyleMedium2", showRowStripes: true },
-    columns: [
-      { name: "Latency Range", filterButton: true, totalsRowLabel: "Total" },
-      { name: "Request Count", filterButton: true, totalsRowFunction: "sum" },
-    ],
-    rows: buckets.map((b) => [b.label, b.count]),
-  });
-}
-
-function buildHourlyAndDistributionSheet(
-  wb: ExcelJS.Workbook,
+async function buildHourlyAndDistributionSheet(
+  book: XlsxBook,
   hourlyStats: HourlyBucket[],
   apiRows: AggregatedEndpoint[],
   filters?: Partial<AnalysisFilters>,
   sourceLabel?: string | null,
 ) {
   if (!hourlyStats.length && !apiRows.length) return;
-  const ws = wb.addWorksheet("Hourly & Distribution", {
-    views: [{ state: "frozen", ySplit: TABLE_HEADER_ROW }],
-  });
-  ws.columns = Array(6)
-    .fill({ width: 15 })
-    .concat([{ width: 6 }, { width: 18 }, { width: 18 }]);
-
   const metaParts = [`Generated: ${new Date().toLocaleString()}`];
   if (sourceLabel) metaParts.push(`Source: ${sourceLabel}`);
   if (filters?.dateFilter && filters.dateFilter !== "all")
     metaParts.push(`Day: ${formatDate(filters.dateFilter)}`);
 
-  styleTitleMeta(
-    ws,
-    9,
-    "PM2 Log Analyzer — Hourly Trends & Distribution Data",
-    metaParts.join("  |  "),
-  );
+  const ms = book.style({ numFmt: MS_FMT });
+  const hourlyColumns: ReportColumn<HourlyBucket>[] = [
+    { name: "Hour", width: 15, total: "label", kind: "text", value: (h) => h.label },
+    { name: "Total Requests", width: 15, total: "sum", kind: "number", value: (h) => h.count },
+    { name: "Avg Latency", width: 15, kind: "number", style: ms, value: (h) => h.avgMs },
+    { name: "P95 Latency", width: 15, kind: "number", style: ms, value: (h) => h.p95Ms },
+    { name: "P99 Latency", width: 15, kind: "number", style: ms, value: (h) => h.p99Ms },
+    { name: "Errors", width: 15, total: "sum", kind: "number", value: (h) => h.errorCount },
+  ];
+  const buckets = createDistributionBuckets();
+  fillDistributionBuckets(buckets, apiRows);
+  const distributionColumns: ReportColumn<(typeof buckets)[number]>[] = [
+    { name: "Latency Range", width: 18, total: "label", kind: "text", value: (b) => b.label },
+    { name: "Request Count", width: 18, total: "sum", kind: "number", value: (b) => b.count },
+  ];
 
-  if (hourlyStats.length > 0) addHourlyTrendsTable(ws, hourlyStats);
-  addDistributionTable(ws, apiRows);
+  const hourly =
+    hourlyStats.length > 0 ? tableLines("HourlyTrends", hourlyColumns, hourlyStats) : [];
+  const distribution = tableLines("LatencyDistribution", distributionColumns, buckets);
+  const blank = hourlyColumns.map(() => null);
+  const lines = Array.from(
+    { length: Math.max(hourly.length, distribution.length) },
+    (_, i): XlsxRow => ({ cells: [...(hourly[i] ?? blank), null, ...(distribution[i] ?? [])] }),
+  );
+  const distributionTable = reportTable(
+    "LatencyDistribution",
+    distributionColumns,
+    buckets.length,
+    hourlyColumns.length + 2,
+  );
+  await book.sheet({
+    name: "Hourly & Distribution",
+    widths: [
+      ...hourlyColumns.map(({ width }) => width),
+      6,
+      ...distributionColumns.map(({ width }) => width),
+    ],
+    freeze: { rows: TABLE_HEADER_ROW, columns: 0 },
+    head: [
+      ...titleRows(
+        book,
+        "PM2 Log Analyzer — Hourly Trends & Distribution Data",
+        metaParts.join("  |  "),
+      ),
+      ...lines,
+    ],
+    merges: ["A1:I1", "A2:I2"],
+    tables:
+      hourlyStats.length > 0
+        ? [reportTable("HourlyTrends", hourlyColumns, hourlyStats.length), distributionTable]
+        : [distributionTable],
+    alerts: errorRange("F", hourlyStats.length),
+  });
 }
 
 // ── Visual analytics ────────────────────────────────────────────────────────
@@ -568,9 +555,7 @@ function resolveVisualLatency(
       : 0
     : (summary?.avg ?? 0);
   const p95Ms = isFiltered
-    ? apiRows.length > 0
-      ? Math.max(...apiRows.map((r) => r.p95Ms))
-      : 0
+    ? apiRows.reduce((max, r) => Math.max(max, r.p95Ms), 0)
     : (summary?.p95Ms ?? 0);
   return { avgMs, p95Ms };
 }
@@ -589,24 +574,30 @@ function resolveVisualKpis(
   return { totalCount, totalErrors, errorRate, avgMs, p95Ms };
 }
 
-function renderKpiRows(ws: ExcelJS.Worksheet, kpis: [string, string | number][]) {
-  ws.getRow(4).height = 20;
-  ws.getRow(5).height = 24;
-  kpis.forEach(([title, val], c) => {
-    const hCell = ws.getCell(4, c + 1);
-    hCell.value = title;
-    hCell.font = { name: "Calibri", size: 10, bold: true, color: { argb: "FF475569" } };
-    hCell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF1F5F9" } };
-    hCell.alignment = { horizontal: "center", vertical: "middle" };
-    const vCell = ws.getCell(5, c + 1);
-    vCell.value = val;
-    vCell.font = { name: "Calibri", size: 12, bold: true, color: { argb: "FF0F172A" } };
-    vCell.alignment = { horizontal: "center", vertical: "middle" };
+function kpiRows(book: XlsxBook, kpis: [string, string | number][]): XlsxRow[] {
+  const label = book.style({
+    size: 10,
+    bold: true,
+    color: "475569",
+    fill: "F1F5F9",
+    align: "center",
+    middle: true,
   });
+  const figure = book.style({
+    size: 12,
+    bold: true,
+    color: "0F172A",
+    align: "center",
+    middle: true,
+  });
+  return [
+    { height: 20, cells: kpis.map(([title]) => ({ value: title, style: label })) },
+    { height: 24, cells: kpis.map(([, value]) => ({ value, style: figure })) },
+  ];
 }
 
 async function buildVisualAnalyticsSheet(
-  wb: ExcelJS.Workbook,
+  book: XlsxBook,
   apiRows: AggregatedEndpoint[],
   hourlyStats: HourlyBucket[],
   summary?: LogSummary | null,
@@ -614,25 +605,6 @@ async function buildVisualAnalyticsSheet(
   filters?: Partial<AnalysisFilters>,
   sourceLabel?: string | null,
 ) {
-  const ws = wb.addWorksheet("Visual Analytics");
-  ws.columns = [
-    { width: 13 },
-    { width: 13 },
-    { width: 13 },
-    { width: 13 },
-    { width: 13 },
-    { width: 13 },
-    { width: 13 },
-    { width: 4 },
-    { width: 13 },
-    { width: 13 },
-    { width: 13 },
-    { width: 13 },
-    { width: 13 },
-    { width: 13 },
-    { width: 13 },
-  ];
-
   const metaParts = [`Generated: ${new Date().toLocaleString()}`];
   if (sourceLabel) metaParts.push(`Source: ${sourceLabel}`);
   if (filters?.dateFilter && filters.dateFilter !== "all")
@@ -649,8 +621,6 @@ async function buildVisualAnalyticsSheet(
   metaParts.push(`Total Requests: ${formatNum(totalCount)}`);
   metaParts.push(`Endpoints: ${apiRows.length}`);
 
-  styleTitleMeta(ws, 15, "PM2 Log Analyzer — Visual Analytics & Charts", metaParts.join("  |  "));
-
   const kpis: [string, string | number][] = [
     ["Total Requests", totalCount],
     ["Total Errors", totalErrors],
@@ -659,20 +629,24 @@ async function buildVisualAnalyticsSheet(
     ["P95 Latency", formatMs(p95Ms)],
     ["Unique Endpoints", apiRows.length],
   ];
-  renderKpiRows(ws, kpis);
 
-  const chartImages = await generateAllChartImages(apiRows, hourlyStats, dailyStats);
-  const addChart = (img?: string, range = "A8:G24") => {
-    if (!img) return;
-    const base64 = img.replace(/^data:image\/\w+;base64,/, "");
-    const imgId = wb.addImage({ base64, extension: "png" });
-    ws.addImage(imgId, range);
-  };
+  const charts = await generateAllChartImages(apiRows, hourlyStats, dailyStats);
+  const images: XlsxImage[] = [];
+  if (charts.timeVsLatency) images.push({ image: charts.timeVsLatency, from: [1, 8], to: [7, 24] });
+  if (charts.hourlyVolume) images.push({ image: charts.hourlyVolume, from: [9, 8], to: [16, 24] });
+  if (charts.distribution) images.push({ image: charts.distribution, from: [1, 27], to: [7, 43] });
+  if (charts.dailyTrend) images.push({ image: charts.dailyTrend, from: [9, 27], to: [16, 43] });
 
-  addChart(chartImages.timeVsLatency, "A8:G24");
-  addChart(chartImages.hourlyVolume, "I8:P24");
-  addChart(chartImages.distribution, "A27:G43");
-  if (chartImages.dailyTrend) addChart(chartImages.dailyTrend, "I27:P43");
+  await book.sheet({
+    name: "Visual Analytics",
+    widths: [13, 13, 13, 13, 13, 13, 13, 4, 13, 13, 13, 13, 13, 13, 13],
+    head: [
+      ...titleRows(book, "PM2 Log Analyzer — Visual Analytics & Charts", metaParts.join("  |  ")),
+      ...kpiRows(book, kpis),
+    ],
+    merges: ["A1:O1", "A2:O2"],
+    images,
+  });
 }
 
 export function buildApiTsv(rows: AggregatedEndpoint[]): string {
@@ -739,48 +713,39 @@ export async function downloadExcel(
   filters?: Partial<AnalysisFilters>,
   sourceLabel?: string | null,
 ): Promise<void> {
-  const ExcelJS = (await import("exceljs")).default;
-  const wb = new ExcelJS.Workbook();
-  wb.creator = "PM2 Log Analyzer";
-  wb.created = new Date();
-  wb.title = "PM2 Log Analyzer Report";
-  if (sourceLabel) {
-    wb.subject = sourceLabel;
-    wb.description = `Source: ${sourceLabel}`;
-  }
-
-  buildApiSheet(wb, apiRows, sort.api, sort.apiDir ?? "desc", filters, sourceLabel);
-  if (dailyStats.length > 1) buildDailySummarySheet(wb, dailyStats, sourceLabel);
-  if (cronRows.length > 0)
-    buildCronSheet(wb, cronRows, sort.cron, sort.cronDir ?? "desc", filters, sourceLabel);
-  buildHourlyAndDistributionSheet(wb, hourlyStats, apiRows, filters, sourceLabel);
-  await buildVisualAnalyticsSheet(
-    wb,
-    apiRows,
-    hourlyStats,
-    summary,
-    dailyStats,
-    filters,
-    sourceLabel,
+  const { buildXlsx, downloadXlsx } = await import("./xlsx");
+  const blob = await buildXlsx(
+    {
+      creator: "PM2 Log Analyzer",
+      title: "PM2 Log Analyzer Report",
+      subject: sourceLabel ?? "",
+    },
+    async (book) => {
+      await buildApiSheet(book, apiRows, sort.api, sort.apiDir ?? "desc", filters, sourceLabel);
+      if (dailyStats.length > 1) await buildDailySummarySheet(book, dailyStats, sourceLabel);
+      if (cronRows.length > 0)
+        await buildCronSheet(
+          book,
+          cronRows,
+          sort.cron,
+          sort.cronDir ?? "desc",
+          filters,
+          sourceLabel,
+        );
+      await buildHourlyAndDistributionSheet(book, hourlyStats, apiRows, filters, sourceLabel);
+      await buildVisualAnalyticsSheet(
+        book,
+        apiRows,
+        hourlyStats,
+        summary,
+        dailyStats,
+        filters,
+        sourceLabel,
+      );
+    },
   );
-
-  wb.views = [
-    { x: 0, y: 0, width: 10000, height: 20000, firstSheet: 0, activeTab: 0, visibility: "visible" },
-  ];
-
-  const buffer = await wb.xlsx.writeBuffer();
-  const blob = new Blob([buffer], {
-    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  });
   const ts = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `pm2-analyzer-report-${ts}.xlsx`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  downloadXlsx(blob, `pm2-analyzer-report-${ts}.xlsx`);
 }
 
 function resolveExportRows(

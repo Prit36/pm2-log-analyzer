@@ -127,7 +127,16 @@ buildCrate({
   exportConst: "ZIP_CORE_WASM_BASE64",
 });
 
-// 5. RAR Core (loaded only for RAR archives)
+// 5. XLSX Core (bundled into the export worker only)
+buildCrate({
+  crateDir: "wasm/xlsx-core",
+  wasmName: "xlsx_core",
+  pkgDir: path.join(root, "src", "wasm", "pkg_xlsx"),
+  bytesTs: path.join(root, "src", "wasm", "xlsxCoreBytes.ts"),
+  exportConst: "XLSX_CORE_WASM_BASE64",
+});
+
+// 6. RAR Core (loaded only for RAR archives)
 buildCrate({
   crateDir: "wasm/rar-core",
   wasmName: "rar_core",
