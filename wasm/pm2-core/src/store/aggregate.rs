@@ -154,6 +154,16 @@ impl Slots {
         }
     }
 
+    /// Make room for the endpoints of norms interned since the slots were sized.
+    fn fit_norms(&mut self, norm_count: usize) {
+        if let Slots::Dense(dense) = self {
+            let dense_len = norm_count.saturating_mul(8).saturating_add(8);
+            if dense.len() < dense_len {
+                dense.resize_with(dense_len, || None);
+            }
+        }
+    }
+
     /// Fold one filtered hit into its endpoint slot.
     #[inline(always)]
     fn record(&mut self, key: u64, method: u8, duration: f32, status: u16, hist_key: i16) {
@@ -214,6 +224,16 @@ impl Slots {
                 .collect(),
         }
     }
+}
+
+/// The unfiltered view of `mode`, folded while streams settle so the first reaggregate
+/// only scans entries added since. Entries are only appended and norm ids only extend,
+/// so folding in steps gives the same accumulators as one pass.
+pub(super) struct SettledEndpoints {
+    mode: usize,
+    slots: Slots,
+    /// Entries already folded into `slots`.
+    done: usize,
 }
 
 /// One entry's filter-independent fields, shared by every summary accumulator.
@@ -329,7 +349,7 @@ pub(super) fn status_bounds(status_family: u8) -> (u16, u16) {
 impl Engine {
     /// Run the filtered scan shared by `reaggregate` and `reaggregate_decoded`.
     pub(super) fn aggregate_filtered(
-        &self,
+        &mut self,
         mode: usize,
         status_family: u8,
         min_ms: f32,
@@ -339,11 +359,21 @@ impl Engine {
         let (status_min, status_max) = status_bounds(status_family);
         let filter_status = status_min != 0;
         let target_date_id = self.target_date_id(date_filter);
-        let mut slots = Slots::new(mode, self.norm_off[mode].len(), self.path_off.len());
         let use_cached_summary = target_date_id == 0 && need_summary && self.summary_ready;
         let mut summary = SummaryAcc::new(self, use_cached_summary, need_summary);
+        let settled = self.settled.take().filter(|settled| {
+            settled.mode == mode && !filter_status && min_ms <= 0.0 && target_date_id == 0
+        });
+        let (mut slots, first) = match settled {
+            Some(settled) => (settled.slots, settled.done),
+            None => (Slots::new(mode, self.norm_off[mode].len(), self.path_off.len()), 0),
+        };
+        slots.fit_norms(self.norm_off[mode].len());
+        // Settled entries all match; they are only revisited to build the summary.
+        let start = if summary.accumulate { 0 } else { first };
+        summary.matched = start as u32;
 
-        for index in 0..self.entries.len() {
+        for index in start..self.entries.len() {
             let entry = self.entries[index];
             if target_date_id != 0 && entry.date_id() != target_date_id {
                 continue;
@@ -353,6 +383,9 @@ impl Engine {
             let status = entry.status();
             let hist_key = self.hist_keys[index];
             summary.record(&SummaryRecord::of(entry, hist_key));
+            if index < first {
+                continue;
+            }
             if filter_status && (status < status_min || status > status_max) {
                 continue;
             }
@@ -383,6 +416,31 @@ impl Engine {
             sketch: summary.sketch,
             used_cached_summary: summary.used_cached,
         }
+    }
+
+    /// Fold entries added since the last settle into the unfiltered endpoints of `mode`.
+    pub(super) fn settle_endpoints(&mut self, mode: usize) {
+        let mut settled = match self.settled.take() {
+            Some(settled) if settled.mode == mode => settled,
+            _ => SettledEndpoints {
+                mode,
+                slots: Slots::new(mode, self.norm_off[mode].len(), self.path_off.len()),
+                done: 0,
+            },
+        };
+        settled.slots.fit_norms(self.norm_off[mode].len());
+        for index in settled.done..self.entries.len() {
+            let entry = self.entries[index];
+            settled.slots.record(
+                self.endpoint_key(mode, entry),
+                entry.method(),
+                entry.duration,
+                entry.status(),
+                self.hist_keys[index],
+            );
+        }
+        settled.done = self.entries.len();
+        self.settled = Some(settled);
     }
 
     /// The `(mode, method)` filter key of one entry.

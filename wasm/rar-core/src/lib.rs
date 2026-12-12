@@ -1,6 +1,6 @@
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::time::UNIX_EPOCH;
-use unrar_rs::{DecodeMode, MemberInfo, RarArchive};
+use unrar_rs::{CompressionMethod, DecodeMode, MemberInfo, RarArchive};
 use wasm_bindgen::prelude::*;
 
 struct BlobReader {
@@ -80,6 +80,9 @@ fn open(
 struct ManifestEntry<'a> {
     name: &'a str,
     size: u64,
+    /// Compressed bytes and whether they are only copied (method 0), to balance decoders.
+    packed: u64,
+    stored: bool,
     directory: bool,
     modified_ms: Option<f64>,
 }
@@ -139,6 +142,8 @@ impl RarExtractor {
             .map(|entry| ManifestEntry {
                 name: &entry.name,
                 size: entry.unpacked_size.unwrap(),
+                packed: entry.compressed_size,
+                stored: entry.compression.method == CompressionMethod::Store,
                 directory: entry.is_directory
                     || entry.is_symlink
                     || entry.is_hardlink
@@ -150,6 +155,11 @@ impl RarExtractor {
             })
             .collect();
         serde_json::to_string(&entries).map_err(|error| JsValue::from_str(&error.to_string()))
+    }
+
+    /// Whether members continue an earlier member's dictionary and must decode in order.
+    pub fn solid(&self) -> bool {
+        self.archive.is_solid() || self.entries.iter().any(|entry| entry.compression.solid)
     }
 
     pub fn skip(&mut self, index: usize) -> Result<(), JsValue> {

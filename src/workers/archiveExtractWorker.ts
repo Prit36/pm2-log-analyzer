@@ -15,6 +15,7 @@ export type ArchiveEntryInfo = {
 
 type ManifestEntry = { name: string; size: number; directory: boolean };
 type TarEntry = ManifestEntry & { offset: number };
+type RarManifestEntry = ManifestEntry & { packed: number; stored: boolean };
 
 /** A log entry streamed in order as it decodes; `id` matches its ENTRY_RESULT numbering. */
 export type ArchiveStreamBegin = {
@@ -29,12 +30,20 @@ export type ArchiveWorkerResponse =
   | { type: "MANIFEST"; payload: ArchiveEntryInfo[] }
   | { type: "STREAM_BEGIN"; payload: ArchiveStreamBegin }
   | { type: "STREAM_CHUNK"; payload: { id: number; offset: number; buffer: ArrayBuffer } }
-  | { type: "STREAM_END"; payload: { id: number; size: number } };
+  | { type: "STREAM_END"; payload: { id: number; size: number } }
+  /** RAR member index groups for sibling decoders, posted before this worker decodes. */
+  | { type: "SPLIT"; payload: number[][] };
 
 declare const self: {
   onmessage:
     | ((
-        event: MessageEvent<{ file: File; decoderWorkers: number; stream?: boolean }>,
+        event: MessageEvent<{
+          file: File;
+          decoderWorkers: number;
+          stream?: boolean;
+          /** RAR member indices a sibling decoder extracts, from a SPLIT. */
+          members?: number[];
+        }>,
       ) => Promise<void>)
     | null;
   postMessage: (message: ArchiveWorkerResponse, transfer?: Transferable[]) => void;
@@ -215,7 +224,38 @@ function entryInfo(path: string, size: number, isFile = true): ArchiveEntryInfo 
   };
 }
 
-self.onmessage = async ({ data: { file, decoderWorkers, stream = false } }) => {
+/** Decode time of a RAR member: in the browser a stored member copies at about twice decode speed. */
+const rarCost = (entry: RarManifestEntry) => (entry.stored ? entry.size / 2 : entry.size);
+
+/**
+ * Splits independent RAR members over the fewest decoders that reach the shortest finish
+ * (largest first, each to the least loaded). A group lists nested archives first, so their
+ * own decoders start early, then logs in archive order.
+ */
+function rarDecodeGroups(entries: RarManifestEntry[], wanted: number[], cap: number): number[][] {
+  const byCost = wanted.toSorted((a, b) => rarCost(entries[b]!) - rarCost(entries[a]!));
+  let best = [wanted];
+  let bestSpan = Infinity;
+  for (let count = 1; count <= Math.min(cap, wanted.length); count++) {
+    const groups: number[][] = Array.from({ length: count }, () => []);
+    const loads = Array.from({ length: count }, () => 0);
+    for (const index of byCost) {
+      const slot = loads.indexOf(Math.min(...loads));
+      groups[slot]!.push(index);
+      loads[slot]! += rarCost(entries[index]!);
+    }
+    // Each decoder holds its own Wasm instance and window, so it has to pay for itself.
+    const span = Math.max(...loads);
+    if (span < bestSpan * 0.9) {
+      best = groups;
+      bestSpan = span;
+    }
+  }
+  const nested = (index: number) => (isArchiveName(entries[index]!.name) ? 0 : 1);
+  return best.map((group) => group.toSorted((a, b) => nested(a) - nested(b) || a - b));
+}
+
+self.onmessage = async ({ data: { file, decoderWorkers, stream = false, members } }) => {
   const t0 = performance.now();
   try {
     const [header, wasm] = await Promise.all([
@@ -249,18 +289,31 @@ self.onmessage = async ({ data: { file, decoderWorkers, stream = false } }) => {
       );
       try {
         // SAFETY: Rust serializes validated RAR entry names, sizes and file types.
-        const entries = JSON.parse(extractor.manifest()) as ManifestEntry[];
-        onManifest(entries);
+        const entries = JSON.parse(extractor.manifest()) as RarManifestEntry[];
         totalBytes = 0;
         const extractable = (entry: ManifestEntry) =>
           entryInfo(entry.name, entry.size, !entry.directory).category !== "skip" && entry.size > 0;
+        // Every decoder reports its share of the whole archive, so the shares add up.
         const progressTotal = entries.reduce(
           (sum, entry) => (extractable(entry) ? sum + entry.size : sum),
           0,
         );
         let progressDone = 0;
         let lastPercent = -1;
-        for (const [index, entry] of entries.entries()) {
+        let indices = members ?? entries.map((_, index) => index);
+        if (!members) {
+          onManifest(entries);
+          if (!extractor.solid()) {
+            // Members of a non-solid archive decode independently, so siblings take some.
+            const wanted = indices.filter((index) => extractable(entries[index]!));
+            for (const entry of entries) if (!extractable(entry)) skipped.push(entry.name);
+            const groups = rarDecodeGroups(entries, wanted, Math.min(decoderWorkers, 4));
+            if (groups.length > 1) self.postMessage({ type: "SPLIT", payload: groups.slice(1) });
+            indices = groups[0]!;
+          }
+        }
+        for (const index of indices) {
+          const entry = entries[index]!;
           if (!extractable(entry)) {
             skipped.push(entry.name);
             extractor.skip(index);
@@ -269,6 +322,8 @@ self.onmessage = async ({ data: { file, decoderWorkers, stream = false } }) => {
           if (entry.size > 0x7fffffff)
             throw new Error(`RAR entry exceeds the browser size limit: ${entry.name}`);
           const sink = createEntrySink(stream, false);
+          // Ids follow the manifest, so entries keep archive order across decoders.
+          entrySeq = index;
           sink.begin(entry.name, entry.size);
           extractor.extract(index, (pointer: number, length: number) => {
             sink.write(new Uint8Array(rar.memory.buffer, pointer, length));

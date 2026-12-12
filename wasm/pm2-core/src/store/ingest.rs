@@ -1,6 +1,7 @@
 //! Shard ingest: byte windows, carry handling, and per-line acceptance.
 
 use super::{Engine, StreamCursor, encode_cron_vec, encode_unmatched_vec, LINE_EXTEND, UNMATCHED_SAMPLE_LIMIT, UNMATCHED_SAMPLE_LEN, INGEST_CAP};
+use crate::normalize::NormalizeMode;
 use crate::parse::{parse_line_bytes, LineKind, Method};
 use memchr::memchr;
 use std::borrow::Cow;
@@ -72,6 +73,7 @@ impl Engine {
         self.hourly_buckets = std::array::from_fn(|_| super::HourlyAcc::new());
         self.daily_accs.clear();
         self.last_path_id = None;
+        self.settled = None;
     }
 
     /// Feed `len` bytes already written at ingest[0..len] starting at absolute `abs_off`.
@@ -300,6 +302,7 @@ impl Engine {
     pub fn settle_streams(&mut self, mode: u8) {
         self.ensure_mode(mode);
         self.accumulate_summary();
+        self.settle_endpoints(NormalizeMode::from_u8(mode) as usize);
     }
 
     /// Build the summary once every stream has ended.

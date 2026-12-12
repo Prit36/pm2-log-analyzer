@@ -8,6 +8,10 @@ export class RarExtractor {
     manifest(): string;
     constructor(length: number, read: Function);
     skip(index: number): void;
+    /**
+     * Whether members continue an earlier member's dictionary and must decode in order.
+     */
+    solid(): boolean;
 }
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
@@ -19,6 +23,7 @@ export interface InitOutput {
     readonly rarextractor_manifest: (a: number) => [number, number, number, number];
     readonly rarextractor_new: (a: number, b: any) => [number, number, number];
     readonly rarextractor_skip: (a: number, b: number) => [number, number];
+    readonly rarextractor_solid: (a: number) => number;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_exn_store: (a: number) => void;

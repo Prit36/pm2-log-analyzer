@@ -1708,8 +1708,25 @@ fn pipeline_archive_bytes(
             log::warn!("Skipping archive nested deeper than {MAX_ARCHIVE_DEPTH}: '{path}'");
             return IngestPipelineOutcome::default();
         }
-        if archive::gzip_trailer(&data).is_some_and(|key| !progress.admit(key, path)) {
+        let trailer = archive::gzip_trailer(&data);
+        if trailer.is_some_and(|key| !progress.admit(key, path)) {
             return IngestPipelineOutcome::default();
+        }
+        // A member nested in an archive streams into bounded chunk parsers, like large
+        // ZIP entries: several whole outputs inflating at once would hold every
+        // decompressed byte in memory.
+        if trailer.is_some_and(|(_, size)| {
+            depth > 0 && (STREAM_ENTRY_MIN_BYTES as u64..2 << 30).contains(&size)
+        }) {
+            let clean_name = name.strip_suffix(".gz").unwrap_or(name);
+            let streamed = archive_stream::pipeline_gzip_entry(
+                clean_name, path, &data, depth, shard_options, progress, cpus,
+            );
+            // The trailer holds the output size of a single-member stream only: a
+            // multi-member or damaged stream fails there and is decoded whole below.
+            if !streamed.files.is_empty() || streamed.archive_errors.is_empty() {
+                return streamed;
+            }
         }
         let mut output = Vec::new();
         if let Err(error) = archive::decompress_gzip(&data, &mut output) {

@@ -14,7 +14,8 @@ enum Job {
     Nested(String, String, Vec<u8>),
 }
 
-type EntryVisitor<'v> = dyn FnMut(&str, Option<u64>, extended_archive::EntryData<'_>) -> Result<(), String> + 'v;
+/// Visits one entry: its position in archive order, name, declared size and data.
+type EntryVisitor<'v> = dyn FnMut(usize, &str, Option<u64>, extended_archive::EntryData<'_>) -> Result<(), String> + 'v;
 
 pub(super) fn pipeline(
     name: &str,
@@ -26,9 +27,13 @@ pub(super) fn pipeline(
     cpus: usize,
 ) -> IngestPipelineOutcome {
     let threads = cpus.min(8).div_ceil(progress.archive_count).max(1);
-    run(path, depth, options, progress, cpus, move |visit| {
-        extended_archive::for_each_stream(name, source, threads, visit)
+    run(path, entry_in_archive, depth, options, progress, cpus, move |visit| {
+        extended_archive::for_each_stream_nested_first(name, source, threads, visit)
     })
+}
+
+fn entry_in_archive(archive_path: &str, entry_name: &str) -> String {
+    format!("{archive_path}/{entry_name}")
 }
 
 /// Stream one deflated ZIP entry into bounded chunk parsers instead of
@@ -42,9 +47,10 @@ pub(super) fn pipeline_zip_entry(
     progress: &SharedProgress<'_>,
     cpus: usize,
 ) -> IngestPipelineOutcome {
-    run(archive_path, depth, options, progress, cpus, |visit| {
+    run(archive_path, entry_in_archive, depth, options, progress, cpus, |visit| {
         let mut decoder = flate2::read::DeflateDecoder::new(compressed);
         visit(
+            0,
             &entry.name,
             Some(entry.uncompressed_size as u64),
             extended_archive::EntryData::Reader(&mut decoder),
@@ -52,10 +58,29 @@ pub(super) fn pipeline_zip_entry(
     })
 }
 
+/// Stream one nested GZIP member into bounded chunk parsers instead of inflating
+/// it into a buffer the size of its output.
+pub(super) fn pipeline_gzip_entry(
+    name: &str,
+    path: &str,
+    gz_bytes: &[u8],
+    depth: usize,
+    options: &Pm2ShardOptions,
+    progress: &SharedProgress<'_>,
+    cpus: usize,
+) -> IngestPipelineOutcome {
+    let size = crate::archive::gzip_trailer(gz_bytes).map(|(_, size)| size);
+    run(path, |gz_path, _| gz_path.to_string(), depth, options, progress, cpus, |visit| {
+        let mut decoder = flate2::read::GzDecoder::new(gz_bytes);
+        visit(0, name, size, extended_archive::EntryData::Reader(&mut decoder))
+    })
+}
+
 /// Decode independently of Rayon: a candidate may already occupy a pool worker,
 /// and nested/batch imports must never wait for another Rayon decoder to start.
 fn run(
     path: &str,
+    entry_path: fn(&str, &str) -> String,
     depth: usize,
     options: &Pm2ShardOptions,
     progress: &SharedProgress<'_>,
@@ -74,9 +99,10 @@ fn run(
             .spawn_scoped(scope, move || {
                 let mut files = Vec::new();
                 produce(
-                    &mut |entry_name, size, data| {
-                        let entry_path = format!("{path}/{entry_name}");
+                    &mut |order, entry_name, size, data| {
+                        let entry_path = entry_path(path, entry_name);
                         let mut sink = EntrySink::new(
+                            order,
                             entry_name,
                             &entry_path,
                             size,
@@ -89,25 +115,27 @@ fn run(
                             return Err(format!("Incomplete archive entry: {entry_name}"));
                         }
                         if let Some(file) = sink.finish()? {
-                            files.push(file);
+                            files.push((order, file));
                         }
                         Ok(())
                     },
                 )?;
-                Ok::<_, String>(files)
+                files.sort_by_key(|(order, _)| *order);
+                Ok::<_, String>(files.into_iter().map(|(_, file)| file).collect::<Vec<_>>())
             });
         let producer = match producer {
             Ok(producer) => producer,
             Err(error) => return failed(path, error.to_string()),
         };
 
-        // `par_bridge` finishes jobs out of order; the job index restores the
-        // decoder's order, which cron pairing and unmatched samples rely on.
+        // `par_bridge` finishes jobs out of order; the entry's archive position, then
+        // the job index, restore archive order, which cron pairing and unmatched
+        // samples rely on even when nested archives decode first.
         let mut outcomes: Vec<_> = jobs_rx
             .into_iter()
             .enumerate()
             .par_bridge()
-            .map(|(index, job)| (index, match job {
+            .map(|(index, (order, job))| ((order, index), match job {
                 Job::Nginx(mut bytes) => {
                     let mut outcome = IngestPipelineOutcome::default();
                     if !bytes.is_empty() && !progress.nginx.is_some_and(|context| !context.current()) {
@@ -165,7 +193,7 @@ fn run(
                 },
             }))
             .collect();
-        outcomes.sort_unstable_by_key(|(index, _)| *index);
+        outcomes.sort_unstable_by_key(|(key, _)| *key);
         let files = match producer.join() {
             Ok(Ok(files)) => files,
             Ok(Err(error)) => return failed(path, error),
@@ -262,10 +290,11 @@ fn failed(path: &str, error: String) -> IngestPipelineOutcome {
 }
 
 struct EntrySink<'a, 'p> {
+    order: usize,
     name: &'a str,
     path: &'a str,
     size: Option<u64>,
-    jobs: &'a SyncSender<Job>,
+    jobs: &'a SyncSender<(usize, Job)>,
     free: &'a Receiver<Vec<u8>>,
     progress: &'a SharedProgress<'p>,
     category: Option<LogCategory>,
@@ -278,14 +307,16 @@ struct EntrySink<'a, 'p> {
 
 impl<'a, 'p> EntrySink<'a, 'p> {
     fn new(
+        order: usize,
         name: &'a str,
         path: &'a str,
         size: Option<u64>,
-        jobs: &'a SyncSender<Job>,
+        jobs: &'a SyncSender<(usize, Job)>,
         free: &'a Receiver<Vec<u8>>,
         progress: &'a SharedProgress<'p>,
     ) -> Self {
         Self {
+            order,
             name,
             path,
             size,
@@ -311,7 +342,7 @@ impl<'a, 'p> EntrySink<'a, 'p> {
             if category == LogCategory::Mongo {
                 let (sender, receiver) = sync_channel(BUFFER_COUNT);
                 self.jobs
-                    .send(Job::Mongo(receiver, self.size))
+                    .send((self.order, Job::Mongo(receiver, self.size)))
                     .map_err(|error| io::Error::other(error.to_string()))?;
                 self.mongo_chunks = Some(sender);
             }
@@ -349,7 +380,7 @@ impl<'a, 'p> EntrySink<'a, 'p> {
             mongo.send(bytes).map_err(io::Error::other)
         } else {
             self.jobs
-                .send(if self.category == Some(LogCategory::Nginx) { Job::Nginx(bytes) } else { Job::Pm2(bytes) })
+                .send((self.order, if self.category == Some(LogCategory::Nginx) { Job::Nginx(bytes) } else { Job::Pm2(bytes) }))
                 .map_err(|error| io::Error::other(error.to_string()))
         }
     }
@@ -384,7 +415,7 @@ impl<'a, 'p> EntrySink<'a, 'p> {
             }
             LogCategory::Zip | LogCategory::Gzip | LogCategory::Archive => {
                 self.jobs
-                    .send(Job::Nested(self.name.into(), self.path.into(), self.bytes))
+                    .send((self.order, Job::Nested(self.name.into(), self.path.into(), self.bytes)))
                     .map_err(|error| error.to_string())?;
                 Ok(None)
             }

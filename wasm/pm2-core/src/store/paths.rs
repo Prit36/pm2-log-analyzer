@@ -79,7 +79,6 @@ impl Engine {
         self.path_bytes.extend_from_slice(path);
         self.path_off.push(offset);
         self.path_len.push(length);
-        self.mode_ready = [false; 3];
         self.path_table.insert_unique(
             hash,
             PathSlot {

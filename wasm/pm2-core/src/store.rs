@@ -20,7 +20,7 @@ mod wire;
 use crate::normalize::NormalizeMode;
 use crate::relhist::RelHist;
 use aggregate::{
-    compact_hist_key, daily_for, SummaryRecord,
+    compact_hist_key, daily_for, SettledEndpoints, SummaryRecord,
     SummaryTotal,
 };
 use hashbrown::HashTable;
@@ -288,6 +288,8 @@ pub struct Engine {
     pub(super) last_path_id: Option<u32>,
     pub(super) path_cache: [(u64, u32, u16, u16); PATH_CACHE_SLOTS],
     pub(super) streams: Vec<StreamCursor>,
+    /// Default-view endpoints folded by `settle_streams`, taken by the next reaggregate.
+    settled: Option<SettledEndpoints>,
 }
 
 impl Engine {
@@ -333,6 +335,7 @@ impl Engine {
             last_path_id: None,
             path_cache: [(0, u32::MAX, 0, 0); PATH_CACHE_SLOTS],
             streams: Vec::new(),
+            settled: None,
         }
     }
 

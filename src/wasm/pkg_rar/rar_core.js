@@ -66,6 +66,14 @@ export class RarExtractor {
             throw takeFromExternrefTable0(ret[0]);
         }
     }
+    /**
+     * Whether members continue an earlier member's dictionary and must decode in order.
+     * @returns {boolean}
+     */
+    solid() {
+        const ret = wasm.rarextractor_solid(this.__wbg_ptr);
+        return ret !== 0;
+    }
 }
 if (Symbol.dispose) RarExtractor.prototype[Symbol.dispose] = RarExtractor.prototype.free;
 function __wbg_get_imports() {

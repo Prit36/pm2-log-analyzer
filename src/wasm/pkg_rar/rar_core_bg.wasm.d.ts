@@ -6,6 +6,7 @@ export const rarextractor_extract: (a: number, b: number, c: any) => [number, nu
 export const rarextractor_manifest: (a: number) => [number, number, number, number];
 export const rarextractor_new: (a: number, b: any) => [number, number, number];
 export const rarextractor_skip: (a: number, b: number) => [number, number];
+export const rarextractor_solid: (a: number) => number;
 export const __wbindgen_malloc: (a: number, b: number) => number;
 export const __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
 export const __wbindgen_exn_store: (a: number) => void;

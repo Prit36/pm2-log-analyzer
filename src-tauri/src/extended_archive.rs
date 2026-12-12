@@ -109,7 +109,7 @@ pub fn for_each_stream(
 ) -> Result<(), String> {
     let data = source.as_ref();
     if data.starts_with(b"Rar!\x1a\x07") {
-        return visit_rar(source, consume);
+        return visit_rar(source, false, |_, name, size, data| consume(name, size, data));
     }
     if data.starts_with(b"7z\xbc\xaf\x27\x1c") {
         let mut archive = sevenz_rust2::ArchiveReader::new(Cursor::new(data), Default::default())
@@ -209,6 +209,25 @@ impl Read for MultiXzDecoder<'_> {
     }
 }
 
+/// `for_each_stream` for a caller that restores archive order itself: a non-solid RAR
+/// visits its nested archives first, so their decoders start while the rest of the
+/// archive decodes. `consume` also gets each entry's position in archive order.
+pub fn for_each_stream_nested_first(
+    name: &str,
+    source: ArchiveSource,
+    threads: usize,
+    mut consume: impl FnMut(usize, &str, Option<u64>, EntryData<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    if source.as_ref().starts_with(b"Rar!\x1a\x07") {
+        return visit_rar(source, true, consume);
+    }
+    let mut order = 0;
+    for_each_stream(name, source, threads, |entry_name, size, data| {
+        order += 1;
+        consume(order, entry_name, size, data)
+    })
+}
+
 /// Legacy expansion callers still need complete buffers. Native ingest instead
 /// consumes `for_each_stream` through a bounded, recycled parser buffer pool.
 pub fn for_each_entry(
@@ -297,7 +316,8 @@ fn visit_tar(
 
 fn visit_rar(
     source: ArchiveSource,
-    mut consume: impl FnMut(&str, Option<u64>, EntryData<'_>) -> Result<(), String>,
+    nested_first: bool,
+    mut consume: impl FnMut(usize, &str, Option<u64>, EntryData<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut archive =
         unrar_rs::RarArchive::open(Cursor::new(source)).map_err(|error| error.to_string())?;
@@ -309,7 +329,16 @@ fn visit_rar(
     {
         return Err("Split RAR archives are not supported; use a single-volume archive".into());
     }
-    for (index, info) in entries.into_iter().enumerate() {
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    // Members of a non-solid archive decode independently, in any order.
+    if nested_first && !archive.is_solid() && !entries.iter().any(|info| info.compression.solid) {
+        order.sort_by_key(|&index| {
+            let name = entries[index].name.to_ascii_lowercase();
+            !(name.ends_with(".gz") || name.ends_with(".zip") || is_archive_name(&name))
+        });
+    }
+    for index in order {
+        let info = &entries[index];
         if info.is_encrypted {
             return Err("Password-protected RAR archives are not supported".into());
         }
@@ -322,7 +351,7 @@ fn visit_rar(
             entry.skip().map_err(|error| error.to_string())?;
             continue;
         }
-        consume(&info.name, info.unpacked_size, EntryData::Rar(entry))?;
+        consume(index, &info.name, info.unpacked_size, EntryData::Rar(entry))?;
     }
     Ok(())
 }

@@ -8,7 +8,6 @@ import ZipWorkerCtor from "../workers/zipExtractWorker.ts?worker";
 import type {
   ExtractedArchiveResult,
   ExtractedEntryResponse,
-  ExtractedFileItem,
   ZipWorkerMessage,
   ZipWorkerResponse,
 } from "../workers/zipExtractWorker";
@@ -304,37 +303,56 @@ async function extractMultiFormat(
   file: File,
   onProgress?: (p: { stage: string; percent: number }) => void,
   onManifest?: (entries: ArchiveEntryInfo[]) => void,
-  onEntry?: (files: ExtractedFileItem[]) => void,
+  onEntry?: (file: ExtractedEntryResponse) => void,
   decoderWorkers = Math.max(POOL_CAP, Math.min(navigator.hardwareConcurrency || 4, 8)),
   stream?: ArchiveStreamHandlers,
 ): Promise<ExtractedArchiveResult & { files: ExtractedEntryResponse[] }> {
   const { default: ArchiveWorker } = await import("../workers/archiveExtractWorker.ts?worker");
-  const worker = new ArchiveWorker();
   return new Promise((resolve, reject) => {
     const files: ExtractedEntryResponse[] = [];
-    worker.onmessage = ({ data }: MessageEvent<ArchiveWorkerResponse>) => {
-      if (data.type === "ENTRY_RESULT") {
-        files.push(data.payload);
-        onEntry?.(files);
-      } else if (data.type === "STREAM_BEGIN") stream?.begin(data.payload);
-      else if (data.type === "STREAM_CHUNK")
-        stream?.chunk(data.payload.id, data.payload.offset, data.payload.buffer);
-      else if (data.type === "STREAM_END") stream?.end(data.payload.id, data.payload.size);
-      else if (data.type === "MANIFEST") onManifest?.(data.payload);
-      else if (data.type === "PROGRESS") onProgress?.(data.payload);
-      else if (data.type === "RESULT") {
-        worker.terminate();
-        resolve({ ...data.payload, files });
-      } else if (data.type === "ERROR") {
-        worker.terminate();
-        reject(new Error(data.payload.message));
-      }
+    const workers: Worker[] = [];
+    const percents: number[] = [];
+    let running = 0;
+    let siblingBytes = 0;
+    let result: ExtractedArchiveResult | undefined;
+    const fail = (message: string) => {
+      for (const worker of workers) worker.terminate();
+      reject(new Error(message));
     };
-    worker.onerror = (error) => {
-      worker.terminate();
-      reject(new Error(error.message || "Archive worker error"));
+    // A non-solid RAR splits its members over sibling decoders (SPLIT); the first one
+    // reports the manifest and skipped entries, and every one streams its own entries.
+    const start = (members?: number[]) => {
+      const worker = new ArchiveWorker();
+      const slot = workers.push(worker) - 1;
+      running++;
+      worker.onmessage = ({ data }: MessageEvent<ArchiveWorkerResponse>) => {
+        if (data.type === "ENTRY_RESULT") {
+          if (onEntry) onEntry(data.payload);
+          else files.push(data.payload);
+        } else if (data.type === "STREAM_BEGIN") stream?.begin(data.payload);
+        else if (data.type === "STREAM_CHUNK")
+          stream?.chunk(data.payload.id, data.payload.offset, data.payload.buffer);
+        else if (data.type === "STREAM_END") stream?.end(data.payload.id, data.payload.size);
+        else if (data.type === "MANIFEST") onManifest?.(data.payload);
+        else if (data.type === "SPLIT") for (const group of data.payload) start(group);
+        else if (data.type === "PROGRESS") {
+          percents[slot] = data.payload.percent;
+          onProgress?.({
+            stage: data.payload.stage,
+            percent: percents.reduce((sum, percent) => sum + percent, 0),
+          });
+        } else if (data.type === "RESULT") {
+          worker.terminate();
+          if (members) siblingBytes += data.payload.totalBytes;
+          else result = data.payload;
+          if (--running === 0 && result)
+            resolve({ ...result, totalBytes: result.totalBytes + siblingBytes, files });
+        } else if (data.type === "ERROR") fail(data.payload.message);
+      };
+      worker.onerror = (error) => fail(error.message || "Archive worker error");
+      worker.postMessage({ file, decoderWorkers, stream: stream !== undefined, members });
     };
-    worker.postMessage({ file, decoderWorkers, stream: stream !== undefined });
+    start();
   });
 }
 
@@ -871,17 +889,24 @@ async function importLogFiles(
   for (let i = 0; i < concurrency; i++) {
     getWorker(i);
   }
-  while (workerPool.length > concurrency) {
+  // Archives hand back nested entries while they decode; keep the prewarmed decoders for those.
+  const keptWorkers = initialTasks.some((task) => task.kind === "archive_file")
+    ? Math.max(concurrency, 2)
+    : concurrency;
+  while (workerPool.length > keptWorkers) {
     workerPool.pop()?.terminate();
   }
 
   const queue: BatchExtractTask[] = [...initialTasks];
+  /** Starts queued tasks on idle decoders; set once the queue is being drained. */
+  let pump = () => {};
   /** Keeps the queue largest-first (LPT) as nested archives add their entries. */
   const enqueue = (task: BatchExtractTask) => {
     const index = queue.findIndex((queued) => queued.compressedSize < task.compressedSize);
     if (index < 0) queue.push(task);
     else queue.splice(index, 0, task);
     totalDispatched++;
+    pump();
   };
   let totalDispatched = queue.length;
   let completedCount = 0;
@@ -1129,6 +1154,20 @@ async function importLogFiles(
           closeRoute(entryId, size);
         },
       };
+      // Whole entries (nested archives) are queued as they arrive, so they decode while
+      // the rest of this archive does.
+      const entries: Promise<void>[] = [];
+      const onEntry = (item: ExtractedEntryResponse) => {
+        entries.push(
+          handleExtractedResult({
+            ...item,
+            archiveIndex: task.archiveIndex,
+            entryIndex: task.entryIndex + item.id * 0.001,
+            depth: task.depth ?? 0,
+            lastModified: task.lastModified,
+          }),
+        );
+      };
       try {
         const result = await extractMultiFormat(
           task.file,
@@ -1142,21 +1181,12 @@ async function importLogFiles(
               }
             : undefined,
           undefined,
-          undefined,
+          onEntry,
           Math.max(1, Math.floor(POOL_CAP / concurrency)),
           streaming ? streamHandlers : undefined,
         );
         skipped.push(...result.skipped);
-        for (const item of result.files) {
-          await handleExtractedResult({
-            ...item,
-            archiveIndex: task.archiveIndex,
-            entryIndex: task.entryIndex + item.id * 0.001,
-            depth: task.depth ?? 0,
-            lastModified: task.lastModified,
-          });
-          item.buffer = new ArrayBuffer(0);
-        }
+        await Promise.all(entries);
       } catch (error) {
         failedArchives.push(
           task.name + ": " + (error instanceof Error ? error.message : String(error)),
@@ -1316,17 +1346,22 @@ async function importLogFiles(
     });
   };
 
-  const idleWorkers = Array.from({ length: concurrency }, (_, i) => getWorker(i));
+  const idleWorkers = [...workerPool];
 
   await new Promise<void>((resolve) => {
-    function pump() {
+    pump = () => {
       if (queue.length === 0 && runningTasks.size === 0) {
         resolve();
         return;
       }
 
-      while (idleWorkers.length > 0 && queue.length > 0) {
-        const worker = idleWorkers.pop()!;
+      while (queue.length > 0) {
+        // Entries of an archive that is still decoding get decoders of their own.
+        if (idleWorkers.length === 0 && workerPool.length < POOL_CAP) {
+          idleWorkers.push(getWorker(workerPool.length));
+        }
+        const worker = idleWorkers.pop();
+        if (!worker) break;
         const task = queue.shift()!;
         void executeTask(worker, task).then(() => {
           // Streamed decoding keeps decoder heaps small, so workers are reused.
@@ -1344,7 +1379,7 @@ async function importLogFiles(
           pump();
         });
       }
-    }
+    };
 
     pump();
   });
