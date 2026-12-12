@@ -1,5 +1,8 @@
 # unrar-rs
 
+> This directory is a reduced copy, see [PATCH.md](PATCH.md). The text below is
+> the upstream README and describes features that were removed here.
+
 [![crates.io](https://img.shields.io/crates/v/unrar-rs.svg)](https://crates.io/crates/unrar-rs)
 [![docs.rs](https://docs.rs/unrar-rs/badge.svg)](https://docs.rs/unrar-rs)
 

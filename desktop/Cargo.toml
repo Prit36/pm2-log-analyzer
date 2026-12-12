@@ -45,7 +45,7 @@ sevenz-rust2 = { version = "0.24.0", default-features = false, features = [
   "ppmd",
   "deflate",
 ] }
-unrar-rs = { version = "0.11.0", default-features = false, features = ["crypto-rust"] }
+unrar-rs = { path = "../wasm/vendor/unrar-rs" }
 tar = { version = "0.4.46", default-features = false }
 pbz2 = { version = "0.2.0", default-features = false, features = ["simd"] }
 liblzma = { version = "0.4.8", default-features = false, features = ["static", "parallel"] }
