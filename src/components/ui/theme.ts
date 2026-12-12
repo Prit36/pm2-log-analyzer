@@ -16,7 +16,6 @@ export type ModeTheme = {
   bar: string;
   ring: string;
   segActive: string;
-  navActive: string;
   tabActive: string;
 };
 
@@ -32,8 +31,6 @@ export const MODE_THEME = {
     bar: "bg-blue-500/80 dark:bg-blue-400/70",
     ring: "focus:border-blue-500 focus:ring-blue-500/20",
     segActive: "bg-white text-blue-700 shadow-xs dark:bg-slate-950 dark:text-blue-300",
-    navActive:
-      "bg-blue-50 text-blue-800 ring-1 ring-blue-200/70 dark:bg-blue-950/40 dark:text-blue-200 dark:ring-blue-900/60",
     tabActive:
       "text-blue-700 shadow-[inset_0_-2px_0_var(--color-blue-600)] dark:text-blue-300 dark:shadow-[inset_0_-2px_0_var(--color-blue-400)]",
   },
@@ -49,8 +46,6 @@ export const MODE_THEME = {
     bar: "bg-emerald-500/80 dark:bg-emerald-400/70",
     ring: "focus:border-emerald-500 focus:ring-emerald-500/20",
     segActive: "bg-white text-emerald-700 shadow-xs dark:bg-slate-950 dark:text-emerald-300",
-    navActive:
-      "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200/70 dark:bg-emerald-950/40 dark:text-emerald-200 dark:ring-emerald-900/60",
     tabActive:
       "text-emerald-700 shadow-[inset_0_-2px_0_var(--color-emerald-600)] dark:text-emerald-300 dark:shadow-[inset_0_-2px_0_var(--color-emerald-400)]",
   },
@@ -66,8 +61,6 @@ export const MODE_THEME = {
     bar: "bg-violet-500/80 dark:bg-violet-400/70",
     ring: "focus:border-violet-500 focus:ring-violet-500/20",
     segActive: "bg-white text-violet-700 shadow-xs dark:bg-slate-950 dark:text-violet-300",
-    navActive:
-      "bg-violet-50 text-violet-800 ring-1 ring-violet-200/70 dark:bg-violet-950/40 dark:text-violet-200 dark:ring-violet-900/60",
     tabActive:
       "text-violet-700 shadow-[inset_0_-2px_0_var(--color-violet-600)] dark:text-violet-300 dark:shadow-[inset_0_-2px_0_var(--color-violet-400)]",
   },

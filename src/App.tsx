@@ -2,8 +2,9 @@ import { createSignal, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { appModeState, type AppMode } from "./store/appModeStore";
 import { isDesktop } from "./utils/platform";
-import { Sidebar } from "./components/shell/Sidebar";
+import { Sidebar, StartBar } from "./components/shell/Sidebar";
 import {
+  anyLoaded,
   DropOverlay,
   FileInputs,
   MobileBar,
@@ -44,9 +45,13 @@ export function App() {
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => e.preventDefault()}
     >
-      <Sidebar open={navOpen()} onClose={() => setNavOpen(false)} />
+      <Show when={anyLoaded()}>
+        <Sidebar open={navOpen()} onClose={() => setNavOpen(false)} />
+      </Show>
       <div class="flex min-w-0 flex-1 flex-col">
-        <MobileBar onMenu={() => setNavOpen(true)} />
+        <Show when={anyLoaded()} fallback={<StartBar />}>
+          <MobileBar onMenu={() => setNavOpen(true)} />
+        </Show>
         <main id="main" class="min-h-0 flex-1 overflow-y-auto">
           <KeepAlive mode="pm2">
             <Pm2AppView />

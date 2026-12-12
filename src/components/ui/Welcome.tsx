@@ -2,7 +2,7 @@ import { For, Show } from "solid-js";
 import ClipboardPaste from "@lucide/solid/icons/clipboard-paste";
 import FolderOpen from "@lucide/solid/icons/folder-open";
 import ArrowUp from "@lucide/solid/icons/arrow-up";
-import type { AppMode } from "../../store/appModeStore";
+import { appModeState, type AppMode } from "../../store/appModeStore";
 import { analysisState } from "../../store/analysisStore";
 import { mongoState } from "../../store/mongoStore";
 import { nginxState } from "../../store/nginxStore";
@@ -10,7 +10,7 @@ import { cn } from "../../utils/cn";
 import { MODE_THEME, type ModeTheme } from "./theme";
 import { ghostButtonClass, solidButtonBase } from "./primitives";
 import { cancelParse, chooseFiles, openPaste } from "../shell/actions";
-import { ModeTabs } from "../shell/Overlays";
+import { anyLoaded, ModeTabs } from "../shell/Overlays";
 
 const STATE = { pm2: analysisState, mongo: mongoState, nginx: nginxState } as const;
 
@@ -31,8 +31,13 @@ export function Welcome(props: { mode: AppMode; title: string }) {
     <div class="flex min-h-full flex-col items-center justify-center px-4 pt-6 pb-[12vh]">
       <div class="w-full max-w-2xl">
         <h1 class="sr-only">{props.title}</h1>
-        {/* Below lg the top bar holds the same tabs. */}
-        <ModeTabs class="mx-auto mb-4 max-w-sm bg-slate-200/60 text-[13px] max-lg:hidden [&>button]:py-1.5" />
+        {/* Only the visible start page has them, so their test ids stay unique. */}
+        <Show when={!anyLoaded() && appModeState.mode === mode}>
+          <ModeTabs
+            testIds
+            class="mx-auto mb-4 max-w-sm bg-slate-200/60 text-[13px] [&>button]:py-1.5"
+          />
+        </Show>
         <div class="rounded-2xl border border-slate-200 bg-white p-2 shadow-sm dark:border-slate-800 dark:bg-slate-900">
           <Show
             when={STATE[mode].isParsing}

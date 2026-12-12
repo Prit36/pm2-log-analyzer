@@ -245,8 +245,11 @@ function PasteDialogBody() {
   );
 }
 
+/** Until a log is loaded the start page's tabs are the only switcher; then the sidebar takes over. */
+export const anyLoaded = () => MODES.some((m) => MODE_STATE[m].hasData);
+
 /** Switches between the log types: the mobile top bar and the start page. */
-export function ModeTabs(props: { class?: string }) {
+export function ModeTabs(props: { class?: string; testIds?: boolean }) {
   return (
     <div
       role="group"
@@ -263,6 +266,7 @@ export function ModeTabs(props: { class?: string }) {
           return (
             <button
               type="button"
+              data-testid={props.testIds ? `app-switcher-${m}` : undefined}
               aria-pressed={ariaBool(active())}
               onClick={() => setMode(m)}
               class={cn(

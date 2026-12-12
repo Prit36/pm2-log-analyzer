@@ -9,7 +9,6 @@ import { mongoState, mongoStore } from "../../store/mongoStore";
 import { nginxState, nginxStore } from "../../store/nginxStore";
 import { cn } from "../../utils/cn";
 import { MODE_THEME, MODES } from "../ui/theme";
-import { labelClass } from "../ui/primitives";
 import { scrollToSection } from "./actions";
 
 const { setMode } = appModeStore.getState();
@@ -119,10 +118,11 @@ function metric(mode: AppMode): number {
   return nginxState.result?.summary.count ?? 0;
 }
 
+/** Empty until the type has logs, so an idle row is just its name. */
 function statusLine(mode: AppMode): string {
   const s = STATE[mode];
   if (s.isParsing) return `Parsing… ${s.progress?.percent ?? 0}%`;
-  if (!s.hasData) return "No logs loaded";
+  if (!s.hasData) return "";
   return `${compact.format(metric(mode))} ${mode === "mongo" ? "slow queries" : "requests"}`;
 }
 
@@ -140,34 +140,31 @@ function ModeNav(props: { mode: AppMode }) {
         aria-current={active() ? "page" : undefined}
         onClick={() => setMode(mode)}
         class={cn(
-          "flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left transition-colors",
+          "flex h-13 w-full items-center gap-3 rounded-xl px-2 text-left",
           active()
-            ? theme.navActive
-            : "text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70",
+            ? theme.soft
+            : "text-slate-700 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800/60",
         )}
       >
         <span
           class={cn(
-            "flex size-8 shrink-0 items-center justify-center rounded-lg",
-            active()
-              ? theme.soft
-              : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400",
+            "flex size-9 shrink-0 items-center justify-center rounded-lg",
+            active() ? theme.solid : theme.soft,
           )}
         >
           <theme.Icon class="size-4" aria-hidden="true" />
         </span>
         <span class="min-w-0 flex-1">
-          <span class="block text-[13px] font-semibold">{theme.label}</span>
-          <span class="block truncate text-xs text-slate-500 tabular-nums dark:text-slate-400">
-            {statusLine(mode)}
-          </span>
+          <span class="block text-sm font-semibold">{theme.label}</span>
+          <Show when={statusLine(mode)}>
+            <span class="block truncate text-xs text-slate-500 tabular-nums dark:text-slate-400">
+              {statusLine(mode)}
+            </span>
+          </Show>
         </span>
-        <Show when={STATE[mode].hasData && !active()}>
-          <span class={cn("size-2 shrink-0 rounded-full", theme.dot)} aria-hidden="true" />
-        </Show>
       </button>
       <Show when={active() && STATE[mode].hasData}>
-        <ul class="mt-1 mb-2 ml-[1.35rem] space-y-0.5 border-l border-slate-200 pl-3 dark:border-slate-800">
+        <ul class="mt-1 mb-2 space-y-0.5 pl-12">
           <For each={nav.items}>
             {(item) => {
               const selected = () => nav.active() === item.key;
@@ -182,8 +179,8 @@ function ModeNav(props: { mode: AppMode }) {
                       class={cn(
                         "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[13px]",
                         selected()
-                          ? cn("font-semibold", theme.text)
-                          : "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100",
+                          ? cn("bg-slate-100 font-semibold dark:bg-slate-800", theme.text)
+                          : "text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/60 dark:hover:text-slate-100",
                       )}
                     >
                       <span class="truncate">{item.label}</span>
@@ -204,9 +201,65 @@ function ModeNav(props: { mode: AppMode }) {
   );
 }
 
-export function Sidebar(props: { open: boolean; onClose: () => void }) {
-  const isDark = () => analysisState.theme === "dark";
+function Brand() {
+  return (
+    <>
+      <svg viewBox="0 0 64 64" class="size-7 shrink-0" aria-hidden="true">
+        <defs>
+          <linearGradient
+            id="brand-logo-out"
+            x1="32"
+            y1="32"
+            x2="58"
+            y2="12"
+            gradientUnits="userSpaceOnUse"
+          >
+            <stop offset="0" stop-color="#f59e0b" />
+            <stop offset="1" stop-color="#f43f5e" />
+          </linearGradient>
+        </defs>
+        <g fill="none" stroke-width="6" stroke-linecap="round">
+          <path d="M6 14c13 0 14 18 26 18" stroke="#3b82f6" />
+          <path d="M6 50c13 0 14-18 26-18" stroke="#8b5cf6" />
+          <path d="M6 32h26" stroke="#10b981" />
+          <path d="M32 32h4c8 0 9-18 17-18" stroke="url(#brand-logo-out)" />
+        </g>
+        <circle cx="54" cy="14" r="6.5" fill="#f43f5e" />
+        <circle cx="54" cy="14" r="2.5" fill="#fff" />
+      </svg>
+      <span class="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white">
+        Log Analyzer
+      </span>
+    </>
+  );
+}
 
+function ThemeToggle() {
+  const isDark = () => analysisState.theme === "dark";
+  return (
+    <button
+      type="button"
+      onClick={toggleTheme}
+      aria-label={isDark() ? "Switch to light mode" : "Switch to dark mode"}
+      title={isDark() ? "Switch to light mode" : "Switch to dark mode"}
+      class="ml-auto rounded-md p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+    >
+      <Dynamic component={isDark() ? Sun : Moon} class="size-4" aria-hidden="true" />
+    </button>
+  );
+}
+
+/** Replaces the sidebar until logs are loaded; the start page has its own log type tabs. */
+export function StartBar() {
+  return (
+    <header class="flex h-15 shrink-0 items-center gap-2.5 px-5">
+      <Brand />
+      <ThemeToggle />
+    </header>
+  );
+}
+
+export function Sidebar(props: { open: boolean; onClose: () => void }) {
   return (
     <>
       <Show when={props.open}>
@@ -219,53 +272,20 @@ export function Sidebar(props: { open: boolean; onClose: () => void }) {
       </Show>
       <aside
         class={cn(
-          "fixed inset-y-0 left-0 z-50 flex w-72 flex-col border-r border-slate-200 bg-slate-50 transition-transform duration-200 lg:static lg:z-auto lg:w-64 lg:translate-x-0 dark:border-slate-800 dark:bg-[#0d1220]",
+          "fixed inset-y-0 left-0 z-50 flex w-72 flex-col bg-slate-50 transition-transform duration-200 lg:static lg:z-auto lg:w-62 lg:translate-x-0 lg:bg-transparent dark:bg-[#0d1220] dark:lg:bg-transparent",
           props.open ? "translate-x-0" : "-translate-x-full",
         )}
         onClick={(e) => {
           if (
-            e.target instanceof HTMLElement &&
+            e.target instanceof Element &&
             e.target.closest("[data-testid^=app-switcher], li li button")
           )
             props.onClose();
         }}
       >
-        <div class="flex h-14 shrink-0 items-center gap-2.5 px-4">
-          <svg viewBox="0 0 64 64" class="size-7 shrink-0" aria-hidden="true">
-            <defs>
-              <linearGradient
-                id="brand-logo-out"
-                x1="32"
-                y1="32"
-                x2="58"
-                y2="12"
-                gradientUnits="userSpaceOnUse"
-              >
-                <stop offset="0" stop-color="#f59e0b" />
-                <stop offset="1" stop-color="#f43f5e" />
-              </linearGradient>
-            </defs>
-            <g fill="none" stroke-width="6" stroke-linecap="round">
-              <path d="M6 14c13 0 14 18 26 18" stroke="#3b82f6" />
-              <path d="M6 50c13 0 14-18 26-18" stroke="#8b5cf6" />
-              <path d="M6 32h26" stroke="#10b981" />
-              <path d="M32 32h4c8 0 9-18 17-18" stroke="url(#brand-logo-out)" />
-            </g>
-            <circle cx="54" cy="14" r="6.5" fill="#f43f5e" />
-            <circle cx="54" cy="14" r="2.5" fill="#fff" />
-          </svg>
-          <span class="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white">
-            Log Analyzer
-          </span>
-          <button
-            type="button"
-            onClick={toggleTheme}
-            aria-label={isDark() ? "Switch to light mode" : "Switch to dark mode"}
-            title={isDark() ? "Switch to light mode" : "Switch to dark mode"}
-            class="ml-auto rounded-md p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
-          >
-            <Dynamic component={isDark() ? Sun : Moon} class="size-4" aria-hidden="true" />
-          </button>
+        <div class="flex h-15 shrink-0 items-center gap-2.5 pr-3 pl-5 lg:pr-1">
+          <Brand />
+          <ThemeToggle />
           <button
             type="button"
             onClick={() => props.onClose()}
@@ -276,9 +296,8 @@ export function Sidebar(props: { open: boolean; onClose: () => void }) {
           </button>
         </div>
 
-        <nav aria-label="Log sources" class="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
-          <p class={cn(labelClass, "px-2.5 pt-2 pb-1.5")}>Log types</p>
-          <ul class="space-y-1">
+        <nav aria-label="Log sources" class="min-h-0 flex-1 overflow-y-auto px-3 pb-3 lg:pr-0">
+          <ul class="space-y-1 rounded-2xl border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-slate-900">
             <For each={MODES}>{(m) => <ModeNav mode={m} />}</For>
           </ul>
         </nav>
