@@ -188,18 +188,19 @@ pub fn extract_zip_entry<'a>(
     Ok(decompressed)
 }
 
-/// Extract a ZIP entry whose name says it is a log, unpacking it when it is a GZIP.
-pub fn extract_zip_log<'a>(
-    zip_bytes: &'a [u8],
-    entry: &ZipEntryMeta,
-) -> Result<Cow<'a, [u8]>, String> {
-    let content = extract_zip_entry(zip_bytes, entry)?;
-    if !content.starts_with(&[0x1f, 0x8b]) {
-        return Ok(content);
+/// The first bytes of a ZIP entry, enough to classify it; empty when it cannot be read.
+pub fn zip_entry_head(zip_bytes: &[u8], entry: &ZipEntryMeta) -> Vec<u8> {
+    let raw_slice = &zip_bytes[entry.data_start..entry.data_start + entry.compressed_size];
+    let mut head = Vec::new();
+    match entry.compression_method {
+        0 => head.extend_from_slice(&raw_slice[..raw_slice.len().min(4096)]),
+        8 => {
+            // A damaged entry is reported when it is extracted.
+            let _ = flate2::read::DeflateDecoder::new(raw_slice).take(4096).read_to_end(&mut head);
+        }
+        _ => {}
     }
-    let mut output = Vec::new();
-    decompress_gzip(&content, &mut output)?;
-    Ok(Cow::Owned(output))
+    head
 }
 
 /// The CRC-32 and size (mod 2^32) of a GZIP file's decompressed bytes, read from

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 
@@ -11,16 +12,26 @@ enum Job {
     Pm2(Vec<u8>),
     Nginx(Vec<u8>),
     Mongo(Receiver<Vec<u8>>, Option<u64>),
-    Nested(String, String, Vec<u8>),
+    Nested(String, String, Vec<u8>, Arc<LogContent>),
 }
 
-/// Visits one entry: its position in archive order, name, declared size and data.
-type EntryVisitor<'v> = dyn FnMut(usize, &str, Option<u64>, extended_archive::EntryData<'_>) -> Result<(), String> + 'v;
+enum Parsed {
+    Shards(LogShards),
+    Nested(IngestPipelineOutcome),
+}
 
+/// Visits one entry: its position in archive order, name, declared size, identity and data.
+type EntryVisitor<'v> = dyn FnMut(usize, &str, Option<u64>, Arc<LogContent>, extended_archive::EntryData<'_>) -> Result<(), String> + 'v;
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pipeline threads the archive, its options, and the progress ticker"
+)]
 pub(super) fn pipeline(
     name: &str,
     path: &str,
     source: extended_archive::ArchiveSource,
+    file: Option<&Arc<ArchiveFile>>,
     depth: usize,
     options: &Pm2ShardOptions,
     progress: &SharedProgress<'_>,
@@ -28,7 +39,13 @@ pub(super) fn pipeline(
 ) -> IngestPipelineOutcome {
     let threads = cpus.min(8).div_ceil(progress.archive_count).max(1);
     run(path, entry_in_archive, depth, options, progress, cpus, move |visit| {
-        extended_archive::for_each_stream_nested_first(name, source, threads, visit)
+        extended_archive::for_each_stream_nested_first(name, source, threads, |order, entry, data| {
+            let content = progress.entry_content(file, order, &entry);
+            if !progress.claim(&content) {
+                return data.skip();
+            }
+            visit(order, entry.name, entry.size, content, data)
+        })
     })
 }
 
@@ -38,21 +55,27 @@ fn entry_in_archive(archive_path: &str, entry_name: &str) -> String {
 
 /// Stream one deflated ZIP entry into bounded chunk parsers instead of
 /// inflating it into a buffer the size of the whole entry.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pipeline threads the archive, its options, and the progress ticker"
+)]
 pub(super) fn pipeline_zip_entry(
-    archive_path: &str,
+    path: &str,
     entry: &archive::ZipEntryMeta,
+    content: Arc<LogContent>,
     compressed: &[u8],
     depth: usize,
     options: &Pm2ShardOptions,
     progress: &SharedProgress<'_>,
     cpus: usize,
 ) -> IngestPipelineOutcome {
-    run(archive_path, entry_in_archive, depth, options, progress, cpus, |visit| {
+    run(path, |path, _| path.to_string(), depth, options, progress, cpus, |visit| {
         let mut decoder = flate2::read::DeflateDecoder::new(compressed);
         visit(
             0,
             &entry.name,
             Some(entry.uncompressed_size as u64),
+            content,
             extended_archive::EntryData::Reader(&mut decoder),
         )
     })
@@ -60,19 +83,24 @@ pub(super) fn pipeline_zip_entry(
 
 /// Stream one nested GZIP member into bounded chunk parsers instead of inflating
 /// it into a buffer the size of its output.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pipeline threads the archive, its options, and the progress ticker"
+)]
 pub(super) fn pipeline_gzip_entry(
     name: &str,
     path: &str,
     gz_bytes: &[u8],
+    content: Arc<LogContent>,
     depth: usize,
     options: &Pm2ShardOptions,
     progress: &SharedProgress<'_>,
     cpus: usize,
 ) -> IngestPipelineOutcome {
-    let size = crate::archive::gzip_trailer(gz_bytes).map(|(_, size)| size);
+    let size = content.size();
     run(path, |gz_path, _| gz_path.to_string(), depth, options, progress, cpus, |visit| {
         let mut decoder = flate2::read::GzDecoder::new(gz_bytes);
-        visit(0, name, size, extended_archive::EntryData::Reader(&mut decoder))
+        visit(0, name, Some(size), content, extended_archive::EntryData::Reader(&mut decoder))
     })
 }
 
@@ -97,15 +125,16 @@ fn run(
             .name("archive-decode".into())
             .stack_size(16 * 1024 * 1024)
             .spawn_scoped(scope, move || {
-                let mut files = Vec::new();
+                let mut files = BTreeMap::new();
                 produce(
-                    &mut |order, entry_name, size, data| {
+                    &mut |order, entry_name, size, content, data| {
                         let entry_path = entry_path(path, entry_name);
                         let mut sink = EntrySink::new(
                             order,
                             entry_name,
                             &entry_path,
                             size,
+                            content,
                             &jobs_tx,
                             &free_rx,
                             progress,
@@ -115,13 +144,12 @@ fn run(
                             return Err(format!("Incomplete archive entry: {entry_name}"));
                         }
                         if let Some(file) = sink.finish()? {
-                            files.push((order, file));
+                            files.insert(order, file);
                         }
                         Ok(())
                     },
                 )?;
-                files.sort_by_key(|(order, _)| *order);
-                Ok::<_, String>(files.into_iter().map(|(_, file)| file).collect::<Vec<_>>())
+                Ok::<_, String>(files)
             });
         let producer = match producer {
             Ok(producer) => producer,
@@ -137,22 +165,22 @@ fn run(
             .par_bridge()
             .map(|(index, (order, job))| ((order, index), match job {
                 Job::Nginx(mut bytes) => {
-                    let mut outcome = IngestPipelineOutcome::default();
+                    let mut shards = LogShards::default();
                     if !bytes.is_empty() && !progress.nginx.is_some_and(|context| !context.current()) {
                         let mut engine = nginx_core::Engine::new();
                         engine.feed_slice(&bytes);
                         engine.end_source();
-                        outcome.nginx_shards.push(engine);
+                        shards.nginx.push(engine);
                     }
                     bytes.clear();
                     if bytes.capacity() > CHUNK_SIZE {
                         bytes = Vec::with_capacity(CHUNK_SIZE);
                     }
                     let _ = free_tx.send(bytes);
-                    outcome
+                    Parsed::Shards(shards)
                 }
                 Job::Pm2(mut bytes) => {
-                    let mut outcome = IngestPipelineOutcome::default();
+                    let mut shards = LogShards::default();
                     if bytes.is_empty() {
                         // An exact chunk boundary can leave the producer holding
                         // an empty recycled buffer at the end of an entry.
@@ -160,14 +188,14 @@ fn run(
                         let mut engine = pm2_core::Pm2Engine::new();
                         let len = bytes.len() as f64;
                         engine.parse_shard(&bytes, 0.0, len, len);
-                        outcome.pm2_partials.push(engine.reaggregate_decoded(
+                        shards.pm2_partials.push(engine.reaggregate_decoded(
                             options.mode,
                             options.status,
                             options.min_ms,
                             options.date_filter.as_bytes(),
                             true,
                         ));
-                        outcome.pm2_shards.push(engine);
+                        shards.pm2.push(engine);
                     }
                     bytes.clear();
                     if bytes.capacity() > CHUNK_SIZE {
@@ -176,34 +204,43 @@ fn run(
                     // There are exactly BUFFER_COUNT buffers, so returning one
                     // cannot fill the pool while another is still outstanding.
                     let _ = free_tx.send(bytes);
-                    outcome
+                    Parsed::Shards(shards)
                 }
-                Job::Nested(name, path, bytes) => pipeline_archive_bytes(
+                Job::Nested(name, path, bytes, content) => Parsed::Nested(pipeline_archive_bytes(
                     &name,
                     &path,
                     Cow::Owned(bytes),
+                    &content,
                     depth + 1,
                     options,
                     progress,
                     cpus,
-                ),
-                Job::Mongo(chunks, size) => IngestPipelineOutcome {
-                    mongo_shards: parse_mongo_stream(chunks, size, cpus, &free_tx),
-                    ..IngestPipelineOutcome::default()
-                },
+                )),
+                Job::Mongo(chunks, size) => Parsed::Shards(LogShards {
+                    mongo: parse_mongo_stream(chunks, size, cpus, &free_tx),
+                    ..LogShards::default()
+                }),
             }))
             .collect();
         outcomes.sort_unstable_by_key(|(key, _)| *key);
-        let files = match producer.join() {
+        let mut files = match producer.join() {
             Ok(Ok(files)) => files,
             Ok(Err(error)) => return failed(path, error),
             Err(_) => return failed(path, "Archive decoder thread failed".into()),
         };
         let mut outcome = IngestPipelineOutcome::default();
-        for (_, parsed) in outcomes {
-            outcome.merge(parsed);
+        for ((order, _), parsed) in outcomes {
+            match parsed {
+                Parsed::Nested(nested) => outcome.merge(nested),
+                Parsed::Shards(mut shards) => {
+                    if let Some((file, content)) = files.remove(&order) {
+                        outcome.logs.push(ParsedLog { file, content, shards });
+                    } else if let Some(log) = outcome.logs.last_mut() {
+                        log.shards.append(&mut shards);
+                    }
+                }
+            }
         }
-        outcome.files.extend(files);
         outcome
     })
 }
@@ -284,7 +321,7 @@ fn parse_mongo_stream(
 
 fn failed(path: &str, error: String) -> IngestPipelineOutcome {
     IngestPipelineOutcome {
-        archive_errors: vec![format!("Failed to read archive '{path}': {error}")],
+        archive_errors: vec![(path.into(), format!("Failed to read archive '{path}': {error}"))],
         ..IngestPipelineOutcome::default()
     }
 }
@@ -303,6 +340,8 @@ struct EntrySink<'a, 'p> {
     written: u64,
     progress_bytes: u64,
     mongo_chunks: Option<SyncSender<Vec<u8>>>,
+    content: Arc<LogContent>,
+    checksum: Option<Checksum>,
 }
 
 impl<'a, 'p> EntrySink<'a, 'p> {
@@ -311,6 +350,7 @@ impl<'a, 'p> EntrySink<'a, 'p> {
         name: &'a str,
         path: &'a str,
         size: Option<u64>,
+        content: Arc<LogContent>,
         jobs: &'a SyncSender<(usize, Job)>,
         free: &'a Receiver<Vec<u8>>,
         progress: &'a SharedProgress<'p>,
@@ -329,6 +369,8 @@ impl<'a, 'p> EntrySink<'a, 'p> {
             written: 0,
             progress_bytes: 0,
             mongo_chunks: None,
+            checksum: content.needs_checksum().then(Checksum::default),
+            content,
         }
     }
 
@@ -385,16 +427,24 @@ impl<'a, 'p> EntrySink<'a, 'p> {
         }
     }
 
-    fn finish(mut self) -> Result<Option<NativeFileInfo>, String> {
+    fn finish(mut self) -> Result<Option<(NativeFileInfo, Arc<LogContent>)>, String> {
         self.progress.add(self.progress_bytes);
         if self.category.is_none() {
             self.classify().map_err(|error| error.to_string())?;
+        }
+        if let Some(checksum) = self.checksum.take() {
+            let crc32 = checksum.0.sum();
+            if self.size.is_some() {
+                self.content.set_crc32(crc32);
+            } else {
+                self.content = LogContent::known(crc32, self.written);
+            }
         }
         match self.category.unwrap() {
             category @ (LogCategory::Pm2 | LogCategory::Mongo | LogCategory::Nginx) => {
                 let bytes = std::mem::take(&mut self.bytes);
                 self.send_buffer(bytes).map_err(|error| error.to_string())?;
-                Ok(Some(NativeFileInfo {
+                let file = NativeFileInfo {
                     name: self
                         .name
                         .rsplit('/')
@@ -411,11 +461,12 @@ impl<'a, 'p> EntrySink<'a, 'p> {
                         "nginx"
                     }
                     .into(),
-                }))
+                };
+                Ok(Some((file, self.content)))
             }
             LogCategory::Zip | LogCategory::Gzip | LogCategory::Archive => {
                 self.jobs
-                    .send((self.order, Job::Nested(self.name.into(), self.path.into(), self.bytes)))
+                    .send((self.order, Job::Nested(self.name.into(), self.path.into(), self.bytes, self.content)))
                     .map_err(|error| error.to_string())?;
                 Ok(None)
             }
@@ -429,6 +480,9 @@ impl Write for EntrySink<'_, '_> {
         let len = data.len();
         self.written += len as u64;
         self.progress_bytes += len as u64;
+        if let Some(checksum) = &mut self.checksum {
+            checksum.0.update(data);
+        }
         if self.progress_bytes >= 8 * 1024 * 1024 {
             self.progress.add(self.progress_bytes);
             self.progress_bytes = 0;

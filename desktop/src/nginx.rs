@@ -4,6 +4,8 @@ use std::sync::atomic::AtomicBool;
 #[derive(Default)]
 pub struct NginxState {
     pub shards: Vec<nginx_core::Engine>,
+    /// The identity of every log in `shards`.
+    pub logs: Vec<Arc<LogContent>>,
 }
 
 #[derive(serde::Serialize, Clone, Debug)]
@@ -45,7 +47,7 @@ impl<'a> Ingest<'a> {
             return false;
         }
         if !self.prepared.swap(true, Ordering::Relaxed) && self.replace {
-            state.shards.clear();
+            *state = NginxState::default();
             self.state.nginx_active.store(false, Ordering::Release);
         }
         true
@@ -58,7 +60,8 @@ impl<'a> Ingest<'a> {
     /// Aggregate incoming and retained shards without committing failed appends.
     pub fn finish(
         &self,
-        mut incoming: Vec<nginx_core::Engine>,
+        incoming: Vec<nginx_core::Engine>,
+        logs: Vec<Arc<LogContent>>,
         started: Instant,
     ) -> Result<Option<ParseResult>, String> {
         if !self.current() {
@@ -67,6 +70,16 @@ impl<'a> Ingest<'a> {
         if incoming.is_empty() {
             return Ok(None);
         }
+        self.commit(incoming, logs, started).map(Some)
+    }
+
+    /// `finish` that reports the retained shards even when nothing is incoming.
+    pub fn commit(
+        &self,
+        mut incoming: Vec<nginx_core::Engine>,
+        logs: Vec<Arc<LogContent>>,
+        started: Instant,
+    ) -> Result<ParseResult, String> {
         let mut state = self.state.nginx.lock().unwrap();
         if !self.current() {
             return Err("Nginx import cancelled".into());
@@ -107,12 +120,17 @@ impl<'a> Ingest<'a> {
         self.state
             .nginx_active
             .store(!state.shards.is_empty(), Ordering::Release);
-        Ok(Some(ParseResult {
+        if self.replace {
+            state.logs = logs;
+        } else {
+            state.logs.extend(logs);
+        }
+        Ok(ParseResult {
             payload: publish_payload(json),
             parse_wall_ms: started.elapsed().as_millis() as u64,
             hit_count: state.shards.iter().map(nginx_core::Engine::hit_count).sum(),
             shard_count: state.shards.len(),
-        }))
+        })
     }
 }
 
@@ -203,7 +221,7 @@ pub fn ingest_nginx_text(
     progress.nginx = Some(&context);
     let shards = parse_slice(text.as_bytes(), &progress, available_parallelism());
     context
-        .finish(shards, started)?
+        .finish(shards, Vec::new(), started)?
         .ok_or_else(|| "No Nginx log text provided".into())
 }
 
@@ -226,7 +244,7 @@ pub fn clear_nginx(app: AppHandle) -> Result<(), String> {
         .wrapping_add(1);
     let mut nginx = state.nginx.lock().unwrap();
     if state.nginx_generation.load(Ordering::Acquire) == generation {
-        nginx.shards.clear();
+        *nginx = NginxState::default();
         state.nginx_active.store(false, Ordering::Release);
     }
     Ok(())

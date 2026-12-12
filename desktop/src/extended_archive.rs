@@ -57,6 +57,14 @@ fn is_tar_header(data: &[u8]) -> bool {
     checksum == Some(sum)
 }
 
+/// What an archive says about one entry.
+pub struct EntryInfo<'a> {
+    pub name: &'a str,
+    pub size: Option<u64>,
+    /// CRC-32 of the unpacked bytes; TAR stores none.
+    pub crc32: Option<u32>,
+}
+
 /// Entry streams stay on the decoder thread; RAR's `Read` adapter would spool the
 /// whole entry, whereas `copy_to` sends decoded bytes directly to the consumer.
 #[expect(
@@ -97,6 +105,15 @@ impl EntryData<'_> {
             Self::Rar(entry) => entry.copy_to(writer).map_err(|error| error.to_string()),
         }
     }
+
+    /// Pass over an entry nobody needs; solid archives still have to decode it.
+    pub fn skip(self) -> Result<(), String> {
+        match self {
+            Self::Borrowed(_) => Ok(()),
+            Self::Reader(_) => self.copy_to(&mut io::sink()).map(|_| ()),
+            Self::Rar(entry) => entry.skip().map(|_| ()).map_err(|error| error.to_string()),
+        }
+    }
 }
 
 /// Visit files without materializing log entries. The consumer must drain each
@@ -105,11 +122,11 @@ pub fn for_each_stream(
     name: &str,
     source: ArchiveSource,
     threads: usize,
-    mut consume: impl FnMut(&str, Option<u64>, EntryData<'_>) -> Result<(), String>,
+    mut consume: impl FnMut(EntryInfo<'_>, EntryData<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
     let data = source.as_ref();
     if data.starts_with(b"Rar!\x1a\x07") {
-        return visit_rar(source, false, |_, name, size, data| consume(name, size, data));
+        return visit_rar(source, false, |_, entry, data| consume(entry, data));
     }
     if data.starts_with(b"7z\xbc\xaf\x27\x1c") {
         let mut archive = sevenz_rust2::ArchiveReader::new(Cursor::new(data), Default::default())
@@ -124,8 +141,12 @@ pub fn for_each_stream(
                     std::io::copy(reader, &mut std::io::sink())?;
                     return Ok(true);
                 }
-                consume(&entry.name, Some(entry.size), EntryData::Reader(reader))
-                    .map_err(std::io::Error::other)?;
+                let info = EntryInfo {
+                    name: &entry.name,
+                    size: Some(entry.size),
+                    crc32: entry.has_crc.then_some(entry.crc as u32),
+                };
+                consume(info, EntryData::Reader(reader)).map_err(std::io::Error::other)?;
                 Ok(true)
             })
             .map_err(|error| error.to_string());
@@ -151,7 +172,7 @@ pub fn for_each_stream(
     Err(format!("Invalid or unsupported archive: {name}"))
 }
 
-fn decoder_threads() -> usize {
+pub fn decoder_threads() -> usize {
     std::thread::available_parallelism().map_or(1, |count| count.get().min(8))
 }
 
@@ -216,15 +237,15 @@ pub fn for_each_stream_nested_first(
     name: &str,
     source: ArchiveSource,
     threads: usize,
-    mut consume: impl FnMut(usize, &str, Option<u64>, EntryData<'_>) -> Result<(), String>,
+    mut consume: impl FnMut(usize, EntryInfo<'_>, EntryData<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
     if source.as_ref().starts_with(b"Rar!\x1a\x07") {
         return visit_rar(source, true, consume);
     }
     let mut order = 0;
-    for_each_stream(name, source, threads, |entry_name, size, data| {
+    for_each_stream(name, source, threads, |entry, data| {
         order += 1;
-        consume(order, entry_name, size, data)
+        consume(order, entry, data)
     })
 }
 
@@ -235,7 +256,7 @@ pub fn for_each_entry(
     source: ArchiveSource,
     mut consume: impl FnMut(&str, Cow<'_, [u8]>),
 ) -> Result<(), String> {
-    for_each_stream(name, source, decoder_threads(), |entry_name, size, data| {
+    for_each_stream(name, source, decoder_threads(), |EntryInfo { name: entry_name, size, .. }, data| {
         if let EntryData::Borrowed(bytes) = data {
             consume(entry_name, Cow::Borrowed(bytes));
             return Ok(());
@@ -265,7 +286,7 @@ fn usable_entry(name: &str, size: u64) -> bool {
 
 fn visit_tar_slice(
     data: &[u8],
-    mut consume: impl FnMut(&str, Option<u64>, EntryData<'_>) -> Result<(), String>,
+    mut consume: impl FnMut(EntryInfo<'_>, EntryData<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut archive = tar::Archive::new(Cursor::new(data));
     for entry in archive
@@ -286,14 +307,15 @@ fn visit_tar_slice(
         if !entry.header().entry_type().is_file() || !usable_entry(&name, entry.size()) {
             continue;
         }
-        consume(&name, Some(entry.size()), EntryData::Borrowed(bytes))?;
+        let info = EntryInfo { name: &name, size: Some(entry.size()), crc32: None };
+        consume(info, EntryData::Borrowed(bytes))?;
     }
     Ok(())
 }
 
 fn visit_tar(
     reader: impl Read,
-    mut consume: impl FnMut(&str, Option<u64>, EntryData<'_>) -> Result<(), String>,
+    mut consume: impl FnMut(EntryInfo<'_>, EntryData<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut archive = tar::Archive::new(reader);
     for entry in archive.entries().map_err(|error| error.to_string())? {
@@ -306,7 +328,8 @@ fn visit_tar(
         if !entry.header().entry_type().is_file() || !usable_entry(&name, entry.size()) {
             continue;
         }
-        consume(&name, Some(entry.size()), EntryData::Reader(&mut entry))?;
+        let info = EntryInfo { name: &name, size: Some(entry.size()), crc32: None };
+        consume(info, EntryData::Reader(&mut entry))?;
     }
     // Read the compression trailer too, so truncated streams and checksum errors surface.
     std::io::copy(&mut archive.into_inner(), &mut std::io::sink())
@@ -317,7 +340,7 @@ fn visit_tar(
 fn visit_rar(
     source: ArchiveSource,
     nested_first: bool,
-    mut consume: impl FnMut(usize, &str, Option<u64>, EntryData<'_>) -> Result<(), String>,
+    mut consume: impl FnMut(usize, EntryInfo<'_>, EntryData<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut archive =
         unrar_rs::RarArchive::open(Cursor::new(source)).map_err(|error| error.to_string())?;
@@ -351,7 +374,9 @@ fn visit_rar(
             entry.skip().map_err(|error| error.to_string())?;
             continue;
         }
-        consume(index, &info.name, info.unpacked_size, EntryData::Rar(entry))?;
+        let entry_info =
+            EntryInfo { name: &info.name, size: info.unpacked_size, crc32: info.crc32 };
+        consume(index, entry_info, EntryData::Rar(entry))?;
     }
     Ok(())
 }
