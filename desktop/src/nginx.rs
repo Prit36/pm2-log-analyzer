@@ -161,89 +161,73 @@ pub(super) fn parse_slice(
         .collect()
 }
 
-#[tauri::command]
-pub async fn reaggregate_nginx(
+pub fn reaggregate_nginx(
     options: nginx_core::Filters,
-    app: tauri::AppHandle,
+    app: AppHandle,
 ) -> Result<Pm2ReaggResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let started = Instant::now();
-        let state = app.state::<AppState>();
-        let mut nginx = state.nginx.lock().unwrap();
-        if nginx.shards.is_empty() {
-            return Err("Nginx engine is not initialized".into());
-        }
-        let partials = nginx
-            .shards
-            .par_iter_mut()
-            .map(|engine| engine.aggregate(&options))
-            .collect();
-        let json = serde_json::to_string(&nginx_core::merge_partials(partials, &options))
-            .map_err(|error| error.to_string())?;
-        Ok(Pm2ReaggResult {
-            payload: publish_payload(json),
-            reagg_wall_ms: started.elapsed().as_millis() as u64,
-        })
+    let started = Instant::now();
+    let state = app.state();
+    let mut nginx = state.nginx.lock().unwrap();
+    if nginx.shards.is_empty() {
+        return Err("Nginx engine is not initialized".into());
+    }
+    let partials = nginx
+        .shards
+        .par_iter_mut()
+        .map(|engine| engine.aggregate(&options))
+        .collect();
+    let json = serde_json::to_string(&nginx_core::merge_partials(partials, &options))
+        .map_err(|error| error.to_string())?;
+    Ok(Pm2ReaggResult {
+        payload: publish_payload(json),
+        reagg_wall_ms: started.elapsed().as_millis() as u64,
     })
-    .await
-    .map_err(|error| error.to_string())?
 }
 
-#[tauri::command]
-pub async fn ingest_nginx_text(
+pub fn ingest_nginx_text(
     text: String,
     options: nginx_core::Filters,
-    app: tauri::AppHandle,
+    app: AppHandle,
 ) -> Result<ParseResult, String> {
     if text.trim().is_empty() {
         return Err("No Nginx log text provided".into());
     }
-    let generation = app
-        .state::<AppState>()
+    let state = app.state();
+    let generation = state
         .nginx_generation
         .fetch_add(1, Ordering::AcqRel)
         .wrapping_add(1);
-    tauri::async_runtime::spawn_blocking(move || {
-        let started = Instant::now();
-        let state = app.state::<AppState>();
-        let context = Ingest::new(&options, &state, generation, true);
-        let mut progress = SharedProgress::new(Some(&app), text.len() as u64);
-        progress.nginx = Some(&context);
-        let shards = parse_slice(text.as_bytes(), &progress, available_parallelism());
-        context
-            .finish(shards, started)?
-            .ok_or_else(|| "No Nginx log text provided".into())
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    let started = Instant::now();
+    let context = Ingest::new(&options, state, generation, true);
+    let mut progress = SharedProgress::new(Some(&app), text.len() as u64);
+    progress.nginx = Some(&context);
+    let shards = parse_slice(text.as_bytes(), &progress, available_parallelism());
+    context
+        .finish(shards, started)?
+        .ok_or_else(|| "No Nginx log text provided".into())
 }
 
-#[tauri::command]
-pub fn cancel_nginx(state: State<'_, AppState>) -> bool {
+pub fn cancel_nginx(app: AppHandle) -> Result<bool, String> {
+    let state = app.state();
     state.nginx_generation.fetch_add(1, Ordering::AcqRel);
-    state.nginx_active.load(Ordering::Acquire)
+    Ok(state.nginx_active.load(Ordering::Acquire))
 }
 
-#[tauri::command]
-pub fn nginx_engine_active(state: State<'_, AppState>) -> bool {
-    state.nginx_active.load(Ordering::Acquire)
+pub fn nginx_engine_active(app: AppHandle) -> Result<bool, String> {
+    let state = app.state();
+    Ok(state.nginx_active.load(Ordering::Acquire))
 }
 
-#[tauri::command]
-pub async fn clear_nginx(app: tauri::AppHandle) -> Result<(), String> {
-    let generation = app
-        .state::<AppState>()
+pub fn clear_nginx(app: AppHandle) -> Result<(), String> {
+    let state = app.state();
+    let generation = state
         .nginx_generation
         .fetch_add(1, Ordering::AcqRel)
         .wrapping_add(1);
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let mut nginx = state.nginx.lock().unwrap();
-        if state.nginx_generation.load(Ordering::Acquire) == generation {
-            nginx.shards.clear();
-            state.nginx_active.store(false, Ordering::Release);
-        }
-    })
-    .await
-    .map_err(|error| error.to_string())
+    let mut nginx = state.nginx.lock().unwrap();
+    if state.nginx_generation.load(Ordering::Acquire) == generation {
+        nginx.shards.clear();
+        state.nginx_active.store(false, Ordering::Release);
+    }
+    Ok(())
 }

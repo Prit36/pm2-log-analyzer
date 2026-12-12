@@ -1,8 +1,6 @@
 import { ARCHIVE_EXTENSIONS } from "../utils/archiveFormats";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import { open } from "@tauri-apps/plugin-dialog";
-import { isTauri } from "../utils/platform";
+import { invoke, listenProgress, onPathsDropped } from "./desktop";
+import { isDesktop } from "../utils/platform";
 import { LATENCY_BIN_COUNT } from "../utils/latencyBins";
 import type { AggregatedResult, EndpointTimeline } from "../parser/types";
 import { analysisStore, workerParseOptions } from "../store/analysisStore";
@@ -14,8 +12,7 @@ import type { NginxFilters, NginxResult } from "../nginx/types";
 
 /**
  * Large results travel through the Rust loopback payload server instead of the
- * `invoke` response: WebView2's IPC custom protocol caps around 140MB/s, while
- * the localhost fetch moves the same bytes ~3x faster.
+ * `invoke` reply, whose JSON the window's thread has to copy and deliver.
  */
 type NativePayload = {
   url: string;
@@ -64,13 +61,6 @@ type NativeIngestResult = {
   files: NativeFileInfo[];
   total_bytes: number;
   parse_wall_ms: number;
-};
-
-type NativeProgressPayload = {
-  stage: string;
-  processed: number;
-  total: number;
-  percent: number;
 };
 
 /**
@@ -168,13 +158,11 @@ export async function parseNginxTextNative(text: string): Promise<void> {
   clearNginxAnalysis();
   setNginxParsing(true);
   setNginxProgress({ stage: "parsing", processed: 0, total: 100, percent: 0 });
-  let unlisten: (() => void) | null = null;
-  try {
-    unlisten = await listen<NativeProgressPayload>("native-progress", ({ payload }) => {
-      if (seq !== nginxRequestSeq) return;
-      setNginxProgress({ ...payload, stage: "parsing" });
-    });
+  const unlisten = listenProgress((progress) => {
     if (seq !== nginxRequestSeq) return;
+    setNginxProgress({ ...progress, stage: "parsing" });
+  });
+  try {
     const response = await invoke<NginxNativeResult>("ingest_nginx_text", {
       text,
       options: nginxStore.getState().filters,
@@ -210,7 +198,7 @@ export async function parseNginxTextNative(text: string): Promise<void> {
     setNginxError(error instanceof Error ? error.message : String(error));
     throw error;
   } finally {
-    unlisten?.();
+    unlisten();
   }
 }
 
@@ -241,7 +229,7 @@ export async function getNginxExportNative(options: NginxFilters): Promise<Nginx
 export async function clearNginxNative(): Promise<void> {
   ++nginxRequestSeq;
   nativeNginxActive = false;
-  if (isTauri()) await invoke("clear_nginx");
+  if (isDesktop()) await invoke("clear_nginx");
 }
 
 export async function cancelNginxNative(): Promise<void> {
@@ -249,7 +237,7 @@ export async function cancelNginxNative(): Promise<void> {
   const seq = ++nginxRequestSeq;
   setNginxParsing(false);
   setNginxProgress(null);
-  if (isTauri()) {
+  if (isDesktop()) {
     const active = await invoke<boolean>("cancel_nginx");
     if (seq !== nginxRequestSeq) return;
     nativeNginxActive = active;
@@ -258,24 +246,17 @@ export async function cancelNginxNative(): Promise<void> {
 }
 
 export async function pickNativeFiles(): Promise<string[] | null> {
-  if (!isTauri()) return null;
-  const selected = await open({
-    multiple: true,
-    filters: [
-      {
-        name: "Logs & Archives",
-        extensions: ["log", "txt", "json", ...ARCHIVE_EXTENSIONS, "bz2", "xz"],
-      },
-    ],
+  if (!isDesktop()) return null;
+  return invoke<string[] | null>("pick_paths", {
+    directory: false,
+    extensions: ["log", "txt", "json", ...ARCHIVE_EXTENSIONS, "bz2", "xz"],
   });
-  if (!selected) return null;
-  return Array.isArray(selected) ? selected : [selected];
 }
 
 export async function pickNativeDirectory(): Promise<string | null> {
-  if (!isTauri()) return null;
-  const selected = await open({ directory: true, multiple: false });
-  return Array.isArray(selected) ? (selected[0] ?? null) : selected;
+  if (!isDesktop()) return null;
+  const selected = await invoke<string[] | null>("pick_paths", { directory: true, extensions: [] });
+  return selected?.[0] ?? null;
 }
 
 export async function reaggregatePm2Native(): Promise<void> {
@@ -339,7 +320,7 @@ export async function reaggregateMongoNative(): Promise<void> {
 export async function clearNative(): Promise<void> {
   nativePm2Active = false;
   nativeMongoActive = false;
-  if (!isTauri()) return;
+  if (!isDesktop()) return;
   await invoke("clear_engine");
 }
 
@@ -400,31 +381,24 @@ export async function handleNativePathsUpload(
   setNginxError(null);
   setNginxProgress({ stage: "reading", processed: 0, total: 100, percent: 0 });
 
-  let unlisten: (() => void) | null = null;
+  const unlisten = listenProgress((progress) => {
+    const stage: "complete" | "reading" | "parsing" =
+      progress.stage === "complete"
+        ? "complete"
+        : progress.stage === "reading"
+          ? "reading"
+          : "parsing";
+    const payload = {
+      stage,
+      processed: progress.processed,
+      total: progress.total,
+      percent: progress.percent,
+    };
+    setPm2Progress(payload);
+    setMongoProgress(payload);
+    if (nginxSeq === nginxRequestSeq) setNginxProgress(payload);
+  });
   try {
-    unlisten = await listen<NativeProgressPayload>("native-progress", (event) => {
-      const stage: "complete" | "reading" | "parsing" =
-        event.payload.stage === "complete"
-          ? "complete"
-          : event.payload.stage === "reading"
-            ? "reading"
-            : "parsing";
-      const payload = {
-        stage,
-        processed: event.payload.processed,
-        total: event.payload.total,
-        percent: event.payload.percent,
-      };
-      setPm2Progress(payload);
-      setMongoProgress(payload);
-      if (nginxSeq === nginxRequestSeq) setNginxProgress(payload);
-    });
-    if (nginxSeq !== nginxRequestSeq) {
-      setPm2Parsing(false);
-      setMongoParsing(false);
-      return;
-    }
-
     const t0 = performance.now();
     const res = await invoke<NativeIngestResult>("ingest_native_files", {
       paths,
@@ -612,27 +586,18 @@ export async function handleNativePathsUpload(
     showPm2Toast(message);
     throw err;
   } finally {
-    if (unlisten) unlisten();
+    unlisten();
   }
 }
 
-if (isTauri()) {
-  import("@tauri-apps/api/window")
-    .then(({ getCurrentWindow }) => {
-      void getCurrentWindow().onDragDropEvent((event) => {
-        if (event.payload.type === "drop") {
-          const paths = event.payload.paths;
-          if (paths && paths.length > 0) {
-            void handleNativePathsUpload(paths, "replace");
-          }
-        }
-      });
-    })
-    .catch(() => {});
+if (isDesktop()) {
+  onPathsDropped((paths) => {
+    if (paths.length > 0) void handleNativePathsUpload(paths, "replace");
+  });
 }
 
-// Automation hook for scripts/bench/bench_native_tauri.mjs. It is inert unless the
+// Automation hook for scripts/bench/bench_native.mjs. It is inert unless the
 // benchmark harness opts in via localStorage, so normal runs never see it.
-if (isTauri() && localStorage.getItem("pm2-native-bench") === "1") {
+if (isDesktop() && localStorage.getItem("pm2-native-bench") === "1") {
   window.__nativeUpload = (paths: string[]) => handleNativePathsUpload(paths, "replace");
 }

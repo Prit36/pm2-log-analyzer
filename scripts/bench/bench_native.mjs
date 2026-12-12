@@ -1,11 +1,11 @@
 /**
- * Benchmark the Tauri native pipeline end-to-end: upload -> first painted UI.
+ * Benchmark the native desktop pipeline end-to-end: upload -> first painted UI.
  *
  * Usage:
- *   node scripts/bench/bench_native_tauri.mjs [logfile] [--runs N] [--port 9222] [--exe PATH] [--keep-open]
+ *   node scripts/bench/bench_native.mjs [logfile] [--runs N] [--port 9222] [--exe PATH] [--keep-open]
  *
  * Prerequisites:
- *   pnpm tauri build --no-bundle        # optimized app at src-tauri/target/release/app.exe
+ *   pnpm build:exe        # optimized app at desktop/target/release/app.exe
  *
  * How it works: launches (or reuses) the release app with WebView2 remote debugging,
  * opts the app into its benchmark hook via localStorage, then drives the exact same
@@ -35,7 +35,7 @@ const has = (name) => {
 const filePath = resolve(args[0] ?? "test_data/api-out-5gb.log");
 const runs = Number(flag("runs") ?? 3);
 const port = Number(flag("port") ?? 9222);
-const exePath = resolve(flag("exe") ?? "src-tauri/target/release/app.exe");
+const exePath = resolve(flag("exe") ?? "desktop/target/release/app.exe");
 const keepOpen = has("keep-open");
 const fileBytes = statSync(filePath).size;
 
@@ -114,7 +114,7 @@ async function launchApp() {
   }
   log(`launching ${exePath}`);
   const child = spawn(exePath, [], {
-    cwd: resolve("src-tauri"),
+    cwd: resolve("desktop"),
     env: {
       ...process.env,
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
@@ -236,7 +236,7 @@ try {
   }
   const hook = await cdp.eval(`typeof window.__nativeUpload`);
   if (hook !== "function")
-    throw new Error("benchmark hook not installed (rebuild with pnpm tauri build --no-bundle)");
+    throw new Error("benchmark hook not installed (rebuild with pnpm build:exe)");
 
   log(`file: ${filePath} (${(fileBytes / 1024 / 1024).toFixed(1)} MB), runs: ${runs}`);
   const results = [];
@@ -283,7 +283,7 @@ try {
   const min = (key) => Math.min(...results.map((r) => r[key]));
   const best = min("uiReadyMs");
   const output = {
-    method: "tauri-native",
+    method: "desktop-native",
     app: exePath,
     file: filePath,
     fileMB: fileBytes / (1024 * 1024),

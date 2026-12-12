@@ -7,17 +7,18 @@ mod finalize;
 mod payload;
 mod par_inflate;
 mod nginx;
+mod shell;
 
 use classifier::LogCategory;
 use memmap2::MmapOptions;
 use rayon::prelude::*;
+use shell::AppHandle;
 use std::borrow::Cow;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
-use tauri::{Emitter, Manager, State};
 
 const LINE_EXTEND: usize = 256 * 1024;
 const MAX_ARCHIVE_DEPTH: usize = 8;
@@ -235,14 +236,14 @@ fn is_supported_folder_file(path: &Path) -> bool {
 
 /// Emit a `native-progress` event, when a window is attached.
 fn emit_progress(
-    app: Option<&tauri::AppHandle>,
+    app: Option<&AppHandle>,
     stage: &str,
     processed: usize,
     total: usize,
     percent: u32,
 ) {
     if let Some(app) = app {
-        let _ = app.emit(
+        app.emit(
             "native-progress",
             ProgressPayload {
                 stage: stage.to_string(),
@@ -259,7 +260,7 @@ fn emit_progress(
 /// restarting on each stage.
 struct SharedProgress<'a> {
     archive_count: usize,
-    app: Option<&'a tauri::AppHandle>,
+    app: Option<&'a AppHandle>,
     done: AtomicU64,
     total: u64,
     nginx: Option<&'a nginx::Ingest<'a>>,
@@ -267,7 +268,7 @@ struct SharedProgress<'a> {
 }
 
 impl<'a> SharedProgress<'a> {
-    fn new(app: Option<&'a tauri::AppHandle>, total: u64) -> Self {
+    fn new(app: Option<&'a AppHandle>, total: u64) -> Self {
         Self {
             app,
             done: AtomicU64::new(0),
@@ -401,7 +402,7 @@ impl DuplicateFilter {
 /// Recursively expands all paths (files, directories, zip, gzip) into classified [`LogSourceItem`]s.
 fn expand_log_sources(
     paths: &[String],
-    app_handle: Option<&tauri::AppHandle>,
+    app_handle: Option<&AppHandle>,
 ) -> Result<Vec<LogSourceItem>, String> {
     let file_paths = collect_candidate_paths(paths);
     if file_paths.is_empty() {
@@ -437,7 +438,7 @@ fn collect_candidate_paths(paths: &[String]) -> Vec<PathBuf> {
 }
 
 /// Report how far the file scan has come.
-fn report_read_progress(app_handle: Option<&tauri::AppHandle>, done: usize, total: usize) {
+fn report_read_progress(app_handle: Option<&AppHandle>, done: usize, total: usize) {
     emit_progress(
         app_handle,
         "reading",
@@ -525,7 +526,7 @@ fn expand_archive_bytes(
     }
     if data.starts_with(b"PK\x03\x04") {
         if depth >= MAX_ARCHIVE_DEPTH {
-            log::warn!("Skipping archive nested deeper than {MAX_ARCHIVE_DEPTH}: '{path}'");
+            eprintln!("Skipping archive nested deeper than {MAX_ARCHIVE_DEPTH}: '{path}'");
             return Vec::new();
         }
         return expand_zip_bytes(data.as_ref(), path, depth);
@@ -533,12 +534,12 @@ fn expand_archive_bytes(
 
     if data.starts_with(b"\x1f\x8b") {
         if depth >= MAX_ARCHIVE_DEPTH {
-            log::warn!("Skipping archive nested deeper than {MAX_ARCHIVE_DEPTH}: '{path}'");
+            eprintln!("Skipping archive nested deeper than {MAX_ARCHIVE_DEPTH}: '{path}'");
             return Vec::new();
         }
         let mut output = Vec::new();
         if let Err(error) = archive::decompress_gzip(&data, &mut output) {
-            log::warn!("Failed to decompress GZIP '{path}': {error}");
+            eprintln!("Failed to decompress GZIP '{path}': {error}");
             return Vec::new();
         }
         let clean_name = name.strip_suffix(".gz").unwrap_or(name);
@@ -570,7 +571,7 @@ fn expand_extended_archive(
     depth: usize,
 ) -> Vec<LogSourceItem> {
     if depth >= MAX_ARCHIVE_DEPTH {
-        log::warn!("Skipping archive nested deeper than {MAX_ARCHIVE_DEPTH}: '{path}'");
+        eprintln!("Skipping archive nested deeper than {MAX_ARCHIVE_DEPTH}: '{path}'");
         return Vec::new();
     }
     let mut items = Vec::new();
@@ -578,7 +579,7 @@ fn expand_extended_archive(
         let entry_path = format!("{path}/{entry_name}");
         items.extend(expand_archive_bytes(entry_name, &entry_path, content, depth + 1));
     }) {
-        log::warn!("Failed to read archive '{path}': {error}");
+        eprintln!("Failed to read archive '{path}': {error}");
         return Vec::new();
     }
     items
@@ -589,7 +590,7 @@ fn expand_zip_bytes(data: &[u8], archive_path: &str, depth: usize) -> Vec<LogSou
     let entries = match archive::parse_zip_entries(data) {
         Ok(entries) => entries,
         Err(error) => {
-            log::warn!("Failed to parse ZIP archive '{archive_path}': {error}");
+            eprintln!("Failed to parse ZIP archive '{archive_path}': {error}");
             return Vec::new();
         }
     };
@@ -638,7 +639,7 @@ struct ShardTaskRef<'a> {
 pub fn parse_pm2_files_internal(
     paths: &[String],
     options: &Pm2ParseOptions,
-    app_handle: Option<&tauri::AppHandle>,
+    app_handle: Option<&AppHandle>,
 ) -> Result<(Vec<pm2_core::Pm2Engine>, Pm2ParseResult), String> {
     if paths.is_empty() {
         return Err("No file paths provided".into());
@@ -675,7 +676,7 @@ pub fn parse_pm2_files_internal(
 fn parse_pm2_raw_mmaps(
     mmaps_with_paths: Vec<(String, memmap2::Mmap)>,
     options: &Pm2ParseOptions,
-    app_handle: Option<&tauri::AppHandle>,
+    app_handle: Option<&AppHandle>,
 ) -> Result<(Vec<pm2_core::Pm2Engine>, Pm2ParseResult), String> {
     let started = Instant::now();
     let files = mmaps_with_paths
@@ -714,7 +715,7 @@ fn parse_pm2_mmap_shards(
     mmaps: &[memmap2::Mmap],
     ranges: &[ShardRange],
     options: &Pm2ShardOptions,
-    app_handle: Option<&tauri::AppHandle>,
+    app_handle: Option<&AppHandle>,
     completed_bytes: &AtomicU64,
     total_bytes: u64,
 ) -> (Vec<pm2_core::Pm2Engine>, Vec<pm2_core::DecodedPartial>) {
@@ -786,7 +787,7 @@ fn advance_progress(
     completed: &AtomicU64,
     task_bytes: u64,
     total_bytes: u64,
-    app_handle: Option<&tauri::AppHandle>,
+    app_handle: Option<&AppHandle>,
 ) {
     let Some(app) = app_handle else {
         return;
@@ -902,7 +903,7 @@ fn mongo_shard_plan(file_size: usize, cpus: usize) -> Vec<(usize, usize)> {
 fn parse_mongo_raw_mmaps(
     mmaps_with_paths: Vec<(String, memmap2::Mmap)>,
     options: &MongoFilterOptions,
-    app_handle: Option<&tauri::AppHandle>,
+    app_handle: Option<&AppHandle>,
     existing_engine: Option<mongo_core::MongoEngine>,
 ) -> Result<(mongo_core::MongoEngine, MongoParseResult), String> {
     let started = Instant::now();
@@ -938,7 +939,7 @@ fn parse_mongo_raw_mmaps(
 fn parse_mongo_mmap_shards(
     mmaps: &[memmap2::Mmap],
     ranges: &[ShardRange],
-    app_handle: Option<&tauri::AppHandle>,
+    app_handle: Option<&AppHandle>,
     completed_bytes: &AtomicU64,
     total_bytes: u64,
 ) -> Vec<mongo_core::MongoEngine> {
@@ -962,7 +963,7 @@ fn parse_mongo_mmap_shards(
 fn parse_pm2_items(
     items: Vec<LogSourceItem>,
     options: &Pm2ParseOptions,
-    app_handle: Option<&tauri::AppHandle>,
+    app_handle: Option<&AppHandle>,
     shared_progress: Option<&SharedProgress>,
 ) -> Result<(Vec<pm2_core::Pm2Engine>, Pm2ParseResult), String> {
     let started = Instant::now();
@@ -1051,7 +1052,7 @@ fn parse_pm2_item_shards(
 pub fn parse_mongo_files_internal(
     paths: &[String],
     options: &MongoFilterOptions,
-    app_handle: Option<&tauri::AppHandle>,
+    app_handle: Option<&AppHandle>,
 ) -> Result<(mongo_core::MongoEngine, MongoParseResult), String> {
     if paths.is_empty() {
         return Err("No file paths provided".into());
@@ -1087,7 +1088,7 @@ pub fn parse_mongo_files_internal(
 fn parse_mongo_items(
     items: Vec<LogSourceItem>,
     options: &MongoFilterOptions,
-    app_handle: Option<&tauri::AppHandle>,
+    app_handle: Option<&AppHandle>,
     existing_engine: Option<mongo_core::MongoEngine>,
     shared_progress: Option<&SharedProgress>,
 ) -> Result<(mongo_core::MongoEngine, MongoParseResult), String> {
@@ -1171,7 +1172,7 @@ fn parse_mongo_item_shards(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "the entry points thread the Tauri app handle and engine state straight through"
+    reason = "the entry points thread the app handle and engine state straight through"
 )]
 fn ingest_single_zip(
     zip_path: &str,
@@ -1179,7 +1180,7 @@ fn ingest_single_zip(
     pm2_options: &Pm2ParseOptions,
     mongo_options: &MongoFilterOptions,
     upload_mode: Option<&str>,
-    app_handle: Option<&tauri::AppHandle>,
+    app_handle: Option<&AppHandle>,
     state: &AppState,
     t0: Instant,
     nginx_context: &nginx::Ingest<'_>,
@@ -1278,7 +1279,7 @@ fn finish_zip_ingest(
     mongo_outcome: Option<ZipMongoOutcome>,
     pm2_options: &Pm2ParseOptions,
     upload_mode: Option<&str>,
-    app_handle: Option<&tauri::AppHandle>,
+    app_handle: Option<&AppHandle>,
     t0: Instant,
 ) -> Result<NativeIngestResult, String> {
     let mut files = Vec::new();
@@ -1460,7 +1461,7 @@ fn ingest_zip_pm2(
     entries: Vec<archive::ZipEntryMeta>,
     extra: Vec<LogSourceItem>,
     options: &Pm2ParseOptions,
-    app_handle: Option<&tauri::AppHandle>,
+    app_handle: Option<&AppHandle>,
     progress: &SharedProgress<'_>,
 ) -> Result<Option<ZipPm2Outcome>, String> {
     if entries.is_empty() && extra.is_empty() {
@@ -1492,7 +1493,7 @@ fn ingest_zip_mongo(
     extra: Vec<LogSourceItem>,
     options: &MongoFilterOptions,
     upload_mode: Option<&str>,
-    app_handle: Option<&tauri::AppHandle>,
+    app_handle: Option<&AppHandle>,
     progress: &SharedProgress<'_>,
     state: &AppState,
 ) -> Result<Option<ZipMongoOutcome>, String> {
@@ -1697,7 +1698,7 @@ fn pipeline_archive_bytes(
     }
     if data.starts_with(b"PK\x03\x04") {
         if depth >= MAX_ARCHIVE_DEPTH {
-            log::warn!("Skipping archive nested deeper than {MAX_ARCHIVE_DEPTH}: '{path}'");
+            eprintln!("Skipping archive nested deeper than {MAX_ARCHIVE_DEPTH}: '{path}'");
             return IngestPipelineOutcome::default();
         }
         return pipeline_zip_bytes(&data, path, depth, shard_options, progress, cpus);
@@ -1705,7 +1706,7 @@ fn pipeline_archive_bytes(
 
     if data.starts_with(b"\x1f\x8b") {
         if depth >= MAX_ARCHIVE_DEPTH {
-            log::warn!("Skipping archive nested deeper than {MAX_ARCHIVE_DEPTH}: '{path}'");
+            eprintln!("Skipping archive nested deeper than {MAX_ARCHIVE_DEPTH}: '{path}'");
             return IngestPipelineOutcome::default();
         }
         let trailer = archive::gzip_trailer(&data);
@@ -1730,7 +1731,7 @@ fn pipeline_archive_bytes(
         }
         let mut output = Vec::new();
         if let Err(error) = archive::decompress_gzip(&data, &mut output) {
-            log::warn!("Failed to decompress GZIP '{path}': {error}");
+            eprintln!("Failed to decompress GZIP '{path}': {error}");
             return IngestPipelineOutcome {
                 archive_errors: vec![format!("Failed to decompress GZIP '{path}': {error}")],
                 ..IngestPipelineOutcome::default()
@@ -1759,7 +1760,7 @@ fn pipeline_extended_archive(
     cpus: usize,
 ) -> IngestPipelineOutcome {
     if depth >= MAX_ARCHIVE_DEPTH {
-        log::warn!("Skipping archive nested deeper than {MAX_ARCHIVE_DEPTH}: '{path}'");
+        eprintln!("Skipping archive nested deeper than {MAX_ARCHIVE_DEPTH}: '{path}'");
         return IngestPipelineOutcome::default();
     }
     // Plain TAR entries are already borrowed directly from the mmap. Compressed
@@ -1780,7 +1781,7 @@ fn pipeline_extended_archive(
             entry_name, &entry_path, content, depth + 1, shard_options, progress, cpus,
         ));
     }) {
-        log::warn!("Failed to read archive '{path}': {error}");
+        eprintln!("Failed to read archive '{path}': {error}");
         return IngestPipelineOutcome {
             archive_errors: vec![format!("Failed to read archive '{path}': {error}")],
             ..IngestPipelineOutcome::default()
@@ -1800,7 +1801,7 @@ fn pipeline_zip_bytes(
     let entries = match archive::parse_zip_entries(zip_bytes) {
         Ok(entries) => entries,
         Err(error) => {
-            log::warn!("Failed to parse ZIP archive '{archive_path}': {error}");
+            eprintln!("Failed to parse ZIP archive '{archive_path}': {error}");
             return IngestPipelineOutcome::default();
         }
     };
@@ -1894,7 +1895,7 @@ pub fn ingest_native_internal(
     nginx_options: &nginx_core::Filters,
     nginx_generation: u64,
     upload_mode: Option<&str>,
-    app_handle: Option<&tauri::AppHandle>,
+    app_handle: Option<&AppHandle>,
     state: &AppState,
 ) -> Result<NativeIngestResult, String> {
     let t0 = Instant::now();
@@ -2061,7 +2062,7 @@ fn ingest_single_file(
     pm2_options: &Pm2ParseOptions,
     mongo_options: &MongoFilterOptions,
     upload_mode: Option<&str>,
-    app_handle: Option<&tauri::AppHandle>,
+    app_handle: Option<&AppHandle>,
     state: &AppState,
     t0: Instant,
     nginx_context: &nginx::Ingest<'_>,
@@ -2133,7 +2134,7 @@ fn ingest_raw_file(
     pm2_options: &Pm2ParseOptions,
     mongo_options: &MongoFilterOptions,
     upload_mode: Option<&str>,
-    app_handle: Option<&tauri::AppHandle>,
+    app_handle: Option<&AppHandle>,
     state: &AppState,
     t0: Instant,
     nginx_context: &nginx::Ingest<'_>,
@@ -2201,7 +2202,7 @@ fn ingest_single_mongo_file(
     mmap: memmap2::Mmap,
     options: &MongoFilterOptions,
     upload_mode: Option<&str>,
-    app_handle: Option<&tauri::AppHandle>,
+    app_handle: Option<&AppHandle>,
     state: &AppState,
     t0: Instant,
 ) -> Result<NativeIngestResult, String> {
@@ -2240,7 +2241,7 @@ fn ingest_single_pm2_file(
     mmap: memmap2::Mmap,
     options: &Pm2ParseOptions,
     upload_mode: Option<&str>,
-    app_handle: Option<&tauri::AppHandle>,
+    app_handle: Option<&AppHandle>,
     state: &AppState,
     t0: Instant,
 ) -> Result<NativeIngestResult, String> {
@@ -2314,12 +2315,13 @@ fn store_pm2_shards(
     })
 }
 
-#[tauri::command]
-fn clear_engine(state: State<'_, AppState>) {
+fn clear_engine(app: AppHandle) -> Result<(), String> {
+    let state = app.state();
     let mut pm2 = state.pm2_shards.lock().unwrap();
     pm2.clear();
     let mut mongo = state.mongo.lock().unwrap();
     *mongo = None;
+    Ok(())
 }
 
 /// Worker stacks must survive rayon's nested-wait execution: a worker that
@@ -2335,172 +2337,113 @@ fn configure_rayon_pool() {
         .build_global();
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-#[tauri::command]
-async fn parse_pm2_files(
+fn parse_pm2_files(
     paths: Vec<String>,
     options: Pm2ParseOptions,
-    app: tauri::AppHandle,
+    app: AppHandle,
 ) -> Result<Pm2ParseResult, String> {
-    let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || -> Result<Pm2ParseResult, String> {
-        let (shards, res) = parse_pm2_files_internal(&paths, &options, Some(&handle))?;
-        let state = handle.state::<AppState>();
-        *state.pm2_shards.lock().unwrap() = shards;
-        Ok(res)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    let (shards, res) = parse_pm2_files_internal(&paths, &options, Some(&app))?;
+    let state = app.state();
+    *state.pm2_shards.lock().unwrap() = shards;
+    Ok(res)
 }
 
-#[tauri::command]
-async fn reaggregate_pm2(
+fn reaggregate_pm2(
     options: Pm2ParseOptions,
-    app: tauri::AppHandle,
+    app: AppHandle,
 ) -> Result<Pm2ReaggResult, String> {
-    let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || -> Result<Pm2ReaggResult, String> {
-        let t0 = Instant::now();
-        let state = handle.state::<AppState>();
-        let mut lock = state.pm2_shards.lock().unwrap();
-        if lock.is_empty() {
-            return Err("PM2 engine is not initialized".into());
-        }
-        let json = finalize::finalize_pm2(lock.as_mut_slice(), &options)?;
-        Ok(Pm2ReaggResult {
-            payload: publish_payload(json),
-            reagg_wall_ms: t0.elapsed().as_millis() as u64,
-        })
+    let t0 = Instant::now();
+    let state = app.state();
+    let mut lock = state.pm2_shards.lock().unwrap();
+    if lock.is_empty() {
+        return Err("PM2 engine is not initialized".into());
+    }
+    let json = finalize::finalize_pm2(lock.as_mut_slice(), &options)?;
+    Ok(Pm2ReaggResult {
+        payload: publish_payload(json),
+        reagg_wall_ms: t0.elapsed().as_millis() as u64,
     })
-    .await
-    .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
-async fn pm2_endpoint_timeline(
+fn pm2_endpoint_timeline(
     options: Pm2ParseOptions,
     method: String,
     path: String,
-    app: tauri::AppHandle,
+    app: AppHandle,
 ) -> Result<finalize::EndpointTimeline, String> {
-    let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || -> Result<finalize::EndpointTimeline, String> {
-        let state = handle.state::<AppState>();
-        let mut lock = state.pm2_shards.lock().unwrap();
-        if lock.is_empty() {
-            return Err("PM2 engine is not initialized".into());
-        }
-        finalize::endpoint_timeline(lock.as_mut_slice(), &options, &method, &path)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    let state = app.state();
+    let mut lock = state.pm2_shards.lock().unwrap();
+    if lock.is_empty() {
+        return Err("PM2 engine is not initialized".into());
+    }
+    finalize::endpoint_timeline(lock.as_mut_slice(), &options, &method, &path)
 }
 
-#[tauri::command]
-async fn parse_mongo_files(
+fn parse_mongo_files(
     paths: Vec<String>,
     options: MongoFilterOptions,
-    app: tauri::AppHandle,
+    app: AppHandle,
 ) -> Result<MongoParseResult, String> {
-    let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || -> Result<MongoParseResult, String> {
-        let (engine, res) = parse_mongo_files_internal(&paths, &options, Some(&handle))?;
-        let state = handle.state::<AppState>();
-        *state.mongo.lock().unwrap() = Some(engine);
-        Ok(res)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    let (engine, res) = parse_mongo_files_internal(&paths, &options, Some(&app))?;
+    let state = app.state();
+    *state.mongo.lock().unwrap() = Some(engine);
+    Ok(res)
 }
 
-#[tauri::command]
-async fn reaggregate_mongo(
+fn reaggregate_mongo(
     options: MongoFilterOptions,
-    app: tauri::AppHandle,
+    app: AppHandle,
 ) -> Result<MongoReaggResult, String> {
-    let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || -> Result<MongoReaggResult, String> {
-        let t0 = Instant::now();
-        let state = handle.state::<AppState>();
-        let lock = state.mongo.lock().unwrap();
-        let engine = lock.as_ref().ok_or("MongoDB engine is not initialized")?;
+    let t0 = Instant::now();
+    let state = app.state();
+    let lock = state.mongo.lock().unwrap();
+    let engine = lock.as_ref().ok_or("MongoDB engine is not initialized")?;
 
-        let json = engine.reaggregate(
-            options.op.as_deref().unwrap_or("all"),
-            options.plan_filter.unwrap_or(0),
-            options.min_duration_ms.unwrap_or(0),
-            options.collection.as_deref().unwrap_or("all"),
-            options.search_query.as_deref().unwrap_or(""),
-            options.high_scan_ratio_only.unwrap_or(false),
-            options.user.as_deref().unwrap_or("all"),
-        );
-        Ok(MongoReaggResult {
-            payload: publish_payload(json),
-            reagg_wall_ms: t0.elapsed().as_millis() as u64,
-        })
+    let json = engine.reaggregate(
+        options.op.as_deref().unwrap_or("all"),
+        options.plan_filter.unwrap_or(0),
+        options.min_duration_ms.unwrap_or(0),
+        options.collection.as_deref().unwrap_or("all"),
+        options.search_query.as_deref().unwrap_or(""),
+        options.high_scan_ratio_only.unwrap_or(false),
+        options.user.as_deref().unwrap_or("all"),
+    );
+    Ok(MongoReaggResult {
+        payload: publish_payload(json),
+        reagg_wall_ms: t0.elapsed().as_millis() as u64,
     })
-    .await
-    .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
-async fn ingest_native_files(
+fn ingest_native_files(
     paths: Vec<String>,
     pm2_options: Pm2ParseOptions,
     mongo_options: MongoFilterOptions,
     nginx_options: Option<nginx_core::Filters>,
     upload_mode: Option<String>,
-    app: tauri::AppHandle,
+    app: AppHandle,
 ) -> Result<NativeIngestResult, String> {
-    let handle = app.clone();
-    let generation = {
-        let state = app.state::<AppState>();
-        state.nginx_generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
-    };
-    tauri::async_runtime::spawn_blocking(move || -> Result<NativeIngestResult, String> {
-        let state = handle.state::<AppState>();
-        ingest_native_internal(
-            &paths,
-            &pm2_options,
-            &mongo_options,
-            &nginx_options.unwrap_or_default(),
-            generation,
-            upload_mode.as_deref(),
-            Some(&handle),
-            &state,
-        )
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    let state = app.state();
+    let generation = state.nginx_generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+    ingest_native_internal(
+        &paths,
+        &pm2_options,
+        &mongo_options,
+        &nginx_options.unwrap_or_default(),
+        generation,
+        upload_mode.as_deref(),
+        Some(&app),
+        state,
+    )
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     configure_rayon_pool();
     ensure_payload_server();
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .manage(AppState {
-            pm2_shards: Mutex::new(Vec::new()),
-            mongo: Mutex::new(None),
-            nginx: Mutex::new(nginx::NginxState::default()),
-            nginx_generation: AtomicU64::new(0),
-            nginx_active: std::sync::atomic::AtomicBool::new(false),
-        })
-        .invoke_handler(tauri::generate_handler![
-            parse_pm2_files,
-            reaggregate_pm2,
-            pm2_endpoint_timeline,
-            parse_mongo_files,
-            reaggregate_mongo,
-            ingest_native_files,
-            clear_engine,
-            nginx::reaggregate_nginx,
-            nginx::ingest_nginx_text,
-            nginx::clear_nginx,
-            nginx::cancel_nginx,
-            nginx::nginx_engine_active,
-        ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+    shell::run(AppState {
+        pm2_shards: Mutex::new(Vec::new()),
+        mongo: Mutex::new(None),
+        nginx: Mutex::new(nginx::NginxState::default()),
+        nginx_generation: AtomicU64::new(0),
+        nginx_active: std::sync::atomic::AtomicBool::new(false),
+    });
 }

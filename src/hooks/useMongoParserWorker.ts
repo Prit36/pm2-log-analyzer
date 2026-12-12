@@ -1,7 +1,7 @@
 import type { MongoWorkerMessage, MongoWorkerResponse } from "../workers/mongoParserWorker";
 import MongoParserWorker from "../workers/mongoParserWorker.ts?worker";
 import { mongoStore } from "../store/mongoStore";
-import { isTauri } from "../utils/platform";
+import { isDesktop } from "../utils/platform";
 import { whenIdle } from "../utils/idle";
 import { clearNative, isNativeMongoActive, reaggregateMongoNative } from "../services/nativeBridge";
 
@@ -287,7 +287,7 @@ export async function parseMongoText(text: string): Promise<void> {
 
 export async function reaggregateMongo(): Promise<void> {
   const t0 = performance.now();
-  if (isTauri() && isNativeMongoActive()) {
+  if (isDesktop() && isNativeMongoActive()) {
     await reaggregateMongoNative();
   } else {
     const filters = mongoStore.getState().filters;
@@ -310,7 +310,7 @@ export function cancelMongo(): void {
 }
 
 export function clearMongo(): void {
-  if (isTauri() && isNativeMongoActive()) {
+  if (isDesktop() && isNativeMongoActive()) {
     void clearNative();
   }
   worker?.postMessage({ type: "CLEAR" } satisfies MongoWorkerMessage);
@@ -318,5 +318,5 @@ export function clearMongo(): void {
 }
 
 // Prewarm after first paint so the worker script fetch and Wasm compile stay off the load
-// path. Tauri parses natively, so its workers are created only if a browser path needs them.
-if (!isTauri()) whenIdle(() => getOrCreateMongoWorker());
+// path. The desktop app parses natively, so its workers are created only if a browser path needs them.
+if (!isDesktop()) whenIdle(() => getOrCreateMongoWorker());

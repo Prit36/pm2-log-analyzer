@@ -5,7 +5,7 @@ import { nginxStore } from "../../store/nginxStore";
 import { cancel as cancelPm2, clear as clearPm2, parseText } from "../../hooks/useParserWorker";
 import { cancelMongo, clearMongo, parseMongoText } from "../../hooks/useMongoParserWorker";
 import { cancelNginx, clearNginx, parseNginxText } from "../../hooks/useNginxParserWorker";
-import { isTauri } from "../../utils/platform";
+import { isDesktop } from "../../utils/platform";
 import {
   handleNativePathsUpload,
   pickNativeDirectory,
@@ -15,9 +15,9 @@ import { formatBytes } from "../../utils/format";
 import { whenIdle } from "../../utils/idle";
 
 // The browser upload pipeline (and its extraction worker pool) loads on demand; on the web
-// it is fetched at idle so a drop never waits for it. Tauri ingests natively and never needs it.
+// it is fetched at idle so a drop never waits for it. The desktop app ingests natively and never needs it.
 const loadUploader = () => import("../../utils/zipExtractor");
-if (!isTauri()) whenIdle(() => void loadUploader());
+if (!isDesktop()) whenIdle(() => void loadUploader());
 
 export type UploadMode = "replace" | "append";
 
@@ -81,7 +81,7 @@ export function bindFolderInput(el: HTMLInputElement | null) {
 }
 
 export function chooseFiles(mode: UploadMode, folder = false) {
-  if (isTauri()) {
+  if (isDesktop()) {
     void (async () => {
       try {
         const picked = folder ? await pickNativeDirectory() : await pickNativeFiles();

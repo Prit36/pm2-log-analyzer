@@ -109,7 +109,7 @@ impl MongoEngine {
 // Native Rust methods (not exposed to JavaScript via wasm-bindgen glue to prevent slow JS copies)
 impl MongoEngine {
     /// Parse shard slice [shard_start..shard_end] with lookahead up to MONGO_LINE_EXTEND.
-    /// Used natively by Tauri desktop worker threads with zero-copy memory-mapped slices.
+    /// Used natively by the desktop app's worker threads with zero-copy memory-mapped slices.
     pub fn parse_shard(
         &mut self,
         slice: &[u8],
@@ -125,7 +125,7 @@ impl MongoEngine {
         )
     }
 
-    /// Feed a byte slice directly. Used natively by Tauri desktop with memory-mapped slices.
+    /// Feed a byte slice directly. Used natively by the desktop app with memory-mapped slices.
     pub fn feed_slice(&mut self, data: &[u8]) -> u32 {
         self.inner.feed_slice(data)
     }

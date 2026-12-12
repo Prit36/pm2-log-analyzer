@@ -51,8 +51,7 @@ wasm/nginx-core/target/
 wasm/zip-core/target/
 wasm/rar-core/target/
 wasm/xlsx-core/target/
-src-tauri/target/
-src-tauri/gen/
+desktop/target/
 
 # Package manager (optional - lock files are often committed)
 # pnpm-lock.yaml

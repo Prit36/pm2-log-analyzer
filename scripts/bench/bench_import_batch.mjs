@@ -429,7 +429,7 @@ async function runBrowser() {
 }
 
 async function runNative(portStart) {
-  const exePath = resolve("src-tauri/target/release/app.exe");
+  const exePath = resolve("desktop/target/release/app.exe");
   if (!existsSync(exePath)) throw new Error(`Native app not found: ${exePath}`);
   const port = await freePort(portStart);
   const env = {
@@ -439,12 +439,12 @@ async function runNative(portStart) {
       process.env.WEBVIEW2_USER_DATA_FOLDER || resolve(tmpdir(), `bench_wv2_${port}`),
   };
   const child = spawn(exePath, [], {
-    cwd: resolve("src-tauri"),
+    cwd: resolve("desktop"),
     env,
     stdio: "ignore",
   });
   const appPid = child.pid;
-  if (!appPid) throw new Error("Failed to launch the Tauri app");
+  if (!appPid) throw new Error("Failed to launch the desktop app");
 
   let cdp;
   let rssSampler;
@@ -548,8 +548,8 @@ if (!options.skipBuild) {
     execSync("pnpm run build", { stdio: "inherit" });
   }
   if (targets.includes("native")) {
-    log("building Tauri app");
-    execSync("pnpm tauri:build:exe", { stdio: "inherit" });
+    log("building desktop app");
+    execSync("pnpm build:exe", { stdio: "inherit" });
   }
 }
 

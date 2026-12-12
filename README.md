@@ -15,8 +15,8 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
    - Rust engines compiled to WebAssembly with SIMD128, relaxed-simd, and Binaryen `wasm-opt -O3`.
    - Multi-threaded Web Worker architecture with zero-copy transferable `ArrayBuffer` pipelines.
    - Cross-Origin Isolation (COOP/COEP) enabled.
-2. **Native Desktop Application (Tauri v2 + Rust)**:
-   - Standalone desktop shell running native Rust cores directly on the host OS.
+2. **Native Desktop Application (Windows, Rust + WebView2)**:
+   - One executable: a Win32 window (`desktop/src/shell.rs`) that shows the UI in the system WebView2 runtime and runs the native Rust cores. No app framework.
    - Memory-mapped file I/O (`mmap`) with Rayon multi-threading (up to 16 CPU shards).
    - High-throughput entry decompression: large GZIP members and ZIP entries inflate on all cores (`par_inflate.rs`, rapidgzip-style block search with 32 KiB window markers, CRC-32 verified, libdeflate fallback), smaller ones via `libdeflater`, plus streaming raw-deflate iterators.
    - Ephemeral loopback HTTP payload server (`PayloadServer` on `127.0.0.1` at 300+ MB/s) to eliminate IPC serialization bottlenecks.
@@ -33,7 +33,7 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
 - **Browser Archive Decoders**: Rust Wasm replaces `libarchive-wasm` and `node-unrar-js`, with no npm decoder fallback. ZIP/Gzip workers are prewarmed; general archive workers load on demand. Plain TAR validates metadata in Rust and reads entry Blob slices directly. Gzip streams into final transferable buffers; Bzip2 and independent XZ blocks use up to four workers. Independent 7z LZMA2 reset ranges decode in parallel; other layouts use the Rust sequential decoder.
 - **Browser RAR**: A separate Rust Wasm asset loads and compiles on the first RAR import. The decoder uses an 8 MiB input reader and streams decoded logs to the parsers in 8 MiB chunks, preserving solid archive dictionaries. The members of a non-solid archive are split over up to four decoder workers (largest-first grouping by packed size, nested archives first in each group); a solid archive decodes in one worker. The vendored `unrar-rs` fixes browser timestamp compilation and truncated-header handling; [patch provenance](wasm/vendor/unrar-rs/PATCH.md) records the exact changes.
 - **Native Archive Decoders**: Native builds require Rust 1.93 or newer. Native imports stream logs through three recycled 16 MiB buffers while parsing concurrently; Bzip2, XZ, and supported 7z layouts use bounded decoder parallelism.
-- **Archive Limits & Licenses**: Nested archives are materialized for recursive extraction (native GZIP members of 32 MiB or more stream instead). Encrypted and split-volume archives are unsupported; browser emitted entries are limited to 2 GiB. Decoder license notices ship in `public/archive-licenses.txt`, `src-tauri/UNRAR-LICENSE.txt`, and `src-tauri/NATIVE-DECODER-LICENSES.txt`.
+- **Archive Limits & Licenses**: Nested archives are materialized for recursive extraction (native GZIP members of 32 MiB or more stream instead). Encrypted and split-volume archives are unsupported; browser emitted entries are limited to 2 GiB. Decoder license notices ship in `public/archive-licenses.txt`, `desktop/UNRAR-LICENSE.txt`, and `desktop/NATIVE-DECODER-LICENSES.txt`.
 - **Archive Performance**: See the [browser optimization measurements](docs/browser-archive-optimization.md), [subsequent Rust RAR migration](docs/browser-rar-rust-migration.md), and [earlier browser/desktop comparisons](docs/archive-performance.md). Reports include raw results, memory measurements, corpus limits, and reproduction commands.
 - **Session Control**: Append additional logs to an active session or replace existing analysis.
 - **Privacy First**: All parsing and aggregation executes locally. No log data or telemetry is ever transmitted over the network.
@@ -77,7 +77,7 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
 |---|---|---|
 | **UI** | SolidJS 2, Tailwind CSS 4, Zustand (vanilla stores), hand-written SVG charts | Fine-grained signals (no virtual DOM), dark/light theme, virtualized data tables, worker bundles loaded as separate files; first load runs only the shell (each mode's dashboard, the upload pipeline and exports are lazy chunks, and parser workers start at idle, never at launch in the desktop app); self-hosted IBM Plex fonts; visited modes stay mounted, so switching back is instant |
 | **App Shell** | TypeScript 7 (strict), Vite 8 | Fast build, scoped Tailwind styles, zero network dependencies |
-| **Desktop Shell** | Tauri v2, WebView2, Rayon | Native OS integration, background progress streaming, loopback payload server |
+| **Desktop Shell** | WebView2 (`webview2-com`, `windows`), Rayon | Win32 window, embedded compressed frontend, native file dialogs and drops, background progress streaming, loopback payload server |
 | **Tooling** | oxlint, oxfmt, Playwright | High-speed linting, formatting, and automated browser/CDP benchmarks |
 | **PM2 Engine** | Rust → Wasm / Native (`wasm/pm2-core`) | 16-byte `PackedEntry` columnar vectors, SIMD `memchr_iter`, four inline endpoint histogram buckets promoted to dense `RelHist` when needed, direct slot-to-wire encoding, `rapidhash` |
 | **MongoDB Engine** | Rust → Wasm / Native (`wasm/mongo-core`) | Zero-alloc JSON scanners, cascading forward metric cursors, string intern arenas, query shape normalizer |
@@ -95,12 +95,24 @@ Measured on the reference test system:
 - **CPU**: Intel Core i5-12400F (6 cores / 12 threads)
 - **RAM**: 16 GB DDR4
 - **OS**: Windows 11 Pro (build 26200)
-- **Runner**: Chromium via Playwright (Browser Wasm) & WebView2 CDP (Native Tauri)
+- **Runner**: Chromium via Playwright (Browser Wasm) & WebView2 CDP (Native Desktop)
+
+Native numbers below were measured before December 12, 2026, when the desktop window ran on Tauri; the parser is the same. Replacing Tauri with direct WebView2 left ingest times unchanged or slightly lower (medians of 15 runs):
+
+| Desktop window | Tauri 2.11 | Direct WebView2 |
+|---|---|---|
+| Rust crates (Windows build) | 313 | **125** |
+| Clean release build | 130 s | **50 s** |
+| Executable | 14.7 MB | **10.7 MB** |
+| Launch → first paint | 522 ms | **497 ms** |
+| UI ready, `methaq-api&mongodb-07-09.zip` | 367 ms | **356 ms** |
+| UI ready, `7-TO-11-DEC.rar` | 1,156 ms | **1,116 ms** |
+| UI ready, `19-10-nginx.rar` | 289 ms | **284 ms** |
 
 ### 1. PM2 Large-Scale Ingestion (5.22 GiB Stress Corpus)
 Corpus: `test_data/api-out-5gb.log` (5,350 MiB, ~53.4M lines: 20.3M matched HTTP, 33.1M unmatched lines, 5,416 endpoints, 9 cron jobs).
 
-| Metric | Browser Wasm (4 workers) | Native Desktop (Tauri + Rayon) |
+| Metric | Browser Wasm (4 workers) | Native Desktop (Rayon) |
 |---|---|---|
 | **Parse Wall** | **4.23 s** | **~1.05 – 1.40 s** |
 | **Upload → KPI Ready** | **4.25 s** | **1.52 s** |
@@ -114,7 +126,7 @@ Corpus: `test_data/api-out-5gb.log` (5,350 MiB, ~53.4M lines: 20.3M matched HTTP
 ### 2. MongoDB Log Analysis (336 MiB `mongod.log`)
 Corpus: `mongodb_logs_sample/methaq-mongod.log` (335.9 MiB, 56,872 slow queries, 9,656 `COLLSCAN`s, 395 query patterns, 51 collections).
 
-| Metric | Browser Wasm (2 workers) | Native Desktop (Tauri + Rayon) |
+| Metric | Browser Wasm (2 workers) | Native Desktop (Rayon) |
 |---|---|---|
 | **Parse Wall** | **348 ms** | **65 ms** (down to 57 ms) |
 | **Upload → UI Ready** | **368 ms** | **147 ms** (down to 104 ms) |
@@ -125,7 +137,7 @@ Corpus: `mongodb_logs_sample/methaq-mongod.log` (335.9 MiB, 56,872 slow queries,
 ### 3. ZIP Archive Ingestion (81.2 MiB Archive → 727 MiB Decompressed)
 Corpus: `methaq-api&mongodb-07-09.zip` (contains mixed PM2 HTTP logs and MongoDB JSON logs).
 
-| Metric | Browser Wasm | Native Desktop (Tauri) |
+| Metric | Browser Wasm | Native Desktop |
 |---|---|---|
 | **Extraction Wall** | **~0.44 s** (`sirocco` streaming inflate, parsed while decoding) | **~65 – 115 ms** per entry (parallel inflate; `libdeflater` took ~170 – 200 ms) |
 | **Upload → UI Ready** | **585 ms** (1,001 ms on `6b5e5b3`) | **~447 – 610 ms** |
@@ -137,7 +149,7 @@ Browser values (December 7, 2026): medians of five fresh headless Chromium runs 
 ### 4. Multi-Archive Batch Import (9 Files / 247.6 MiB Compressed)
 Corpus: 9 mixed archives and compressed files (`.zip`, `.gz`) yielding 3.72M PM2 requests and 81.8K Mongo slow queries.
 
-| Metric | Browser Wasm | Native Desktop (Tauri) |
+| Metric | Browser Wasm | Native Desktop |
 |---|---|---|
 | **Upload → UI Ready** | **1,407 ms** (1,892 ms on `572633d`; 2,231 ms on `1d1419e`; 3,078 ms before) | **852 ms** (was 1,022 ms) |
 | **Native Wall** | — | **612 ms** (was 769 ms) |
@@ -242,9 +254,9 @@ File Drop / Pick (logs, archives, folders)
   → RelHist logarithmic histogram sketch merge
   → Zustand store → per-key Solid signals → SolidJS UI (virtualized tables)
 
-[ Native Desktop Target (Tauri v2) ]
+[ Native Desktop Target (WebView2) ]
 File Drop / Pick / Directory Picker
-  → Background async command (AppHandle::state::<AppState>())
+  → Command on its own thread (shell.rs dispatch)
   → Memory-mapped files (mmap) partitioned across Rayon thread pool
   → Zero-copy slice parsing (feed_slice) with LINE_EXTEND lookahead
   → Streaming ZIP extraction via libdeflater and archive::DeflateStream
@@ -277,15 +289,17 @@ npm run build
 npm run preview
 ```
 
-### 2. Desktop Application (Tauri v2)
+### 2. Desktop Application (Windows)
+
+Needs the Visual Studio C++ Build Tools with a Windows SDK to build, and the Microsoft Edge WebView2 Runtime to run (part of Windows 11).
 
 ```bash
-# Run desktop app in development mode
-npm run tauri:dev
+# Run desktop app in development mode (live reload, restarts on Rust changes)
+npm run desktop:dev
 
 # Build standalone release executable (no installer bundle)
 npm run build:exe
-# Executable generated at: src-tauri/target/release/app.exe
+# Executable generated at: desktop/target/release/app.exe
 ```
 
 ### 3. Linting & Formatting
@@ -366,19 +380,21 @@ Benchmark histories and stage breakdowns are appended to `scripts/bench/*_histor
 │   ├── hooks/             # Worker and store bridge hooks
 │   ├── mongo/             # MongoDB domain types, formatting, and Excel export
 │   ├── nginx/             # Nginx report types, filters, and Excel export
-│   ├── services/          # Native Tauri IPC bridge (nativeBridge.ts)
+│   ├── services/          # Desktop bridge (desktop.ts messages, nativeBridge.ts ingest)
 │   ├── store/             # Zustand vanilla stores + reactive() Solid views (analysisStore, mongoStore, appModeStore)
 │   ├── utils/             # Formatters, RelHist sketches, ZIP extractor (zipExtractor.ts), XLSX builder (xlsx.ts)
 │   ├── wasm/              # Embedded Wasm bytes, lazy RAR asset, wasm-bindgen glue
 │   └── workers/           # Web Workers (logParserWorker, mongoParserWorker, zipExtractWorker, xlsxWorker)
-├── src-tauri/             # Tauri v2 native desktop application (Rust)
+├── desktop/               # Native desktop application (Rust + WebView2)
+│   ├── build.rs           # Embeds the icon, version info and compressed frontend
 │   ├── src/
 │   │   ├── archive.rs     # Decompression engine (libdeflater, DeflateStream)
 │   │   ├── par_inflate.rs # Multi-core decoding of one deflate stream (CRC-verified)
 │   │   ├── finalize.rs    # Fused result finalizer and RelHist merge
 │   │   ├── payload.rs     # Ephemeral loopback HTTP payload server
-│   │   └── lib.rs         # Rayon sharded ingest, Tauri commands, mmap management
-│   └── tauri.conf.json    # Tauri desktop configuration
+│   │   ├── shell.rs       # WebView2 window, command dispatch, file dialogs and drops
+│   │   └── lib.rs         # Rayon sharded ingest, commands, mmap management
+│   └── app.rc             # Icon and version info
 ├── wasm/
 │   ├── pm2-core/          # Rust crate: PM2 parsing, normalization, RelHist
 │   ├── mongo-core/        # Rust crate: MongoDB JSON parsing, query fingerprinting
@@ -389,6 +405,7 @@ Benchmark histories and stage breakdowns are appended to `scripts/bench/*_histor
 │   └── vendor/unrar-rs/   # Pinned decoder source with documented browser patches
 ├── scripts/
 │   ├── bench/             # Benchmark scripts & historical JSON logs
+│   ├── desktop-dev.mjs    # Desktop development: Vite plus a restarting debug build
 │   └── wasm-build.mjs     # Multi-crate Wasm compilation & wasm-opt optimizer script
 └── test_data/             # Sample and stress corpus log files
 ```

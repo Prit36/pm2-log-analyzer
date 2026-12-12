@@ -1,7 +1,7 @@
 import { createSignal, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { appModeState, type AppMode } from "./store/appModeStore";
-import { isTauri } from "./utils/platform";
+import { isDesktop } from "./utils/platform";
 import { Sidebar } from "./components/shell/Sidebar";
 import {
   DropOverlay,
@@ -38,8 +38,8 @@ export function App() {
     <div
       class="flex h-full"
       onDragEnter={(e) => {
-        // Tauri delivers file drops natively (disk paths, zero copy).
-        if (!isTauri() && e.dataTransfer?.types.includes("Files")) setDragging(true);
+        // The desktop app receives file drops natively (disk paths, zero copy).
+        if (!isDesktop() && e.dataTransfer?.types.includes("Files")) setDragging(true);
       }}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => e.preventDefault()}

@@ -7,7 +7,7 @@ Published package SHA-256:
 `374d56427700534ae07ae77280b6d95071ab11b02d1737493e02e425d20b00bf`
 
 The local Cargo registry source does not contain `.cargo-checksum.json`; the
-package checksum above is recorded in this project's `src-tauri/Cargo.lock`.
+package checksum above is recorded in this project's `desktop/Cargo.lock`.
 All 67 source files, `LICENSE`, and `README.md` were copied from that package.
 
 Three upstream files are changed:

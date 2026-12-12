@@ -1,9 +1,8 @@
 //! Loopback payload delivery for large result JSON.
 //!
-//! Tauri's IPC custom protocol tops out around 140MB/s on WebView2, which costs
-//! ~55ms for a 7MB result, while a localhost HTTP server moves the same bytes in
-//! ~20ms. Commands return a small [`crate::PayloadRef`] instead of the payload
-//! itself; the webview fetches it from here.
+//! Command replies are JSON strings that the window's thread copies and delivers,
+//! which suits small messages only. Commands return a small [`crate::PayloadRef`]
+//! instead of a multi-megabyte result; the webview fetches the bytes from here.
 //!
 //! The listener is bound to an ephemeral 127.0.0.1 port with a per-process
 //! random path token, so only this process's own webview can read payloads.

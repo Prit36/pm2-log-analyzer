@@ -1,5 +1,5 @@
 /**
- * Benchmark the Tauri native pipeline for MongoDB Logs end-to-end:
+ * Benchmark the native desktop pipeline for MongoDB Logs end-to-end:
  * upload -> first painted UI -> real interactive reaggregations.
  *
  * Usage:
@@ -7,7 +7,7 @@
  *   pnpm bench:native:mongo
  *
  * Prerequisites:
- *   pnpm tauri:build:exe (or pnpm tauri build --no-bundle)
+ *   pnpm build:exe
  *
  * History: scripts/bench/native_mongo_history.json
  */
@@ -31,7 +31,7 @@ const has = (name) => {
 
 const runs = Number(flag("runs") ?? 3);
 const port = Number(flag("port") ?? 9222);
-const exePath = resolve(flag("exe") ?? "src-tauri/target/release/app.exe");
+const exePath = resolve(flag("exe") ?? "desktop/target/release/app.exe");
 const keepOpen = has("keep-open");
 const note = flag("note") ?? "";
 const skipBuild = has("skip-build");
@@ -166,14 +166,14 @@ async function launchApp() {
   }
   if (!existsSync(exePath) && !skipBuild) {
     log(`building release app (${exePath}) …`);
-    execSync("pnpm tauri:build:exe", { stdio: "inherit" });
+    execSync("pnpm build:exe", { stdio: "inherit" });
   }
   if (!existsSync(exePath)) {
     throw new Error(`executable not found at ${exePath}`);
   }
   log(`launching ${exePath}`);
   const child = spawn(exePath, [], {
-    cwd: resolve("src-tauri"),
+    cwd: resolve("desktop"),
     env: {
       ...process.env,
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
@@ -306,7 +306,7 @@ try {
 
   const hook = await cdp.eval(`typeof window.__nativeUpload`);
   if (hook !== "function")
-    throw new Error("benchmark hook not installed (rebuild with pnpm tauri:build:exe)");
+    throw new Error("benchmark hook not installed (rebuild with pnpm build:exe)");
 
   log(`file: ${filePath} (${(fileBytes / 1024 / 1024).toFixed(1)} MB), runs: ${runs}`);
   if (note) log(`note: ${note}`);
@@ -434,7 +434,7 @@ try {
   const avgReaggAcrossRuns = avg(results.map((r) => r.reaggregations.avgMs));
 
   const output = {
-    method: "tauri-native",
+    method: "desktop-native",
     app: "mongodb",
     exe: exePath,
     file: filePath,
@@ -488,7 +488,7 @@ try {
   const history = loadHistory();
   const session = {
     id: new Date().toISOString(),
-    method: "tauri-native",
+    method: "desktop-native",
     app: "mongodb",
     note: note || null,
     git: gitMeta(),

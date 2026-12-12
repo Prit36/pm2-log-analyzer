@@ -6,7 +6,7 @@ import type {
 } from "../workers/logParserWorker";
 import LogParserWorker from "../workers/logParserWorker.ts?worker";
 import { analysisStore, workerParseOptions } from "../store/analysisStore";
-import { isTauri } from "../utils/platform";
+import { isDesktop } from "../utils/platform";
 import { whenIdle } from "../utils/idle";
 import { apiFromColumns } from "../wasm/decodePartial";
 import type { EndpointTimeline } from "../parser";
@@ -320,7 +320,7 @@ export async function parseText(text: string): Promise<void> {
 
 export async function reaggregate(): Promise<void> {
   const t0 = performance.now();
-  if (isTauri() && isNativePm2Active()) {
+  if (isDesktop() && isNativePm2Active()) {
     await reaggregatePm2Native();
   } else {
     const options = workerParseOptions(analysisStore.getState().filters);
@@ -334,7 +334,7 @@ export async function reaggregate(): Promise<void> {
 
 /** One endpoint's requests over time, under the current filters. */
 function requestTimeline(method: string, path: string): Promise<EndpointTimeline> {
-  if (isTauri() && isNativePm2Active()) return endpointTimelineNative(method, path);
+  if (isDesktop() && isNativePm2Active()) return endpointTimelineNative(method, path);
   const options = workerParseOptions(analysisStore.getState().filters);
   const id = ++nextTimelineId;
   return new Promise((resolve, reject) => {
@@ -391,7 +391,7 @@ export function cancel(): void {
 }
 
 export function clear(): void {
-  if (isTauri() && isNativePm2Active()) {
+  if (isDesktop() && isNativePm2Active()) {
     void clearNative();
   }
   worker?.postMessage({ type: "CLEAR" } satisfies WorkerMessage);
@@ -399,5 +399,5 @@ export function clear(): void {
 }
 
 // Prewarm after first paint so the worker script fetch and Wasm compile stay off the load
-// path. Tauri parses natively, so its workers are created only if a browser path needs them.
-if (!isTauri()) whenIdle(() => getOrCreateWorker());
+// path. The desktop app parses natively, so its workers are created only if a browser path needs them.
+if (!isDesktop()) whenIdle(() => getOrCreateWorker());

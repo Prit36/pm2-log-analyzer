@@ -7,7 +7,7 @@ import type {
 import type { NginxFilters, NginxResult } from "../nginx/types";
 import type { NginxSource } from "../store/nginxStore";
 import { nginxStore } from "../store/nginxStore";
-import { isTauri } from "../utils/platform";
+import { isDesktop } from "../utils/platform";
 import { whenIdle } from "../utils/idle";
 import {
   cancelNginxNative,
@@ -134,7 +134,7 @@ async function parseInputs(
   if (!inputs.length) return;
   const id = ++sequence;
   const t0 = performance.now();
-  if (isTauri() && isNativeNginxActive()) await clearNginxNative();
+  if (isDesktop() && isNativeNginxActive()) await clearNginxNative();
   if (id !== sequence) return;
   if (mode === "replace") clearAnalysis();
   setParsing(true);
@@ -211,7 +211,7 @@ export function parseNginxBuffers(
 }
 
 export function parseNginxText(text: string): Promise<void> {
-  if (isTauri()) return parseNginxTextNative(text);
+  if (isDesktop()) return parseNginxTextNative(text);
   const bytes = new TextEncoder().encode(text);
   return parseInputs(
     [{ kind: "buffer", buffer: bytes.buffer, name: "Pasted Nginx logs", size: bytes.byteLength }],
@@ -234,7 +234,7 @@ let streamSession: {
  */
 export function startNginxStreams(mode: "replace" | "append"): void {
   const id = ++sequence;
-  if (isTauri() && isNativeNginxActive()) void clearNginxNative();
+  if (isDesktop() && isNativeNginxActive()) void clearNginxNative();
   if (mode === "replace") clearAnalysis();
   setParsing(true);
   setError(null);
@@ -298,7 +298,7 @@ export async function reaggregateNginx(): Promise<void> {
   const id = ++sequence;
   const t0 = performance.now();
   setError(null);
-  if (isTauri() && isNativeNginxActive()) await reaggregateNginxNative();
+  if (isDesktop() && isNativeNginxActive()) await reaggregateNginxNative();
   else await run({ type: "REAGGREGATE", id, filters: nginxStore.getState().filters });
   if (id !== sequence) return;
   const ms = Math.round(performance.now() - t0);
@@ -311,7 +311,7 @@ export async function reaggregateNginx(): Promise<void> {
 
 export async function getNginxExportResult(filters: NginxFilters): Promise<NginxResult | null> {
   const options = { ...filters, topN: 0 };
-  if (isTauri() && isNativeNginxActive()) return getNginxExportNative(options);
+  if (isDesktop() && isNativeNginxActive()) return getNginxExportNative(options);
   return run({ type: "EXPORT", id: --exportSequence, filters: options });
 }
 
@@ -321,7 +321,7 @@ export function cancelNginx(): void {
   worker?.postMessage({ type: "CANCEL", id } satisfies NginxWorkerMessage);
   for (const operation of pending.values()) operation.resolve(null);
   pending.clear();
-  if (isTauri()) cancelNginxNative();
+  if (isDesktop()) cancelNginxNative();
   setParsing(false);
   setProgress(null);
 }
@@ -329,10 +329,10 @@ export function cancelNginx(): void {
 export function clearNginx(): void {
   cancelNginx();
   worker?.postMessage({ type: "CLEAR", id: ++sequence } satisfies NginxWorkerMessage);
-  if (isTauri()) void clearNginxNative();
+  if (isDesktop()) void clearNginxNative();
   clearAnalysis();
 }
 
 // Prewarm after first paint so the worker script fetch and Wasm compile stay off the load
-// path. Tauri parses natively, so its workers are created only if a browser path needs them.
-if (!isTauri()) whenIdle(() => getWorker());
+// path. The desktop app parses natively, so its workers are created only if a browser path needs them.
+if (!isDesktop()) whenIdle(() => getWorker());

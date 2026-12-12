@@ -26,11 +26,11 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     headers: coiHeaders,
-    // Cargo/tauri builds write thousands of files into src-tauri/target, and the
+    // Cargo builds write thousands of files into desktop/target, and the
     // watcher sends every one of those events to the dev server, which stalls
     // module responses for seconds (measured: 16.4s to first paint while a
-    // build runs vs 0.5s idle). Nothing under src-tauri is part of the web app.
-    watch: { ignored: ["**/src-tauri/**", "**/target/**"] },
+    // build runs vs 0.5s idle). Nothing under desktop is part of the web app.
+    watch: { ignored: ["**/desktop/**", "**/target/**"] },
   },
   optimizeDeps: {
     entries: ["index.html"],

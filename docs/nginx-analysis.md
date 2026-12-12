@@ -1,6 +1,6 @@
 # Nginx access analysis
 
-The Nginx tab runs the same Rust core in browser Wasm and the Tauri desktop application. It accepts standard combined access logs, including rotated files and entries inside the existing supported archive formats. Custom `log_format` layouts and Nginx error logs are outside this version.
+The Nginx tab runs the same Rust core in browser Wasm and the desktop application. It accepts standard combined access logs, including rotated files and entries inside the existing supported archive formats. Custom `log_format` layouts and Nginx error logs are outside this version.
 
 ## Formats and metrics
 
@@ -42,7 +42,7 @@ Status filters accept a family, `Errors` (4xx + 5xx), or an exact code chosen fr
 
 Measured on the local Windows system on 2026-10-19 with a generated 166.4 MiB log containing 1,048,576 requests, 128 normalized endpoint groups, 256 clients, and 32 user agents. Both request and upstream timings are present on approximately 80% of requests. Three runs used the real production browser app and the release Tauri app.
 
-| Metric | Browser Wasm | Native Tauri |
+| Metric | Browser Wasm | Native Desktop |
 |---|---:|---:|
 | Upload to painted KPIs | 405–482 ms | 115–141 ms |
 | Parse and aggregate | 356–440 ms | 95–103 ms |
@@ -60,7 +60,7 @@ pnpm wasm:build
 pnpm lint
 pnpm build
 pnpm bench:nginx /path/to/access.log --runs 3 --skip-build
-pnpm tauri build --no-bundle
+pnpm build:exe
 pnpm bench:native:nginx /path/to/access.log --runs 3
 # Mixed PM2/Mongo/Nginx archive, with peak working-set sampling:
 pnpm bench:batch /path/to/mixed.zip --expect all --no-history
