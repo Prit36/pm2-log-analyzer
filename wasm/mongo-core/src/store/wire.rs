@@ -4,8 +4,9 @@ use super::{
     ConnectionHour, Context, Driver, Engine, EventGroup, Host, Interner, Row, ShapeEntry, User,
 };
 use crate::fingerprint::{MongoOp, Shape};
+use std::hash::Hash;
 
-const MAGIC: &[u8; 6] = b"MGSH\x02\0";
+const MAGIC: &[u8; 6] = b"MGSH\x03\0";
 const TRUNCATED: &str = "truncated MongoDB shard";
 
 /// A value that writes itself to the wire and reads itself back, in field order.
@@ -137,7 +138,7 @@ impl<T: Wire> Wire for Vec<T> {
     }
 }
 
-fn write_map<V: Wire + Copy>(out: &mut Vec<u8>, map: &hashbrown::HashMap<i64, V>) {
+fn write_map<K: Wire, V: Wire>(out: &mut Vec<u8>, map: &hashbrown::HashMap<K, V>) {
     (map.len() as u32).write(out);
     for (key, value) in map {
         key.write(out);
@@ -145,8 +146,8 @@ fn write_map<V: Wire + Copy>(out: &mut Vec<u8>, map: &hashbrown::HashMap<i64, V>
     }
 }
 
-fn read_map<V: Wire>(reader: &mut Reader) -> Option<hashbrown::HashMap<i64, V>> {
-    Some(Vec::<(i64, V)>::read(reader)?.into_iter().collect())
+fn read_map<K: Wire + Eq + Hash, V: Wire>(reader: &mut Reader) -> Option<hashbrown::HashMap<K, V>> {
+    Some(Vec::<(K, V)>::read(reader)?.into_iter().collect())
 }
 
 impl Wire for EventGroup {
@@ -160,7 +161,8 @@ impl Wire for EventGroup {
         self.first_ms.write(out);
         self.last_ms.write(out);
         write_map(out, &self.hours);
-        self.details.write(out);
+        write_map(out, &self.details);
+        write_map(out, &self.contexts);
         write_bytes(out, &self.sample);
     }
     fn read(reader: &mut Reader) -> Option<Self> {
@@ -174,7 +176,8 @@ impl Wire for EventGroup {
             first_ms: Wire::read(reader)?,
             last_ms: Wire::read(reader)?,
             hours: read_map(reader)?,
-            details: Wire::read(reader)?,
+            details: read_map(reader)?,
+            contexts: read_map(reader)?,
             sample: read_bytes(reader)?.to_vec(),
         })
     }

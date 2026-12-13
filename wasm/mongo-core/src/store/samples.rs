@@ -57,18 +57,18 @@ impl Samples {
         }
     }
 
-    /// Adds the lines of a merged engine whose rows now start at `offset`.
+    /// Adds the lines of a merged engine; `places` says where each of its rows went.
     pub fn append(
         &mut self,
         lines: HashMap<u32, Box<[u8]>>,
-        offset: u32,
+        places: &[Option<u32>],
         rows: &[Row],
         shapes: &[ShapeEntry],
     ) {
         self.lines.extend(
             lines
                 .into_iter()
-                .map(|(index, line)| (index + offset, line)),
+                .filter_map(|(index, line)| Some((places[index as usize]?, line))),
         );
         self.prune(rows, shapes);
     }

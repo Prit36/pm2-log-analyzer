@@ -1,6 +1,7 @@
 //! In-memory store for MongoDB log data: one row per slow query plus interned names.
 
 use crate::fingerprint::{MongoOp, Shape};
+use crate::parse::flag;
 use hashbrown::HashMap;
 
 mod ingest;
@@ -156,13 +157,25 @@ pub struct EventGroup {
     /// Occurrences per hour since the epoch.
     pub hours: HashMap<i64, u32>,
     /// Distinct details with their counts, capped at [`MAX_EVENT_DETAILS`].
-    pub details: Vec<(String, u32)>,
+    pub details: HashMap<String, u32>,
+    /// Occurrences per client connection, by context id.
+    pub contexts: HashMap<u32, u32>,
     /// The first line, as written to the log.
     pub sample: Vec<u8>,
 }
 
+impl EventGroup {
+    fn add_detail(&mut self, detail: String, count: u32) {
+        if let Some(known) = self.details.get_mut(&detail) {
+            *known += count;
+        } else if self.details.len() < MAX_EVENT_DETAILS {
+            self.details.insert(detail, count);
+        }
+    }
+}
+
 const MAX_EVENT_GROUPS: usize = 300;
-const MAX_EVENT_DETAILS: usize = 50;
+pub const MAX_EVENT_DETAILS: usize = 2000;
 
 /// Everything parsed from one or more MongoDB logs.
 #[derive(Default)]
@@ -217,6 +230,35 @@ impl Engine {
         self.context_info
             .get(row.ctx as usize)
             .map_or(NONE, |info| info.user)
+    }
+
+    fn find_event(&self, id: u32, code: &str, message: &str) -> Option<usize> {
+        self.events
+            .iter()
+            .position(|group| group.id == id && group.code == code && group.message == message)
+    }
+
+    /// Whether `row` is a whole command whose time the statements logged before it already
+    /// cover. A command keeps its row when most of its time went to statements too fast to
+    /// be logged.
+    fn repeats_statements(&self, row: &Row) -> bool {
+        if row.flags & flag::WHOLE_COMMAND == 0 {
+            return false;
+        }
+        // One connection runs one command at a time, so its statements are the ones logged on
+        // the connection while the command ran. The extra millisecond is for rounding.
+        let started = row.time_ms - i64::from(row.duration_ms) - 1;
+        let mut statements = 0;
+        self.rows
+            .iter()
+            .rev()
+            .take_while(|known| (started..=row.time_ms).contains(&known.time_ms))
+            .filter(|known| known.ctx == row.ctx && known.flags & flag::STATEMENT != 0)
+            // The last statement is nearly always the row before, which ends the search.
+            .any(|known| {
+                statements += u64::from(known.duration_ms);
+                statements * 2 >= u64::from(row.duration_ms)
+            })
     }
 
     fn context(&mut self, name: &str) -> (u32, &mut Context) {

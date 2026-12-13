@@ -8,11 +8,13 @@ use super::{
     suggestions,
 };
 use crate::fingerprint::{MongoOp, create_index_command};
-use crate::store::{Engine, NONE};
+use crate::store::{Engine, MAX_EVENT_DETAILS, NONE};
 use hashbrown::{HashMap, HashSet};
 
 /// Clients listed in a report, busiest first.
 const MAX_CLIENTS: usize = 300;
+/// Details listed per event, most frequent first.
+const LISTED_EVENT_DETAILS: usize = 50;
 
 /// `map` as a list, most time first.
 fn by_time<K: Ord + Copy>(map: HashMap<K, Tally>) -> Vec<(K, Tally)> {
@@ -394,6 +396,13 @@ fn write_connections(json: &mut Json, engine: &Engine) {
     });
 }
 
+/// Most frequent first, then by name.
+fn by_count<'a>(items: impl Iterator<Item = (&'a str, u32)>) -> Vec<(&'a str, u32)> {
+    let mut list: Vec<_> = items.collect();
+    list.sort_unstable_by_key(|&(name, count)| (std::cmp::Reverse(count), name));
+    list
+}
+
 fn write_events(json: &mut Json, engine: &Engine) {
     let severity_rank = |severity: u8| match severity {
         b'F' => 0,
@@ -413,8 +422,23 @@ fn write_events(json: &mut Json, engine: &Engine) {
         let event = &engine.events[index];
         let mut hours: Vec<_> = event.hours.iter().collect();
         hours.sort_unstable();
-        let mut details: Vec<_> = event.details.iter().collect();
-        details.sort_by_key(|detail| std::cmp::Reverse(detail.1));
+        let details = by_count(
+            event
+                .details
+                .iter()
+                .map(|(text, &count)| (&text[..], count)),
+        );
+        let mut users: HashMap<u32, u32> = HashMap::new();
+        for (&context, count) in &event.contexts {
+            *users
+                .entry(engine.context_info[context as usize].user)
+                .or_default() += count;
+        }
+        let users = by_count(
+            users
+                .into_iter()
+                .map(|(user, count)| (engine.users.name(user), count)),
+        );
         json.object(|json| {
             json.key("index").number(index);
             json.key("severity")
@@ -432,9 +456,21 @@ fn write_events(json: &mut Json, engine: &Engine) {
                     json.key("count").number(count);
                 });
             });
-            json.key("details").array(details, |json, (text, count)| {
+            json.key("detailCount").number(details.len());
+            json.key("detailsCut")
+                .number(details.len() >= MAX_EVENT_DETAILS);
+            json.key("details").array(
+                details.into_iter().take(LISTED_EVENT_DETAILS),
+                |json, (text, count)| {
+                    json.object(|json| {
+                        json.key("text").string(text);
+                        json.key("count").number(count);
+                    });
+                },
+            );
+            json.key("users").array(users, |json, (user, count)| {
                 json.object(|json| {
-                    json.key("text").string(text);
+                    json.key("name").string(user);
                     json.key("count").number(count);
                 });
             });

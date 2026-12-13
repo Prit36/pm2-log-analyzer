@@ -171,6 +171,11 @@ export async function exportMongoSpreadsheet(
       number("Times", 12, (row) => row.count),
       text("First seen", 22, (row) => moment(row.firstAt)),
       text("Last seen", 22, (row) => moment(row.lastAt)),
+      text("Users", 50, (row) =>
+        row.users.some((user) => user.name)
+          ? row.users.map((user) => `${userLabel(user.name)} (${user.count})`).join(", ")
+          : "",
+      ),
       text("Most common detail", 90, (row) => row.details[0]?.text ?? ""),
     ]);
   });

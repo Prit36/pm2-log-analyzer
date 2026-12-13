@@ -14,6 +14,10 @@ pub mod flag {
     pub const DISK: u16 = 1 << 2;
     pub const REPLANNED: u16 = 1 << 3;
     pub const FAILED: u16 = 1 << 4;
+    /// One update or delete statement of a write command.
+    pub const STATEMENT: u16 = 1 << 5;
+    /// A whole command logged under `db.$cmd`, which repeats its slow statements.
+    pub const WHOLE_COMMAND: u16 = 1 << 6;
 }
 
 /// The numbers of a slow query line.
@@ -67,6 +71,7 @@ pub struct Login<'a> {
 /// A warning, an error, or an informational line about something that failed.
 pub struct Event<'a> {
     pub epoch_ms: i64,
+    pub ctx: &'a str,
     pub severity: u8,
     pub component: &'a str,
     pub id: u32,
@@ -340,6 +345,9 @@ fn parse_slow_query<'a>(header: &'a [u8], line: &'a [u8]) -> Option<SlowQuery<'a
                 break;
             };
             match key {
+                b"type" if matches!(string_value(value), b"update" | b"remove") => {
+                    metrics.flags |= flag::STATEMENT;
+                }
                 b"ns" => namespace = as_str(string_value(value)),
                 b"user" | b"principalName" => user = as_str(string_value(value)),
                 b"queryShapeHash" => metrics.shape_hash = string_value(value),
@@ -349,6 +357,9 @@ fn parse_slow_query<'a>(header: &'a [u8], line: &'a [u8]) -> Option<SlowQuery<'a
     }
     if namespace.is_empty() {
         namespace = find_str(line, &NAMESPACE).unwrap_or("");
+    }
+    if namespace.ends_with(".$cmd") {
+        metrics.flags |= flag::WHOLE_COMMAND;
     }
     Some(SlowQuery {
         epoch_ms: epoch_of(line),
@@ -460,6 +471,7 @@ pub fn parse_event(line: &[u8]) -> Option<Event<'_>> {
     }
     Some(Event {
         epoch_ms: epoch_of(line),
+        ctx: find_str(header, &CONTEXT).unwrap_or(""),
         severity,
         component: find_rare(header, b"\"c\":\""),
         id: find_number(header, b"\"id\":").unwrap_or(0),

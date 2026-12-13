@@ -541,6 +541,12 @@ export function SuggestionBody(props: { suggestion: MongoSuggestion }) {
 const day = (t: number) => formatMoment(t).split(", ")[0];
 const clock = (t: number) => formatMoment(t).split(", ")[1] ?? "—";
 
+function eventDetailMeta({ details, detailCount, detailsCut }: MongoEvent): string | undefined {
+  if (detailCount < 2) return undefined;
+  if (details.length === detailCount) return `${formatNum(detailCount)} different`;
+  return `top ${formatNum(details.length)} of ${formatNum(detailCount)}${detailsCut ? "+" : ""} different`;
+}
+
 export function EventBody(props: { event: MongoEvent }) {
   const c = chartColors;
   const event = () => props.event;
@@ -561,11 +567,23 @@ export function EventBody(props: { event: MongoEvent }) {
           { label: "Component", value: event().component, sub: `ID ${event().id}` },
         ]}
       />
+      <Show when={event().users.some((user) => user.name)}>
+        <InspectorCard title="Users" meta={formatNum(event().users.length)}>
+          <BreakdownList
+            barClass={bar}
+            onSelect={(key) => drill({ kind: "user", key })}
+            rows={event().users.map(({ name, count }) => ({
+              key: name,
+              label: <span class="truncate">{userLabel(name)}</span>,
+              share: count / event().count,
+              value: formatNum(count),
+              detail: share(count, event().count),
+            }))}
+          />
+        </InspectorCard>
+      </Show>
       <Show when={event().details.length > 0}>
-        <InspectorCard
-          title={event().code || "Details"}
-          meta={event().details.length > 1 ? `${event().details.length} different` : undefined}
-        >
+        <InspectorCard title={event().code || "Details"} meta={eventDetailMeta(event())}>
           <ul class="max-h-80 overflow-y-auto px-3.5 pb-2">
             <For each={event().details}>
               {(detail) => (

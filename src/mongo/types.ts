@@ -153,7 +153,13 @@ export type MongoEvent = {
   firstAt: number;
   lastAt: number;
   hourly: { t: number; count: number }[];
+  /** The most frequent details, out of `detailCount` different ones. */
   details: { text: string; count: number }[];
+  detailCount: number;
+  /** The parser stopped telling further details apart. */
+  detailsCut: boolean;
+  /** Who was logged in on the connections it happened on; the name is empty when unknown. */
+  users: { name: string; count: number }[];
 };
 
 export type MongoReport = {

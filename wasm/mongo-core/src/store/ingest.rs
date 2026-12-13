@@ -1,6 +1,6 @@
 //! Shard ingest: byte windows, carry handling, and line acceptance.
 
-use super::{Driver, Engine, EventGroup, INGEST_CAP, NONE, Row, ShapeEntry};
+use super::{Driver, Engine, EventGroup, INGEST_CAP, MAX_EVENT_GROUPS, NONE, Row, ShapeEntry};
 
 use memchr::memchr;
 use rapidhash::v3::rapidhash_v3;
@@ -217,6 +217,9 @@ impl Engine {
             flags: metrics.flags,
             op,
         };
+        if self.repeats_statements(&row) {
+            return;
+        }
         self.rows.push(row);
         self.samples.offer(&self.rows, &self.shapes, line);
     }
@@ -329,23 +332,39 @@ impl Engine {
     }
 
     fn accept_event(&mut self, event: Event, line: &[u8]) {
+        let connection = event
+            .ctx
+            .starts_with("conn")
+            .then(|| self.context(event.ctx).0);
+        let index = match self.find_event(event.id, event.code, event.message) {
+            Some(index) => index,
+            None if self.events.len() < MAX_EVENT_GROUPS => {
+                self.events.push(EventGroup {
+                    severity: event.severity,
+                    id: event.id,
+                    component: event.component.to_string(),
+                    message: event.message.to_string(),
+                    code: event.code.to_string(),
+                    first_ms: event.epoch_ms,
+                    last_ms: event.epoch_ms,
+                    sample: line.to_vec(),
+                    ..EventGroup::default()
+                });
+                self.events.len() - 1
+            }
+            None => return,
+        };
+        let group = &mut self.events[index];
+        group.count += 1;
+        group.first_ms = group.first_ms.min(event.epoch_ms);
+        group.last_ms = group.last_ms.max(event.epoch_ms);
         let hour = event.epoch_ms.div_euclid(HOUR_MS);
-        self.add_event(EventGroup {
-            severity: event.severity,
-            id: event.id,
-            component: event.component.to_string(),
-            message: event.message.to_string(),
-            code: event.code.to_string(),
-            count: 1,
-            first_ms: event.epoch_ms,
-            last_ms: event.epoch_ms,
-            hours: std::iter::once((hour, 1)).collect(),
-            details: if event.detail.is_empty() {
-                Vec::new()
-            } else {
-                vec![(event.detail, 1)]
-            },
-            sample: line.to_vec(),
-        });
+        *group.hours.entry(hour).or_default() += 1;
+        if !event.detail.is_empty() {
+            group.add_detail(event.detail, 1);
+        }
+        if let Some(id) = connection {
+            *group.contexts.entry(id).or_default() += 1;
+        }
     }
 }

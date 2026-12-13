@@ -1,6 +1,6 @@
 //! Merging decoded shards into the coordinator engine.
 
-use super::{Engine, EventGroup, Interner, MAX_EVENT_DETAILS, MAX_EVENT_GROUPS, NONE, entry};
+use super::{Engine, EventGroup, Interner, MAX_EVENT_GROUPS, NONE, entry};
 
 impl Engine {
     /// Decodes a serialized shard and merges it into `self`.
@@ -65,17 +65,23 @@ impl Engine {
             contexts.push(id);
         }
 
-        let offset = self.rows.len() as u32;
-        self.rows.extend(other.rows.into_iter().map(|mut row| {
+        // Where each row of `other` went; `None` for a command whose statements end `self`.
+        let mut places = Vec::with_capacity(other.rows.len());
+        self.rows.reserve(other.rows.len());
+        for mut row in other.rows {
             row.namespace = namespaces[row.namespace as usize];
             row.plan = plans[row.plan as usize];
             row.shape = shapes[row.shape as usize];
             row.host = hosts[row.host as usize];
             row.ctx = contexts[row.ctx as usize];
-            row
-        }));
+            let repeated = self.repeats_statements(&row);
+            places.push((!repeated).then_some(self.rows.len() as u32));
+            if !repeated {
+                self.rows.push(row);
+            }
+        }
         self.samples
-            .append(other.samples.lines, offset, &self.rows, &self.shapes);
+            .append(other.samples.lines, &places, &self.rows, &self.shapes);
 
         for (hour, bucket) in other.connection_hours {
             let known = self.connection_hours.entry(hour).or_default();
@@ -83,22 +89,25 @@ impl Engine {
             known.closed += bucket.closed;
             known.peak = known.peak.max(bucket.peak);
         }
-        for event in other.events {
+        for mut event in other.events {
+            event.contexts = event
+                .contexts
+                .into_iter()
+                .map(|(id, count)| (contexts[id as usize], count))
+                .collect();
             self.add_event(event);
         }
     }
 
-    /// Adds an event to the group it repeats, or as a new group.
-    pub(super) fn add_event(&mut self, event: EventGroup) {
-        let known = self.events.iter_mut().find(|group| {
-            group.id == event.id && group.code == event.code && group.message == event.message
-        });
-        let Some(group) = known else {
+    /// Adds a merged engine's event to the group it repeats, or as a new group.
+    fn add_event(&mut self, event: EventGroup) {
+        let Some(index) = self.find_event(event.id, &event.code, &event.message) else {
             if self.events.len() < MAX_EVENT_GROUPS {
                 self.events.push(event);
             }
             return;
         };
+        let group = &mut self.events[index];
         group.count += event.count;
         group.first_ms = group.first_ms.min(event.first_ms);
         group.last_ms = group.last_ms.max(event.last_ms);
@@ -106,11 +115,10 @@ impl Engine {
             *group.hours.entry(hour).or_default() += count;
         }
         for (detail, count) in event.details {
-            if let Some(known) = group.details.iter_mut().find(|known| known.0 == detail) {
-                known.1 += count;
-            } else if group.details.len() < MAX_EVENT_DETAILS {
-                group.details.push((detail, count));
-            }
+            group.add_detail(detail, count);
+        }
+        for (context, count) in event.contexts {
+            *group.contexts.entry(context).or_default() += count;
         }
     }
 }
