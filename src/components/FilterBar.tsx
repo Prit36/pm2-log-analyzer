@@ -1,8 +1,6 @@
 import { For, Show } from "solid-js";
 import RotateCcw from "@lucide/solid/icons/rotate-ccw";
-import Search from "@lucide/solid/icons/search";
 import SlidersHorizontal from "@lucide/solid/icons/sliders-horizontal";
-import X from "@lucide/solid/icons/x";
 import {
   countActiveAnalysisFilters,
   EMPTY_DATES,
@@ -16,11 +14,18 @@ import { formatDate, formatNum } from "../utils/format";
 import { ariaBool } from "../utils/aria";
 import { cn } from "../utils/cn";
 import { MODE_THEME } from "./ui/theme";
-import { Field, inputClass, Menu } from "./ui/primitives";
+import {
+  Field,
+  ghostButtonClass,
+  inputClass,
+  Menu,
+  MinMsField,
+  SearchInput,
+} from "./ui/primitives";
 import { filteredApi } from "./ApiTable";
 
 const ring = MODE_THEME.pm2.ring;
-const selectClass = cn(inputClass, ring, "pr-7");
+const selectClass = cn(inputClass, ring);
 
 function isNormalizeMode(value: string): value is NormalizeMode {
   return value === "collapseIds" || value === "stripQuery" || value === "exact";
@@ -109,38 +114,14 @@ export function FilterBar() {
   return (
     <div class="z-20 -mx-3 border-b border-slate-200 bg-slate-50/90 px-3 py-2.5 backdrop-blur md:sticky md:top-0 lg:-mx-6 lg:px-6 dark:border-slate-800 dark:bg-slate-950/85">
       <div class="flex flex-wrap items-center gap-2">
-        <div class="relative min-w-52 flex-1">
-          <Search
-            class="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-slate-400"
-            aria-hidden="true"
-          />
-          <input
-            data-filter-search
-            type="search"
-            aria-label="Filter endpoints"
-            value={filters().query}
-            onInput={(e) => setFilters({ query: e.currentTarget.value })}
-            placeholder="Filter endpoints"
-            class={cn(inputClass, ring, "w-full pr-8 pl-8")}
-          />
-          <Show
-            when={filters().query}
-            fallback={
-              <kbd class="pointer-events-none absolute top-1/2 right-2 hidden -translate-y-1/2 rounded border border-slate-200 px-1.5 font-mono-data text-[10px] text-slate-400 sm:block dark:border-slate-700">
-                /
-              </kbd>
-            }
-          >
-            <button
-              type="button"
-              aria-label="Clear search"
-              onClick={() => setFilters({ query: "" })}
-              class="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-            >
-              <X class="size-3.5" aria-hidden="true" />
-            </button>
-          </Show>
-        </div>
+        <SearchInput
+          label="Filter endpoints"
+          value={filters().query}
+          onInput={(query) => setFilters({ query })}
+          ring={ring}
+          shortcut
+          class="min-w-52 flex-1"
+        />
 
         <select
           data-testid="filter-status"
@@ -172,27 +153,12 @@ export function FilterBar() {
           </select>
         </Show>
 
-        <label class="flex items-center">
-          <span class="sr-only">Minimum latency in milliseconds</span>
-          <span class="flex h-8 items-center rounded-l-md border border-r-0 border-slate-200 bg-slate-100 px-2 text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400">
-            ≥
-          </span>
-          <input
-            data-testid="filter-min-ms"
-            type="number"
-            min={0}
-            step={50}
-            value={filters().minMs || ""}
-            placeholder="0"
-            onInput={(e) =>
-              applyAndReaggregate({ minMs: Math.max(0, Number(e.currentTarget.value) || 0) })
-            }
-            class={cn(inputClass, ring, "w-20 rounded-none border-r-0 tabular-nums")}
-          />
-          <span class="flex h-8 items-center rounded-r-md border border-slate-200 bg-slate-100 px-2 text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400">
-            ms
-          </span>
-        </label>
+        <MinMsField
+          label="Minimum latency in milliseconds"
+          testId="filter-min-ms"
+          value={filters().minMs}
+          onChange={(minMs) => applyAndReaggregate({ minMs })}
+        />
 
         <div class="ml-auto flex items-center gap-1.5">
           <Menu
@@ -201,7 +167,7 @@ export function FilterBar() {
                 <SlidersHorizontal class="size-3.5" aria-hidden="true" />
                 Options
                 <Show when={advanced() > 0}>
-                  <span class="rounded-full bg-blue-100 px-1.5 text-[10px] font-bold text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+                  <span class="rounded-full bg-blue-100 px-1.5 text-[11px] font-semibold tabular-nums text-blue-700 dark:bg-blue-950 dark:text-blue-300">
                     {advanced()}
                   </span>
                 </Show>
@@ -245,12 +211,12 @@ export function FilterBar() {
             disabled={active() === 0}
             onClick={() => void resetPm2Filters()}
             title="Reset all filters"
-            class="inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium text-slate-600 hover:bg-slate-200/70 disabled:pointer-events-none disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-800"
+            class={ghostButtonClass}
           >
             <RotateCcw class="size-3.5" aria-hidden="true" />
             Reset
             <Show when={active() > 0}>
-              <span class="rounded-full bg-slate-900 px-1.5 text-[10px] font-bold text-white dark:bg-white dark:text-slate-900">
+              <span class="rounded-full bg-slate-900 px-1.5 text-[11px] font-semibold tabular-nums text-white dark:bg-white dark:text-slate-900">
                 {active()}
               </span>
             </Show>

@@ -5,9 +5,11 @@ import Sun from "@lucide/solid/icons/sun";
 import X from "@lucide/solid/icons/x";
 import { appModeState, appModeStore, type AppMode } from "../../store/appModeStore";
 import { analysisState, analysisStore } from "../../store/analysisStore";
-import { mongoState, mongoStore } from "../../store/mongoStore";
-import { nginxState, nginxStore } from "../../store/nginxStore";
+import { mongoState, mongoStore, MONGO_VIEWS } from "../../store/mongoStore";
+import { nginxState, nginxStore, NGINX_VIEWS } from "../../store/nginxStore";
 import { cn } from "../../utils/cn";
+import { MONGO_VIEW_INFO } from "../mongo/views";
+import { NGINX_VIEW_INFO } from "../nginx/views";
 import { MODE_THEME, MODES } from "../ui/theme";
 import { scrollToSection } from "./actions";
 
@@ -50,63 +52,19 @@ const NAV = {
   },
   mongo: {
     active: () => mongoState.activeView,
-    items: [
-      {
-        key: "patterns",
-        label: "Query patterns",
-        count: () => mongoState.result?.patterns.length ?? 0,
-        onSelect: () => setMongoView("patterns"),
-      },
-      {
-        key: "slow_queries",
-        label: "Slow query log",
-        count: () => mongoState.result?.summary.slowQueryCount ?? 0,
-        onSelect: () => setMongoView("slow_queries"),
-      },
-      {
-        key: "users",
-        label: "Users & clients",
-        count: () => mongoState.result?.users.length || undefined,
-        onSelect: () => setMongoView("users"),
-      },
-      { key: "charts", label: "Charts", onSelect: () => setMongoView("charts") },
-      {
-        key: "diagnostics",
-        label: "Diagnostics",
-        count: () => mongoState.result?.errors.reduce((sum, e) => sum + e.count, 0) || undefined,
-        onSelect: () => setMongoView("diagnostics"),
-      },
-    ],
+    items: MONGO_VIEWS.map((view) => ({
+      key: view,
+      ...MONGO_VIEW_INFO[view],
+      onSelect: () => setMongoView(view),
+    })),
   },
   nginx: {
     active: () => nginxState.activeView,
-    items: [
-      {
-        key: "endpoints",
-        label: "Endpoints",
-        count: () => nginxState.result?.endpointCount ?? 0,
-        onSelect: () => setNginxView("endpoints"),
-      },
-      { key: "traffic", label: "Traffic", onSelect: () => setNginxView("traffic") },
-      {
-        key: "clients",
-        label: "Clients",
-        count: () => nginxState.result?.clientCount ?? 0,
-        onSelect: () => setNginxView("clients"),
-      },
-      {
-        key: "referrers",
-        label: "Referrers",
-        count: () => nginxState.result?.referrerCount ?? 0,
-        onSelect: () => setNginxView("referrers"),
-      },
-      {
-        key: "userAgents",
-        label: "User agents",
-        count: () => nginxState.result?.userAgentCount ?? 0,
-        onSelect: () => setNginxView("userAgents"),
-      },
-    ],
+    items: NGINX_VIEWS.map((view) => ({
+      key: view,
+      ...NGINX_VIEW_INFO[view],
+      onSelect: () => setNginxView(view),
+    })),
   },
 } satisfies Record<AppMode, NavSection>;
 
@@ -114,7 +72,7 @@ const STATE = { pm2: analysisState, mongo: mongoState, nginx: nginxState } as co
 
 function metric(mode: AppMode): number {
   if (mode === "pm2") return analysisState.result?.summary.matched ?? 0;
-  if (mode === "mongo") return mongoState.result?.summary.slowQueryCount ?? 0;
+  if (mode === "mongo") return mongoState.result?.summary.count ?? 0;
   return nginxState.result?.summary.count ?? 0;
 }
 
@@ -201,7 +159,7 @@ function ModeNav(props: { mode: AppMode }) {
   );
 }
 
-function Brand() {
+export function Brand() {
   return (
     <>
       <svg viewBox="0 0 64 64" class="size-7 shrink-0" aria-hidden="true">
@@ -249,11 +207,10 @@ function ThemeToggle() {
   );
 }
 
-/** Replaces the sidebar until logs are loaded; the start page has its own log type tabs. */
+/** Replaces the sidebar until logs are loaded; the start page has the name and log type tabs. */
 export function StartBar() {
   return (
-    <header class="flex h-15 shrink-0 items-center gap-2.5 px-5">
-      <Brand />
+    <header class="flex h-15 shrink-0 items-center px-5">
       <ThemeToggle />
     </header>
   );

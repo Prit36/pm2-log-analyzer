@@ -164,7 +164,7 @@ try {
   await sample("reagg-2");
 
   log("reagg #3 minDuration >100ms");
-  await page.click('[data-testid="mongo-filter-duration-100"]');
+  await page.click('[data-testid="mongo-filter-duration-500"]');
   await waitReaggCount(3);
   await sample("reagg-3");
 

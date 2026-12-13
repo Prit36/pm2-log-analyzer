@@ -6,9 +6,16 @@ import type { AggregatedResult, EndpointTimeline } from "../parser/types";
 import { analysisStore, workerParseOptions } from "../store/analysisStore";
 import { mongoStore } from "../store/mongoStore";
 import { appModeStore } from "../store/appModeStore";
-import type { MongoAggregationResult } from "../mongo/types";
+import {
+  mongoResult as finishMongoReport,
+  type MongoDetail,
+  type MongoDetailKind,
+  type MongoAggregationResult,
+  type MongoLogLine,
+  type MongoReport,
+} from "../mongo/types";
 import { nginxStore } from "../store/nginxStore";
-import type { NginxFilters, NginxResult } from "../nginx/types";
+import type { NginxQuery, NginxResult } from "../nginx/types";
 
 /**
  * Large results travel through the Rust loopback payload server instead of the
@@ -219,7 +226,7 @@ export async function reaggregateNginxNative(): Promise<void> {
   }
 }
 
-export async function getNginxExportNative(options: NginxFilters): Promise<NginxResult | null> {
+export async function queryNginxNative(options: NginxQuery): Promise<NginxResult | null> {
   const seq = nginxRequestSeq;
   const result = await invoke<Pm2ReaggNativeResult>("reaggregate_nginx", { options });
   const payload = await readPayload<NginxResult>(result.payload);
@@ -283,6 +290,17 @@ export function endpointTimelineNative(method: string, path: string): Promise<En
   return invoke<EndpointTimeline>("pm2_endpoint_timeline", { options, method, path });
 }
 
+/** The bench fields read from a MongoDB result. */
+export function mongoBenchCounts(result: MongoAggregationResult | null) {
+  return {
+    slowQueryCount: result?.summary.count ?? 0,
+    collscanCount: result?.summary.collscans ?? 0,
+    patternsCount: result?.shapes.length ?? 0,
+    collectionsCount: result?.collections.length ?? 0,
+    p95DurationMs: result?.summary.p95Ms ?? 0,
+  };
+}
+
 interface MongoReaggNativeResult {
   payload?: NativePayload;
   reagg_wall_ms?: number;
@@ -294,27 +312,33 @@ export async function reaggregateMongoNative(): Promise<void> {
 
   try {
     const res = await invoke<MongoReaggNativeResult>("reaggregate_mongo", {
-      options: {
-        op: filters.operation,
-        planFilter:
-          filters.planFilter === "collscan_only" ? 1 : filters.planFilter === "ixscan_only" ? 2 : 0,
-        minDurationMs: filters.minDurationMs,
-        collection: filters.collection,
-        searchQuery: filters.searchQuery,
-        highScanRatioOnly: filters.highScanRatioOnly,
-        user: filters.userFilter,
-      },
+      options: filters,
     });
     if (seq !== mongoRequestSeq) return;
 
-    const payload = await readPayload<MongoAggregationResult>(res.payload);
-    setResult(payload);
+    const report = await readPayload<MongoReport>(res.payload);
+    setResult(report && finishMongoReport(report));
   } catch (err) {
     if (seq !== mongoRequestSeq) return;
     const message = err instanceof Error ? err.message : String(err);
     setError(message);
     throw err;
   }
+}
+
+export async function mongoDetailNative(
+  kind: MongoDetailKind,
+  key: string,
+): Promise<MongoDetail | null> {
+  const options = mongoStore.getState().filters;
+  return JSON.parse(await invoke<string>("mongo_detail", { options, kind, key }));
+}
+
+export async function mongoLineNative(
+  kind: "query" | "event",
+  index: number,
+): Promise<MongoLogLine | null> {
+  return JSON.parse(await invoke<string>("mongo_log_line", { kind, index }));
 }
 
 export async function clearNative(): Promise<void> {
@@ -330,21 +354,7 @@ export async function handleNativePathsUpload(
 ): Promise<void> {
   const startedAt = performance.now();
   const pm2Options = workerParseOptions(analysisStore.getState().filters);
-  const mongoFilters = mongoStore.getState().filters;
-  const mongoOptions = {
-    op: mongoFilters.operation,
-    planFilter:
-      mongoFilters.planFilter === "collscan_only"
-        ? 1
-        : mongoFilters.planFilter === "ixscan_only"
-          ? 2
-          : 0,
-    minDurationMs: mongoFilters.minDurationMs,
-    collection: mongoFilters.collection,
-    searchQuery: mongoFilters.searchQuery,
-    highScanRatioOnly: mongoFilters.highScanRatioOnly,
-    user: mongoFilters.userFilter,
-  };
+  const mongoOptions = mongoStore.getState().filters;
 
   const {
     setParsing: setPm2Parsing,
@@ -433,9 +443,9 @@ export async function handleNativePathsUpload(
     }
 
     // Both payloads travel over the loopback server, so fetch them together.
-    const [pm2Result, mongoResult, nginxResult] = await Promise.all([
+    const [pm2Result, mongoReport, nginxResult] = await Promise.all([
       readPayload<AggregatedResult>(res.pm2?.payload),
-      readPayload<MongoAggregationResult>(res.mongo?.payload),
+      readPayload<MongoReport>(res.mongo?.payload),
       readPayload<NginxResult>(res.nginx?.payload),
     ]);
 
@@ -476,9 +486,9 @@ export async function handleNativePathsUpload(
       setPm2Parsing(false);
     }
 
-    if (res.mongo && mongoResult) {
+    if (res.mongo && mongoReport) {
       nativeMongoActive = true;
-      const parsed = mongoResult;
+      const parsed = finishMongoReport(mongoReport);
       mongoTotalLines = res.mongo.total_lines;
       mongoSlowQueries = res.mongo.slow_query_count;
       mongoWallMs = res.mongo.parse_wall_ms;
@@ -493,21 +503,14 @@ export async function handleNativePathsUpload(
           at: new Date().toISOString(),
           source: "native",
           parseWallMs: 0,
-          slowQueryCount: 0,
-          collscanCount: 0,
-          patternsCount: 0,
-          collectionsCount: 0,
-          p95DurationMs: 0,
+          ...mongoBenchCounts(null),
           reaggTimes: [],
         };
       }
       Object.assign(w.__MONGO_BENCH__, {
         parseWallMs: mongoWallMs,
+        ...mongoBenchCounts(parsed),
         slowQueryCount: mongoSlowQueries,
-        collscanCount: parsed?.summary?.collscanCount ?? 0,
-        patternsCount: parsed?.patterns?.length ?? 0,
-        collectionsCount: parsed?.collections?.length ?? 0,
-        p95DurationMs: parsed?.summary?.p95DurationMs ?? 0,
       });
       setMongoProgress({ stage: "complete", processed: 100, total: 100, percent: 100 });
       setMongoParsing(false);

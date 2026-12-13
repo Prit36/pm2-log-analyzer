@@ -6,6 +6,10 @@ export class MongoEngine {
     [Symbol.dispose](): void;
     clear(): void;
     /**
+     * One shape, collection, client, user or index within the filters, as JSON.
+     */
+    detail(op: string, issue: string, min_duration_ms: number, collection: string, search: string, user: string, client: string, date: string, kind: string, key: string): string;
+    /**
      * Encode shard data into compact transferable byte array for web worker messaging
      */
     encode_shard(): Uint8Array;
@@ -22,6 +26,10 @@ export class MongoEngine {
      */
     ingest_ptr(len: number): number;
     /**
+     * The raw log line of a query (`"query"`) or event (`"event"`), as JSON.
+     */
+    log_line(kind: string, index: number): string;
+    /**
      * Merge another MongoEngine into this one
      */
     merge(other: MongoEngine): void;
@@ -35,9 +43,9 @@ export class MongoEngine {
      */
     parse_shard_ingest(len: number, shard_start: number, shard_end: number, file_size: number): number;
     /**
-     * Fast reaggregate returning serialized JSON string.
+     * The dashboard report for the queries that pass the filters, as JSON.
      */
-    reaggregate(op: string, plan_filter: number, min_duration_ms: number, collection: string, search_query: string, high_scan_ratio_only: boolean, user: string): string;
+    reaggregate(op: string, issue: string, min_duration_ms: number, collection: string, search: string, user: string, client: string, date: string, order: string): string;
     slow_query_count(): number;
     total_lines(): number;
 }
@@ -48,21 +56,23 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_mongoengine_free: (a: number, b: number) => void;
     readonly mongoengine_clear: (a: number) => void;
+    readonly mongoengine_detail: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number) => [number, number];
     readonly mongoengine_encode_shard: (a: number) => [number, number];
     readonly mongoengine_end_shard: (a: number) => void;
     readonly mongoengine_feed: (a: number, b: number, c: number) => number;
     readonly mongoengine_ingest_ptr: (a: number, b: number) => number;
+    readonly mongoengine_log_line: (a: number, b: number, c: number, d: number) => [number, number];
     readonly mongoengine_merge: (a: number, b: number) => void;
     readonly mongoengine_merge_shard_bytes: (a: number, b: number, c: number) => void;
     readonly mongoengine_new: () => number;
     readonly mongoengine_parse_shard_ingest: (a: number, b: number, c: number, d: number, e: number) => number;
-    readonly mongoengine_reaggregate: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number];
+    readonly mongoengine_reaggregate: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number) => [number, number];
     readonly mongoengine_slow_query_count: (a: number) => number;
     readonly mongoengine_total_lines: (a: number) => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;
-    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
+    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_start: () => void;
 }
 

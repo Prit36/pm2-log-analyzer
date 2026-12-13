@@ -1,15 +1,54 @@
 import { buildXlsx, downloadXlsx, type XlsxBook, type XlsxColumn } from "../utils/xlsx";
-import type { MongoAggregationResult } from "./types";
-
-/** Slow queries exported, longest first, to keep the workbook responsive. */
-const MAX_SLOW_QUERIES = 2500;
+import {
+  clientLabel,
+  indexLabel,
+  ISSUE_LABELS,
+  planText,
+  readsPerResult,
+  shapeIssues,
+  userLabel,
+} from "./describe";
+import type { MongoAggregationResult, MongoMetrics } from "./types";
 
 type SheetColumn<Row> = XlsxColumn<Row> & { header: string; width: number };
 
-function headerStyle(book: XlsxBook): number {
-  // Emerald 900
-  return book.style({ fill: "064E3B", color: "FFFFFF", bold: true });
-}
+const text = <Row>(
+  header: string,
+  width: number,
+  value: (row: Row) => string,
+): SheetColumn<Row> => ({ header, width, kind: "text", value });
+
+const number = <Row>(
+  header: string,
+  width: number,
+  value: (row: Row) => number,
+): SheetColumn<Row> => ({ header, width, kind: "number", value });
+
+const seconds = (ms: number) => Math.round(ms / 10) / 100;
+const ratio = (row: Pick<MongoMetrics, "docs" | "returned">) =>
+  Math.round(readsPerResult(row) * 10) / 10;
+/** The server's own time, as the log prints it. */
+const moment = (at: number) =>
+  at > 0 ? new Date(at).toISOString().slice(0, 19).replace("T", " ") : "";
+
+/** The numbers every grouping carries. */
+const metricColumns: SheetColumn<MongoMetrics>[] = [
+  number("Slow queries", 14, (m) => m.count),
+  number("Total time (s)", 15, (m) => seconds(m.totalMs)),
+  number("p50 (ms)", 12, (m) => m.p50Ms),
+  number("p95 (ms)", 12, (m) => m.p95Ms),
+  number("p99 (ms)", 12, (m) => m.p99Ms),
+  number("Max (ms)", 12, (m) => m.maxMs),
+  number("Docs read", 16, (m) => m.docs),
+  number("Keys read", 16, (m) => m.keysRead),
+  number("Docs returned", 15, (m) => m.returned),
+  number("Read per result", 16, ratio),
+  number("Planning (s)", 14, (m) => seconds(m.planningMs)),
+  number("Storage wait (s)", 16, (m) => seconds(m.readMs)),
+  number("CPU (s)", 12, (m) => seconds(m.cpuMs)),
+  number("Collection scans", 17, (m) => m.collscans),
+  number("Mostly planning", 16, (m) => m.slowPlans),
+];
 
 async function addSheet<Row>(
   book: XlsxBook,
@@ -17,7 +56,9 @@ async function addSheet<Row>(
   rows: Row[],
   columns: SheetColumn<Row>[],
 ) {
-  const header = headerStyle(book);
+  if (rows.length === 0) return;
+  // Emerald 900
+  const header = book.style({ fill: "064E3B", color: "FFFFFF", bold: true });
   await book.sheet({
     name,
     widths: columns.map(({ width }) => width),
@@ -27,135 +68,111 @@ async function addSheet<Row>(
   });
 }
 
-/** Few rows, and an ID cell is a number or "N/A", so these are written as single cells. */
-async function addErrorSheet(book: XlsxBook, errors: MongoAggregationResult["errors"]) {
-  const style = headerStyle(book);
-  const headers = ["Timestamp", "Severity", "Component", "ID", "Occurrences", "Message"];
-  await book.sheet({
-    name: "Errors & Warnings",
-    widths: [26, 12, 16, 14, 14, 60],
-    freeze: { rows: 1, columns: 0 },
-    head: [
-      { cells: headers.map((value) => ({ value, style })) },
-      ...errors.map((e) => ({
-        cells: [e.timestamp, e.severity, e.component, e.id || "N/A", e.count, e.msg].map(
-          (value) => ({ value }),
-        ),
-      })),
-    ],
-  });
-}
-
-function seconds(ms: number): number {
-  return Math.round((ms / 1000) * 100) / 100;
-}
-
 export async function exportMongoSpreadsheet(
   result: MongoAggregationResult,
   fileName: string = "mongo-analysis.xlsx",
 ): Promise<void> {
   const blob = await buildXlsx({ creator: "MongoDB Log Analyzer" }, async (book) => {
-    await addSheet(book, "Query Patterns", result.patterns, [
-      { header: "Namespace", width: 32, kind: "text", value: (p) => p.ns },
-      { header: "Operation", width: 14, kind: "text", value: (p) => p.op },
-      { header: "Plan Summary", width: 22, kind: "text", value: (p) => p.planSummary },
-      { header: "Query Fingerprint", width: 55, kind: "text", value: (p) => p.fingerprint },
-      { header: "Count", width: 12, kind: "number", value: (p) => p.count },
-      {
-        header: "Total Time (s)",
-        width: 16,
-        kind: "number",
-        value: (p) => seconds(p.totalDurationMs),
-      },
-      { header: "Avg (ms)", width: 14, kind: "number", value: (p) => p.avgDurationMs },
-      { header: "P95 (ms)", width: 14, kind: "number", value: (p) => p.p95DurationMs },
-      { header: "Max (ms)", width: 14, kind: "number", value: (p) => p.maxDurationMs },
-      { header: "COLLSCANs", width: 14, kind: "number", value: (p) => p.collscanCount },
-      { header: "Scan Ratio", width: 14, kind: "number", value: (p) => p.scanRatio },
-      { header: "Avg Docs Examined", width: 18, kind: "number", value: (p) => p.avgDocsExamined },
-      {
-        header: "Suggested Index",
-        width: 45,
-        kind: "text",
-        value: (p) => p.indexSuggestion || "N/A",
-      },
+    // Always written, because a workbook needs a sheet.
+    await addSheet(
+      book,
+      "Summary",
+      [
+        ["Log lines", result.totalLines],
+        ["Slow queries", result.summary.count],
+        ["Total time (s)", seconds(result.summary.totalMs)],
+        ["p50 (ms)", result.summary.p50Ms],
+        ["p95 (ms)", result.summary.p95Ms],
+        ["p99 (ms)", result.summary.p99Ms],
+        ["Max (ms)", result.summary.maxMs],
+        ["Docs read", result.summary.docs],
+        ["Docs returned", result.summary.returned],
+        ["Planning (s)", seconds(result.summary.planningMs)],
+        ["Storage wait (s)", seconds(result.summary.readMs)],
+        ["Connections opened", result.connections.opened],
+        ["Most connections open", result.connections.peak],
+        ["Failed logins", result.connections.failedLogins],
+      ] satisfies [string, number][],
+      [text("Metric", 24, ([label]) => label), number("Value", 18, ([, value]) => value)],
+    );
+    await addSheet(book, "Queries", result.shapes, [
+      text("Collection", 34, (row) => row.ns),
+      text("Operation", 14, (row) => row.op),
+      text("Query", 70, (row) => row.text),
+      text("Problems", 36, (row) =>
+        shapeIssues(row)
+          .map(({ issue }) => ISSUE_LABELS[issue])
+          .join(", "),
+      ),
+      ...metricColumns,
+      text("Plan", 60, (row) => planText(row.plan)),
+      number("Plans", 10, (row) => row.planCount),
+      text("Missing indexes", 70, (row) => row.indexCommands.join("\n")),
     ]);
-
-    await addSheet(book, "Slow Queries", result.slowQueries.slice(0, MAX_SLOW_QUERIES), [
-      { header: "Timestamp", width: 26, kind: "text", value: (q) => q.timestamp },
-      { header: "User", width: 18, kind: "text", value: (q) => q.user || "system" },
-      { header: "Connection", width: 14, kind: "text", value: (q) => q.ctx || "" },
-      { header: "Duration (ms)", width: 15, kind: "number", value: (q) => q.durationMs },
-      { header: "Operation", width: 14, kind: "text", value: (q) => q.op },
-      { header: "Namespace", width: 32, kind: "text", value: (q) => q.ns },
-      { header: "Plan", width: 22, kind: "text", value: (q) => q.planSummary },
-      { header: "Docs Examined", width: 16, kind: "number", value: (q) => q.docsExamined },
-      { header: "Keys Examined", width: 16, kind: "number", value: (q) => q.keysExamined },
-      { header: "Returned", width: 14, kind: "number", value: (q) => q.nreturned },
-      {
-        header: "Scan Ratio",
-        width: 14,
-        kind: "number",
-        value: (q) => Math.round(q.scanRatio * 10) / 10,
-      },
-      { header: "Yields", width: 12, kind: "number", value: (q) => q.numYields },
-      { header: "ResLen (B)", width: 14, kind: "number", value: (q) => q.reslen },
-      { header: "Remote IP", width: 24, kind: "text", value: (q) => q.remote || "unknown" },
+    await addSheet(book, "Missing indexes", result.suggestions, [
+      text("Collection", 34, (row) => row.ns),
+      text("Index", 50, (row) => row.keys),
+      number("Slow queries", 14, (row) => row.count),
+      number("Total time (s)", 15, (row) => seconds(row.totalMs)),
+      number("Read per result", 16, ratio),
+      number("Query shapes", 14, (row) => row.shapes.length),
+      text("Plan now", 60, (row) => planText(row.plan)),
+      text("Command", 90, (row) => row.command),
     ]);
-
+    await addSheet(book, "Indexes used", result.indexes, [
+      text("Collection", 34, (row) => row.ns),
+      text("Index", 60, (row) => indexLabel(row.keys)),
+      number("Query shapes", 14, (row) => row.shapes),
+      ...metricColumns,
+    ]);
     await addSheet(book, "Collections", result.collections, [
-      { header: "Namespace", width: 32, kind: "text", value: (c) => c.ns },
-      { header: "Query Count", width: 15, kind: "number", value: (c) => c.queryCount },
-      {
-        header: "Total Time (s)",
-        width: 16,
-        kind: "number",
-        value: (c) => seconds(c.totalDurationMs),
-      },
-      { header: "Avg Duration (ms)", width: 18, kind: "number", value: (c) => c.avgDurationMs },
-      { header: "P95 Duration (ms)", width: 18, kind: "number", value: (c) => c.p95DurationMs },
-      { header: "Max Duration (ms)", width: 18, kind: "number", value: (c) => c.maxDurationMs },
-      { header: "COLLSCANs", width: 15, kind: "number", value: (c) => c.collscanCount },
-      {
-        header: "Total Docs Examined",
-        width: 22,
-        kind: "number",
-        value: (c) => c.totalDocsExamined,
-      },
-      { header: "Scan Ratio", width: 15, kind: "number", value: (c) => c.scanRatio },
+      text("Collection", 34, (row) => row.ns),
+      number("Query shapes", 14, (row) => row.shapes),
+      ...metricColumns,
     ]);
-
-    if (result.errors.length > 0) await addErrorSheet(book, result.errors);
-
-    if (result.users && result.users.length > 0)
-      await addSheet(book, "User Activity", result.users, [
-        { header: "Username", width: 22, kind: "text", value: (u) => u.userName },
-        { header: "Auth DB", width: 14, kind: "text", value: (u) => u.authDb || "N/A" },
-        { header: "Client App", width: 24, kind: "text", value: (u) => u.appName || "N/A" },
-        {
-          header: "Client IPs",
-          width: 26,
-          kind: "text",
-          value: (u) => u.clientIps.join(", ") || "N/A",
-        },
-        { header: "Slow Queries", width: 14, kind: "number", value: (u) => u.slowQueryCount },
-        { header: "COLLSCANs", width: 14, kind: "number", value: (u) => u.collscanCount },
-        {
-          header: "Total Time (s)",
-          width: 16,
-          kind: "number",
-          value: (u) => seconds(u.totalDurationMs),
-        },
-        { header: "Avg (ms)", width: 14, kind: "number", value: (u) => u.avgDurationMs },
-        { header: "P95 (ms)", width: 14, kind: "number", value: (u) => u.p95DurationMs },
-        { header: "Max (ms)", width: 14, kind: "number", value: (u) => u.maxDurationMs },
-        { header: "Docs Examined", width: 16, kind: "number", value: (u) => u.totalDocsExamined },
-        { header: "Scan Ratio", width: 14, kind: "number", value: (u) => u.scanRatio },
-        { header: "Auth Success", width: 14, kind: "number", value: (u) => u.authSuccessCount },
-        { header: "Auth Fails", width: 14, kind: "number", value: (u) => u.authFailCount },
-        { header: "First Active", width: 24, kind: "text", value: (u) => u.firstActive || "N/A" },
-        { header: "Last Active", width: 24, kind: "text", value: (u) => u.lastActive || "N/A" },
-      ]);
+    await addSheet(book, "Slowest runs", result.operations, [
+      text("Time", 22, (row) => moment(row.at)),
+      text("Collection", 34, (row) => row.ns),
+      text("Operation", 14, (row) => row.op),
+      number("Duration (ms)", 15, (row) => row.durationMs),
+      number("Planning (ms)", 15, (row) => row.planningMs),
+      number("Storage wait (ms)", 18, (row) => row.readMs),
+      number("Docs read", 14, (row) => row.docs),
+      number("Keys read", 14, (row) => row.keysRead),
+      number("Docs returned", 15, (row) => row.returned),
+      number("Response bytes", 16, (row) => row.responseBytes),
+      text("Problems", 36, (row) => row.issues.map((issue) => ISSUE_LABELS[issue]).join(", ")),
+      text("Plan", 60, (row) => planText(row.plan)),
+      text("Client", 24, (row) => clientLabel(row.client)),
+      text("User", 22, (row) => userLabel(row.user)),
+    ]);
+    await addSheet(book, "Clients", result.clients, [
+      text("Address", 24, (row) => clientLabel(row.name)),
+      number("Connections opened", 20, (row) => row.opened),
+      number("Logins", 12, (row) => row.logins),
+      number("Failed logins", 14, (row) => row.failedLogins),
+      text("Users", 36, (row) => row.users.map(userLabel).join(", ")),
+      ...metricColumns,
+    ]);
+    await addSheet(book, "Users", result.users, [
+      text("User", 24, (row) => userLabel(row.name)),
+      text("Login database", 18, (row) => row.db),
+      number("Addresses", 12, (row) => row.clients),
+      number("Logins", 12, (row) => row.logins),
+      number("Failed logins", 14, (row) => row.failedLogins),
+      ...metricColumns,
+    ]);
+    await addSheet(book, "Server events", result.events, [
+      text("Level", 10, (row) => row.severity),
+      text("Component", 16, (row) => row.component),
+      number("ID", 12, (row) => row.id),
+      text("Event", 50, (row) => row.message),
+      text("Code", 30, (row) => row.code),
+      number("Times", 12, (row) => row.count),
+      text("First seen", 22, (row) => moment(row.firstAt)),
+      text("Last seen", 22, (row) => moment(row.lastAt)),
+      text("Most common detail", 90, (row) => row.details[0]?.text ?? ""),
+    ]);
   });
   downloadXlsx(blob, fileName.endsWith(".xlsx") ? fileName : `${fileName}.xlsx`);
 }

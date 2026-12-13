@@ -1,27 +1,94 @@
-//! JSON primitives used by the reaggregation report.
+//! JSON and percentile helpers for the report.
 
-use std::fmt::Write;
+use std::fmt::{Display, Write};
 
-/// Nearest-rank percentile without sorting the full duration array.
-#[inline(always)]
-pub(super) fn calc_percentile(values: &mut [u32], percentile: f64) -> u32 {
-    if values.is_empty() {
-        return 0;
+/// A JSON text under construction. Commas are placed by looking at what was written last.
+pub(super) struct Json(String);
+
+impl Json {
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self(String::with_capacity(capacity))
     }
-    let index = percentile_index(values.len(), percentile);
-    *values.select_nth_unstable(index).1
+
+    pub fn finish(self) -> String {
+        self.0
+    }
+
+    fn separate(&mut self) {
+        if !matches!(self.0.as_bytes().last(), None | Some(b'{' | b'[' | b':')) {
+            self.0.push(',');
+        }
+    }
+
+    pub fn key(&mut self, name: &str) -> &mut Self {
+        self.separate();
+        self.0.push('"');
+        self.0.push_str(name);
+        self.0.push_str("\":");
+        self
+    }
+
+    pub fn number(&mut self, value: impl Display) -> &mut Self {
+        self.separate();
+        let _ = write!(self.0, "{value}");
+        self
+    }
+
+    pub fn string(&mut self, value: &str) -> &mut Self {
+        self.separate();
+        self.0.push('"');
+        let mut written = 0;
+        for (index, byte) in value.bytes().enumerate() {
+            if byte >= 0x20 && byte != b'"' && byte != b'\\' {
+                continue;
+            }
+            self.0.push_str(&value[written..index]);
+            let _ = match byte {
+                b'"' => self.0.write_str("\\\""),
+                b'\\' => self.0.write_str("\\\\"),
+                _ => write!(self.0, "\\u{byte:04x}"),
+            };
+            written = index + 1;
+        }
+        self.0.push_str(&value[written..]);
+        self.0.push('"');
+        self
+    }
+
+    pub fn object(&mut self, body: impl FnOnce(&mut Self)) -> &mut Self {
+        self.separate();
+        self.0.push('{');
+        body(self);
+        self.0.push('}');
+        self
+    }
+
+    pub fn array<T>(
+        &mut self,
+        items: impl IntoIterator<Item = T>,
+        mut item: impl FnMut(&mut Self, T),
+    ) -> &mut Self {
+        self.separate();
+        self.0.push('[');
+        for value in items {
+            item(self, value);
+        }
+        self.0.push(']');
+        self
+    }
 }
 
-/// The summary's four nearest-rank percentiles, found from high to low rank.
-pub(super) fn calc_percentiles4(values: &mut [u32]) -> [u32; 4] {
+/// Nearest-rank percentiles in ascending order of `percents`, without a full sort.
+pub(super) fn percentiles<const N: usize>(values: &mut [u32], percents: [f64; N]) -> [u32; N] {
+    let mut result = [0; N];
     if values.is_empty() {
-        return [0; 4];
+        return result;
     }
-    let ranks = [50.0, 90.0, 95.0, 99.0].map(|p| percentile_index(values.len(), p));
-    let mut result = [0; 4];
+    let ranks = percents
+        .map(|percent| ((values.len() as f64 * percent / 100.0).ceil() as usize).saturating_sub(1));
     let mut end = values.len();
-    for index in (0..4).rev() {
-        if index < 3 && ranks[index] == ranks[index + 1] {
+    for index in (0..N).rev() {
+        if index + 1 < N && ranks[index] == ranks[index + 1] {
             result[index] = result[index + 1];
             continue;
         }
@@ -30,98 +97,3 @@ pub(super) fn calc_percentiles4(values: &mut [u32]) -> [u32; 4] {
     }
     result
 }
-
-#[inline(always)]
-fn percentile_index(len: usize, percentile: f64) -> usize {
-    (((len as f64) * (percentile / 100.0)).ceil() as usize).saturating_sub(1)
-}
-
-/// Append `text` with JSON string escapes applied.
-#[inline]
-pub(super) fn write_escaped_json(out: &mut String, text: &str) {
-    let bytes = text.as_bytes();
-    let mut last = 0;
-    for (index, &byte) in bytes.iter().enumerate() {
-        let escape = match byte {
-            b'"' => r#"\""#,
-            b'\\' => r"\\",
-            b'\n' => r"\n",
-            b'\r' => r"\r",
-            b'\t' => r"\t",
-            _ => continue,
-        };
-        if index > last {
-            // SAFETY: original string is valid UTF-8, ascii char boundary slice is valid UTF-8
-            out.push_str(unsafe { std::str::from_utf8_unchecked(&bytes[last..index]) });
-        }
-        out.push_str(escape);
-        last = index + 1;
-    }
-    if last < bytes.len() {
-        // SAFETY: original string is valid UTF-8, ascii char boundary slice is valid UTF-8
-        out.push_str(unsafe { std::str::from_utf8_unchecked(&bytes[last..]) });
-    }
-}
-
-/// Append an epoch-millisecond instant as an ISO-8601 UTC timestamp.
-pub(super) fn write_epoch_to_iso(out: &mut String, epoch_ms: i64) {
-    if epoch_ms <= 0 {
-        out.push_str("1970-01-01T00:00:00.000Z");
-        return;
-    }
-    let total_seconds = epoch_ms / 1000;
-    let second_of_day = (total_seconds % 86400 + 86400) % 86400;
-    let (year, month, day) = civil_from_days(total_seconds / 86400);
-    let _ = write!(
-        out,
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
-        year,
-        month,
-        day,
-        second_of_day / 3600,
-        (second_of_day % 3600) / 60,
-        second_of_day % 60,
-        epoch_ms % 1000,
-    );
-}
-
-/// The civil date `days` after 1970-01-01.
-fn civil_from_days(mut days: i64) -> (i64, i64, i64) {
-    let mut year = 1970;
-    loop {
-        let days_in_year = 365 + leap_day(year);
-        if days < days_in_year {
-            break;
-        }
-        days -= days_in_year;
-        year += 1;
-    }
-    let month_days = [
-        31,
-        28 + leap_day(year),
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    let mut month = 1;
-    for &days_in_month in &month_days {
-        if days < days_in_month {
-            break;
-        }
-        days -= days_in_month;
-        month += 1;
-    }
-    (year, month, days + 1)
-}
-
-fn leap_day(year: i64) -> i64 {
-    i64::from(year % 4 == 0 && (year % 100 != 0 || year % 400 == 0))
-}
-

@@ -13,31 +13,10 @@ import { formatMs, formatNum } from "../utils/format";
 import { buildApiTsv, filterApiEndpoints, sortApiEndpoints } from "../utils/exportSpreadsheet";
 import { ariaBool } from "../utils/aria";
 import { cn } from "../utils/cn";
+import { MethodBadge } from "./ui/Tag";
 
 const GRID =
   "grid grid-cols-[minmax(0,1fr)_76px_64px_68px_128px_68px_72px] items-center gap-x-2 px-4";
-
-const METHOD_TONE = new Map([
-  ["GET", "text-sky-700 bg-sky-50 dark:text-sky-300 dark:bg-sky-950/50"],
-  ["POST", "text-emerald-700 bg-emerald-50 dark:text-emerald-300 dark:bg-emerald-950/50"],
-  ["PUT", "text-amber-700 bg-amber-50 dark:text-amber-300 dark:bg-amber-950/50"],
-  ["PATCH", "text-amber-700 bg-amber-50 dark:text-amber-300 dark:bg-amber-950/50"],
-  ["DELETE", "text-rose-700 bg-rose-50 dark:text-rose-300 dark:bg-rose-950/50"],
-]);
-
-export function MethodBadge(props: { method: string }) {
-  return (
-    <span
-      class={cn(
-        "inline-flex w-14 shrink-0 justify-center rounded py-0.5 font-mono-data text-[10.5px] font-semibold",
-        METHOD_TONE.get(props.method) ??
-          "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300",
-      )}
-    >
-      {props.method}
-    </span>
-  );
-}
 
 function latencyTone(ms: number): string {
   if (ms >= 3000) return "bg-rose-500";

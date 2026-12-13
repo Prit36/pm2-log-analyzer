@@ -10,11 +10,9 @@ import { reaggregate } from "../hooks/useParserWorker";
 import { formatDuration, formatMs, formatNum } from "../utils/format";
 import { buildCronTsv, sortCronJobs } from "../utils/exportSpreadsheet";
 import { cn } from "../utils/cn";
-import { EmptyNote, ghostButtonClass, inputClass } from "./ui/primitives";
+import { EmptyNote, ghostButtonClass, MinMsField, SearchInput } from "./ui/primitives";
 import { VirtualList } from "./ui/VirtualList";
 import { MODE_THEME } from "./ui/theme";
-
-const fieldClass = cn(inputClass, MODE_THEME.pm2.ring);
 
 const GRID =
   "grid grid-cols-[minmax(0,1.2fr)_56px_56px_56px_64px_64px_64px_64px_64px] items-center gap-2 px-4";
@@ -174,31 +172,26 @@ export function CronTable() {
           </span>
         </h2>
         <div class="flex flex-wrap items-center gap-2">
-          <input
-            type="search"
-            value={filters().cronQuery}
-            onInput={(e) => {
-              setFilters({ cronQuery: e.currentTarget.value });
-              void reaggregate();
-            }}
+          <SearchInput
+            label="Filter cron jobs by name"
             placeholder="Filter jobs"
-            aria-label="Filter cron jobs by name"
-            class={cn(fieldClass, "w-40")}
-          />
-          <input
-            type="number"
-            min={0}
-            value={filters().cronMinMs || ""}
-            onInput={(e) => {
-              setFilters({ cronMinMs: Math.max(0, Number(e.currentTarget.value) || 0) });
+            value={filters().cronQuery}
+            onInput={(cronQuery) => {
+              setFilters({ cronQuery });
               void reaggregate();
             }}
-            title="Minimum run duration (ms)"
-            aria-label="Minimum run duration in milliseconds"
-            class={cn(fieldClass, "w-24")}
-            placeholder="Min ms"
+            ring={MODE_THEME.pm2.ring}
+            class="w-44"
           />
-          <label class="flex h-8 items-center gap-1.5 rounded-md px-2 text-[13px] text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800">
+          <MinMsField
+            label="Minimum run duration in milliseconds"
+            value={filters().cronMinMs}
+            onChange={(cronMinMs) => {
+              setFilters({ cronMinMs });
+              void reaggregate();
+            }}
+          />
+          <label class={cn(ghostButtonClass, "cursor-pointer")}>
             <input
               type="checkbox"
               checked={filters().cronShowFailedOnly}

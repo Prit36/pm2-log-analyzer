@@ -4,6 +4,7 @@ mod aggregate;
 #[cfg(target_arch = "wasm32")]
 mod bindings;
 mod parse;
+mod time;
 mod wire;
 
 pub use aggregate::{Filters, Partial, Report, merge_partials};
@@ -175,8 +176,7 @@ fn canonical_text(mut bytes: &[u8]) -> Cow<'_, str> {
 
 /// One request. `endpoint` is the interned `METHOD path` request target, `visitor`
 /// the interned (client, referrer, user agent) triple and `time` the interned
-/// (date, hour) bucket. Body sizes that do not fit `u32` are kept in
-/// `Engine::large_bytes`.
+/// five-minute slot. Body sizes that do not fit `u32` are kept in `Engine::large_bytes`.
 #[derive(Clone, Copy)]
 struct Row {
     endpoint: u32,
@@ -184,7 +184,20 @@ struct Row {
     time: u32,
     bytes: u32,
     status: u16,
-    timed: bool,
+    /// Seconds into the slot, plus `TIMED` when the row has an entry in `timings`.
+    moment: u16,
+}
+
+const TIMED: u16 = 1 << 15;
+
+impl Row {
+    fn timed(&self) -> bool {
+        self.moment & TIMED != 0
+    }
+
+    fn second(&self) -> u16 {
+        self.moment & !TIMED
+    }
 }
 
 const LARGE_BYTES: u32 = u32::MAX;
@@ -206,11 +219,6 @@ const CHUNK_ROWS: usize = 1 << 16;
 struct Chunk {
     rows: Vec<Row>,
     timings: Vec<Timing>,
-}
-
-struct HourSlot {
-    date: u32,
-    hour: u8,
 }
 
 /// Endpoint groups for one normalization mode, filled incrementally as endpoints arrive.
@@ -237,9 +245,8 @@ pub struct Engine {
     visitor_fields: Vec<[u32; 3]>,
     visitor_key: Vec<u8>,
     methods: Intern,
-    dates: Vec<[u8; 10]>,
-    date_ids: HashMap<u32, u32>,
-    times: Vec<HourSlot>,
+    /// Slot key per time id.
+    times: Vec<u32>,
     time_ids: HashMap<u32, u32>,
     last_time: Option<(u32, u32)>,
     normalized: [Option<Normalized>; 2],
@@ -328,8 +335,7 @@ impl Engine {
         id
     }
 
-    /// `key` orders (date, hour) numerically; `date` is the `YYYY-MM-DD` label.
-    fn time_id(&mut self, key: u32, date: [u8; 10], hour: u8) -> u32 {
+    fn time_id(&mut self, key: u32) -> u32 {
         if let Some((last_key, id)) = self.last_time
             && last_key == key
         {
@@ -338,15 +344,7 @@ impl Engine {
         let next = self.times.len() as u32;
         let id = *self.time_ids.entry(key).or_insert(next);
         if id == next {
-            let next_date = self.dates.len() as u32;
-            let date_id = *self.date_ids.entry(key / 24).or_insert(next_date);
-            if date_id == next_date {
-                self.dates.push(date);
-            }
-            self.times.push(HourSlot {
-                date: date_id,
-                hour,
-            });
+            self.times.push(key);
         }
         self.last_time = Some((key, id));
         id
@@ -372,7 +370,7 @@ impl Engine {
         // SAFETY of unwrap: a chunk was pushed above when none had room.
         let chunk = self.chunks.last_mut().expect("row chunk");
         if let Some(timing) = timing {
-            row.timed = true;
+            row.moment |= TIMED;
             chunk.timings.push(timing);
         }
         chunk.rows.push(row);

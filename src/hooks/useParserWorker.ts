@@ -8,6 +8,7 @@ import LogParserWorker from "../workers/logParserWorker.ts?worker";
 import { analysisStore, workerParseOptions } from "../store/analysisStore";
 import { isDesktop } from "../utils/platform";
 import { whenIdle } from "../utils/idle";
+import { createLatest } from "../utils/latest";
 import { apiFromColumns } from "../wasm/decodePartial";
 import type { EndpointTimeline } from "../parser";
 import {
@@ -346,38 +347,14 @@ function requestTimeline(method: string, path: string): Promise<EndpointTimeline
   });
 }
 
-/** The scan in flight, and the newest request waiting for it. */
-let timelineBusy = false;
-let timelineQueued: { start: () => Promise<void>; drop: () => void } | null = null;
+const latestTimeline = createLatest<EndpointTimeline>();
 
-function pumpTimeline(): void {
-  const job = timelineQueued;
-  if (timelineBusy || !job) return;
-  timelineQueued = null;
-  timelineBusy = true;
-  void job.start().finally(() => {
-    timelineBusy = false;
-    pumpTimeline();
-  });
-}
-
-/**
- * One endpoint's days and hours under the current filters. One scan runs at a time and only
- * the newest request waits behind it, so stepping through endpoints never queues a scan per
- * row; a request overtaken while waiting resolves to null.
- */
+/** One endpoint's days and hours under the current filters; null when a newer request took over. */
 export function fetchEndpointTimeline(
   method: string,
   path: string,
 ): Promise<EndpointTimeline | null> {
-  return new Promise((resolve, reject) => {
-    timelineQueued?.drop();
-    timelineQueued = {
-      start: () => requestTimeline(method, path).then(resolve, reject),
-      drop: () => resolve(null),
-    };
-    pumpTimeline();
-  });
+  return latestTimeline(() => requestTimeline(method, path));
 }
 
 export async function resetPm2Filters(): Promise<void> {

@@ -380,7 +380,7 @@ try {
 
     // Reagg #3: minDuration > 100ms
     const reagg3_t0 = Date.now();
-    await cdp.eval(`document.querySelector('[data-testid="mongo-filter-duration-100"]')?.click()`);
+    await cdp.eval(`document.querySelector('[data-testid="mongo-filter-duration-500"]')?.click()`);
     for (let w = 0; w < 100; w++) {
       const cnt = await cdp.eval(`window.__MONGO_BENCH__?.reaggTimes?.length ?? 0`);
       if (cnt >= 3) break;

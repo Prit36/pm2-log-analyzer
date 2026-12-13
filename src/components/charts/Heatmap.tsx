@@ -72,7 +72,7 @@ export function Heatmap(props: {
         <span />
         <For each={HOURS}>
           {(hour) => (
-            <span class="text-center text-[10px] text-slate-500 tabular-nums dark:text-slate-400">
+            <span class="text-center text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
               {hour % 3 === 0 ? String(hour).padStart(2, "0") : ""}
             </span>
           )}
@@ -110,7 +110,7 @@ export function Heatmap(props: {
           )}
         </For>
       </div>
-      <div class="mt-2 flex items-center justify-end gap-1.5 text-[10px] text-slate-500 dark:text-slate-400">
+      <div class="mt-2 flex items-center justify-end gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
         <span>Less</span>
         <For each={STEPS}>
           {(step) => (

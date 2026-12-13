@@ -3,7 +3,9 @@
 
 use hashbrown::{HashMap, HashSet};
 
-use crate::aggregate::{Counts, Diagnostics, Histogram, Metrics, Partial, TimingAcc};
+use crate::aggregate::{
+    Counts, Diagnostics, ErrorAcc, Histogram, Metrics, Partial, Request, TimingAcc,
+};
 
 struct Writer(Vec<u8>);
 
@@ -41,11 +43,25 @@ impl Writer {
         self.timing(&value.request);
         self.timing(&value.upstream);
     }
-    fn metrics_map(&mut self, map: &HashMap<String, Metrics>) {
-        self.u32(map.len());
-        for (key, value) in map {
-            self.string(key);
-            self.metrics(value);
+    fn millis(&mut self, value: Option<f64>) {
+        self.0
+            .extend_from_slice(&value.unwrap_or(f64::NAN).to_le_bytes());
+    }
+    fn request(&mut self, value: &Request) {
+        self.u64(value.rank);
+        self.u64(value.t as u64);
+        self.u32(usize::from(value.status));
+        self.u64(value.body_bytes);
+        self.millis(value.request_ms);
+        self.millis(value.upstream_ms);
+        for text in [
+            &value.method,
+            &value.path,
+            &value.client,
+            &value.referrer,
+            &value.agent,
+        ] {
+            self.string(text);
         }
     }
     fn counts_map(&mut self, map: &HashMap<String, Counts>) {
@@ -139,13 +155,24 @@ impl<'a> Reader<'a> {
             upstream: self.timing()?,
         })
     }
-    fn metrics_map(&mut self) -> ReadResult<HashMap<String, Metrics>> {
-        let length = self.length()?;
-        let mut map = HashMap::new();
-        for _ in 0..length {
-            map.insert(self.string()?, self.metrics()?);
-        }
-        Ok(map)
+    fn millis(&mut self) -> ReadResult<Option<f64>> {
+        let value = f64::from_le_bytes(self.take(8)?.try_into().map_err(|_| "Invalid time")?);
+        Ok(value.is_finite().then_some(value))
+    }
+    fn request(&mut self) -> ReadResult<Request> {
+        Ok(Request {
+            rank: self.u64()?,
+            t: self.u64()? as i64,
+            status: self.u32()? as u16,
+            body_bytes: self.u64()?,
+            request_ms: self.millis()?,
+            upstream_ms: self.millis()?,
+            method: self.string()?,
+            path: self.string()?,
+            client: self.string()?,
+            referrer: self.string()?,
+            agent: self.string()?,
+        })
     }
     fn counts_map(&mut self) -> ReadResult<HashMap<String, Counts>> {
         let length = self.length()?;
@@ -167,7 +194,7 @@ impl<'a> Reader<'a> {
 
 impl Partial {
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Writer(b"NGX1".to_vec());
+        let mut out = Writer(b"NGX2".to_vec());
         out.metrics(&self.summary);
         out.u32(self.endpoints.len());
         for ((method, path), metrics) in &self.endpoints {
@@ -175,8 +202,11 @@ impl Partial {
             out.string(path);
             out.metrics(metrics);
         }
-        out.metrics_map(&self.hourly);
-        out.metrics_map(&self.daily);
+        out.u32(self.times.len());
+        for (slot, metrics) in &self.times {
+            out.u32(*slot as usize);
+            out.metrics(metrics);
+        }
         out.counts_map(&self.clients);
         out.counts_map(&self.referrers);
         out.counts_map(&self.agents);
@@ -185,7 +215,35 @@ impl Partial {
             out.0.extend_from_slice(&status.to_le_bytes());
             out.u64(*count);
         }
-        out.strings(&self.dates);
+        for count in self.families {
+            out.u64(count);
+        }
+        out.u32(self.errors.len());
+        for ((status, method, path), error) in &self.errors {
+            out.u32(usize::from(*status));
+            out.string(method);
+            out.string(path);
+            out.u64(error.count);
+            out.u64(error.first);
+            out.u64(error.last);
+            out.u32(error.clients.len());
+            for client in &error.clients {
+                out.u64(*client);
+            }
+        }
+        out.u32(self.any_status.len());
+        for (endpoint, count) in &self.any_status {
+            out.u64(*endpoint);
+            out.u64(*count);
+        }
+        out.u32(self.requests.len());
+        for request in &self.requests {
+            out.request(request);
+        }
+        out.u32(self.dates.len());
+        for date in &self.dates {
+            out.u32(*date as usize);
+        }
         out.strings(&self.methods);
         out.u64(self.diagnostics.total_lines);
         out.u64(self.diagnostics.matched_lines);
@@ -200,7 +258,7 @@ impl Partial {
 
     pub fn decode(bytes: &[u8]) -> ReadResult<Self> {
         let mut input = Reader { bytes, cursor: 0 };
-        if input.take(4)? != b"NGX1" {
+        if input.take(4)? != b"NGX2" {
             return Err("Unsupported Nginx partial version");
         }
         let summary = input.metrics()?;
@@ -211,8 +269,11 @@ impl Partial {
             let path = input.string()?;
             endpoints.insert((method, path), input.metrics()?);
         }
-        let hourly = input.metrics_map()?;
-        let daily = input.metrics_map()?;
+        let length = input.length()?;
+        let mut times = HashMap::new();
+        for _ in 0..length {
+            times.insert(input.u32()? as u32, input.metrics()?);
+        }
         let clients = input.counts_map()?;
         let referrers = input.counts_map()?;
         let agents = input.counts_map()?;
@@ -223,7 +284,45 @@ impl Partial {
                 u16::from_le_bytes(input.take(2)?.try_into().map_err(|_| "Invalid status")?);
             statuses.insert(status, input.u64()?);
         }
-        let dates = input.strings()?;
+        let mut families = [0; 6];
+        for count in &mut families {
+            *count = input.u64()?;
+        }
+        let length = input.length()?;
+        let mut errors = HashMap::new();
+        for _ in 0..length {
+            let key = (input.u32()? as u16, input.string()?, input.string()?);
+            let (count, first, last) = (input.u64()?, input.u64()?, input.u64()?);
+            let length = input.length()?;
+            let mut clients = Vec::with_capacity(length);
+            for _ in 0..length {
+                clients.push(input.u64()?);
+            }
+            errors.insert(
+                key,
+                ErrorAcc {
+                    count,
+                    first,
+                    last,
+                    clients,
+                },
+            );
+        }
+        let length = input.length()?;
+        let mut any_status = HashMap::new();
+        for _ in 0..length {
+            any_status.insert(input.u64()?, input.u64()?);
+        }
+        let length = input.length()?;
+        let mut requests = Vec::with_capacity(length.min(1024));
+        for _ in 0..length {
+            requests.push(input.request()?);
+        }
+        let length = input.length()?;
+        let mut dates = HashSet::new();
+        for _ in 0..length {
+            dates.insert(input.u32()? as u32);
+        }
         let methods = input.strings()?;
         let mut diagnostics = Diagnostics {
             total_lines: input.u64()?,
@@ -242,12 +341,15 @@ impl Partial {
         Ok(Self {
             summary,
             endpoints,
-            hourly,
-            daily,
+            times,
             clients,
             referrers,
             agents,
             statuses,
+            families,
+            errors,
+            any_status,
+            requests,
             dates,
             methods,
             diagnostics,

@@ -3,7 +3,6 @@ import { Dynamic } from "@solidjs/web";
 import FilePlus2 from "@lucide/solid/icons/file-plus-corner";
 import MenuIcon from "@lucide/solid/icons/menu";
 import RefreshCw from "@lucide/solid/icons/refresh-cw";
-import X from "@lucide/solid/icons/x";
 import { appModeState, appModeStore, type AppMode } from "../../store/appModeStore";
 import { analysisState } from "../../store/analysisStore";
 import { mongoState } from "../../store/mongoStore";
@@ -13,7 +12,8 @@ import { formatBytes } from "../../utils/format";
 import { ariaBool } from "../../utils/aria";
 import { cn } from "../../utils/cn";
 import { MODE_THEME, MODES } from "../ui/theme";
-import { buttonClass, inputClass, solidButtonBase } from "../ui/primitives";
+import { Dialog, inputClass, SCRIM, solidButtonBase } from "../ui/primitives";
+import { FileSheets } from "../ui/FileSheets";
 import {
   bindFileInput,
   bindFolderInput,
@@ -98,7 +98,7 @@ export function DropOverlay(props: { onDone: () => void }) {
 
   return (
     <div
-      class="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 p-6 backdrop-blur-sm"
+      class={cn(SCRIM, "z-[60]")}
       onDragOver={(e) => e.preventDefault()}
       onDragLeave={(e) => {
         if (e.relatedTarget === null) props.onDone();
@@ -108,7 +108,7 @@ export function DropOverlay(props: { onDone: () => void }) {
         props.onDone();
       }}
     >
-      <div class={cn("grid w-full max-w-3xl gap-4", zones().length > 1 && "sm:grid-cols-2")}>
+      <div class={cn("grid w-full max-w-2xl gap-3", zones().length > 1 && "sm:grid-cols-2")}>
         <For each={zones()}>
           {(z) => (
             <div
@@ -124,20 +124,32 @@ export function DropOverlay(props: { onDone: () => void }) {
                 props.onDone();
                 void uploadFiles(files, z.mode);
               }}
-              onDragLeave={() => setOver(null)}
-              class={cn(
-                "flex min-h-44 flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed bg-white/95 p-8 text-center transition-all dark:bg-slate-900/95",
-                over() === z.mode
-                  ? "scale-[1.02] border-current shadow-2xl " + theme().text
-                  : "border-slate-300 dark:border-slate-600",
-              )}
+              onDragLeave={(e) => {
+                const next = e.relatedTarget;
+                if (!(next instanceof Node) || !e.currentTarget.contains(next)) setOver(null);
+              }}
+              class="rounded-2xl border border-slate-200 bg-white p-2 shadow-xl shadow-slate-900/10 dark:border-slate-800 dark:bg-slate-900"
             >
-              <span
-                class={cn("flex size-12 items-center justify-center rounded-full", theme().soft)}
+              <div
+                class={cn(
+                  "flex h-60 flex-col items-center justify-center rounded-xl border border-dashed text-slate-900 transition-colors dark:text-white",
+                  over() === z.mode
+                    ? cn("border-current", theme().soft)
+                    : "border-slate-300 bg-slate-50 dark:border-slate-700 dark:bg-slate-950/40",
+                )}
               >
-                <z.Icon class="size-6" aria-hidden="true" />
-              </span>
-              <span class="text-base font-semibold text-slate-900 dark:text-white">{z.title}</span>
+                <Show when={zones().length > 1} fallback={<FileSheets theme={theme()} />}>
+                  <span
+                    class={cn(
+                      "flex size-12 items-center justify-center rounded-xl",
+                      over() === z.mode ? theme().solid : theme().soft,
+                    )}
+                  >
+                    <z.Icon class="size-6" aria-hidden="true" />
+                  </span>
+                </Show>
+                <span class="mt-4 text-lg font-semibold tracking-tight">{z.title}</span>
+              </div>
             </div>
           )}
         </For>
@@ -171,77 +183,60 @@ function PasteDialogBody() {
   onSettled(() => area?.focus());
 
   return (
-    <div
-      class="fixed inset-0 z-[55] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
-      onKeyDown={(e) => {
-        if (e.key === "Escape") openPaste(false);
-      }}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="paste-title"
-        class="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
-      >
-        <div class="flex items-center gap-3 border-b border-slate-100 px-5 py-3 dark:border-slate-800">
+    <Dialog
+      label={`Paste ${theme().short} log lines`}
+      keepOnOutsideClick
+      onClose={() => openPaste(false)}
+      title={
+        <>
           <span class={cn("flex size-8 items-center justify-center rounded-lg", theme().soft)}>
             <Dynamic component={theme().Icon} class="size-4" aria-hidden="true" />
           </span>
-          <h2 id="paste-title" class="text-[15px] font-semibold text-slate-900 dark:text-white">
-            Paste {theme().label} log lines
+          <h2 class="text-[15px] font-semibold text-slate-900 dark:text-white">
+            Paste {theme().short} log lines
           </h2>
-          <button
-            type="button"
-            onClick={() => openPaste(false)}
-            aria-label="Close"
-            class="ml-auto rounded-md p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            <X class="size-4" aria-hidden="true" />
-          </button>
-        </div>
-        <div class="flex min-h-0 flex-1 flex-col gap-2 p-5">
-          <textarea
-            ref={(el) => {
-              area = el;
-            }}
-            data-testid={mode() === "nginx" ? "nginx-paste" : undefined}
-            value={text()}
-            onInput={(e) => setText(e.currentTarget.value)}
-            rows={12}
-            placeholder={PASTE_HINT[mode()]}
-            class={cn(
-              inputClass,
-              theme().ring,
-              "h-auto min-h-60 w-full resize-y py-2 font-mono-data text-xs leading-relaxed",
-            )}
-          />
-        </div>
-        <div class="flex items-center gap-2 border-t border-slate-100 px-5 py-3 dark:border-slate-800">
-          <span
-            class={cn(
-              "text-xs tabular-nums",
-              size() > PASTE_LIMIT_BYTES ? "text-rose-600 dark:text-rose-400" : "text-slate-500",
-            )}
-          >
-            {text() ? formatBytes(size()) : ""}
-          </span>
-          <button type="button" onClick={() => openPaste(false)} class={cn(buttonClass, "ml-auto")}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            data-testid={mode() === "nginx" ? "nginx-analyze-paste" : undefined}
-            disabled={!text().trim()}
-            onClick={() => {
-              if (submitPaste(mode(), text())) setText("");
-            }}
-            class={cn(solidButtonBase, theme().solid)}
-          >
-            {MODE_STATE[mode()].hasData ? "Replace analysis" : "Analyze"}
-          </button>
-        </div>
-      </div>
-    </div>
+        </>
+      }
+    >
+      <textarea
+        ref={(el) => {
+          area = el;
+        }}
+        data-testid={mode() === "nginx" ? "nginx-paste" : undefined}
+        aria-label="Log lines"
+        value={text()}
+        onInput={(e) => setText(e.currentTarget.value)}
+        placeholder={PASTE_HINT[mode()]}
+        class={cn(
+          inputClass,
+          theme().ring,
+          "mx-3 h-72 shrink resize-none rounded-xl bg-slate-50 p-3 font-mono-data text-xs leading-relaxed dark:bg-slate-950/60",
+        )}
+      />
+      <footer class="flex shrink-0 items-center justify-between gap-2 p-3">
+        <span
+          class={cn(
+            "pl-1 text-xs tabular-nums",
+            size() > PASTE_LIMIT_BYTES
+              ? "text-rose-600 dark:text-rose-400"
+              : "text-slate-500 dark:text-slate-400",
+          )}
+        >
+          {text() ? formatBytes(size()) : ""}
+        </span>
+        <button
+          type="button"
+          data-testid={mode() === "nginx" ? "nginx-analyze-paste" : undefined}
+          disabled={!text().trim()}
+          onClick={() => {
+            if (submitPaste(mode(), text())) setText("");
+          }}
+          class={cn(solidButtonBase, theme().solid, "h-9 rounded-full px-5")}
+        >
+          {MODE_STATE[mode()].hasData ? "Replace analysis" : "Analyze"}
+        </button>
+      </footer>
+    </Dialog>
   );
 }
 
@@ -315,7 +310,7 @@ export function Toast() {
       <div
         role="status"
         data-testid="toast"
-        class="fixed inset-x-4 bottom-4 z-[70] rounded-lg bg-slate-900 px-4 py-2.5 text-[13px] font-medium text-white shadow-xl sm:inset-x-auto sm:right-5 sm:bottom-5 sm:max-w-sm dark:bg-white dark:text-slate-900"
+        class="fixed inset-x-4 bottom-4 z-[70] rounded-xl bg-slate-900 px-4 py-2.5 text-[13px] font-medium text-white shadow-lg shadow-slate-900/10 sm:inset-x-auto sm:right-5 sm:bottom-5 sm:max-w-sm dark:bg-white dark:text-slate-900"
       >
         {toast()}
       </div>

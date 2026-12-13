@@ -5,7 +5,8 @@ use hashbrown::{HashMap, HashSet};
 use pm2_core::{LATENCY_BIN_EDGES_MS, LATENCY_BINS, NormalizeMode, normalize_into};
 use serde::{Deserialize, Serialize};
 
-use crate::{Chunk, Engine, HourSlot, Intern, LARGE_BYTES, Normalized, Timing};
+use crate::time::{SLOT_MINUTES, SLOTS_PER_DAY, SLOTS_PER_HOUR, date_label, parse_date, slot_ms};
+use crate::{Chunk, Engine, Intern, LARGE_BYTES, Normalized, Row, Timing, hash_bytes};
 
 #[derive(Clone, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -19,9 +20,27 @@ pub struct Filters {
     pub query: String,
     pub date_filter: String,
     pub metric: String,
+    /// Exact values a request must have; every entry has to match.
+    pub focus: Vec<Focus>,
     pub sort_key: String,
     pub sort_dir: String,
     pub top_n: usize,
+    /// What the client, referrer and user agent lists are ranked by.
+    pub source_sort: String,
+    /// How many single requests to list, the latest or the slowest.
+    pub requests: usize,
+    pub request_sort: String,
+    /// Minutes per fine time bucket; 0 picks it from the time span.
+    pub fine_minutes: u32,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Focus {
+    /// "endpoint" (`METHOD path`, as grouped), "client", "referrer", "site" (a
+    /// referrer's host) or "agent".
+    pub field: String,
+    /// Any of these.
+    pub values: Vec<String>,
 }
 
 impl Default for Filters {
@@ -35,12 +54,37 @@ impl Default for Filters {
             query: String::new(),
             date_filter: "all".into(),
             metric: "request".into(),
+            focus: Vec::new(),
             sort_key: "count".into(),
             sort_dir: "desc".into(),
             top_n: 50,
+            source_sort: "count".into(),
+            requests: 0,
+            request_sort: "time".into(),
+            fine_minutes: 0,
         }
     }
 }
+
+impl Filters {
+    fn by_status(&self) -> bool {
+        self.status_code != 0 || self.status_family != "all"
+    }
+
+    fn by_date(&self) -> bool {
+        self.date_filter != "all" && !self.date_filter.is_empty()
+    }
+
+    /// Whether time is kept in slots rather than hours; `dates` is how many days were logged.
+    fn in_slots(&self, dates: usize) -> bool {
+        dates <= SLOT_DAYS || self.by_date()
+    }
+}
+
+/// Longer logs are charted by the hour or day, so their slots would only cost memory.
+const SLOT_DAYS: usize = 3;
+/// The most points the fine timeline may have.
+const FINE_POINTS: i64 = 200;
 
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,6 +100,7 @@ pub struct Diagnostics {
 #[serde(rename_all = "camelCase")]
 pub struct Latency {
     pub count: u64,
+    pub total_ms: f64,
     pub avg_ms: Option<f64>,
     pub min_ms: Option<f64>,
     pub max_ms: Option<f64>,
@@ -70,6 +115,7 @@ pub struct Latency {
 pub struct Summary {
     pub count: u64,
     pub error_count: u64,
+    pub server_error_count: u64,
     pub body_bytes: u64,
     pub unique_clients: usize,
     pub request_time: Latency,
@@ -86,32 +132,36 @@ pub struct Endpoint {
     pub path: String,
     pub count: u64,
     pub error_count: u64,
+    pub server_error_count: u64,
     pub body_bytes: u64,
     pub request_time: Latency,
     pub upstream_time: Latency,
 }
 
-/// Exact endpoint ranking for the overview, independent of the table sort and Top N.
+/// One error status on one endpoint.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Hotspot {
+pub struct ErrorGroup {
+    pub status: u16,
     pub method: String,
     pub path: String,
     pub count: u64,
-    pub error_count: u64,
-    pub timed_count: u64,
-    pub avg_ms: Option<f64>,
-    pub p95_ms: Option<f64>,
+    /// The endpoint's requests with any status, under the other filters.
+    pub endpoint_count: u64,
+    pub clients: usize,
+    /// Epoch milliseconds of the first and the last one.
+    pub first: i64,
+    pub last: i64,
 }
 
-/// Endpoints need this many timed requests before their p95 is ranked as slowest.
-const HOTSPOT_MIN_TIMED: u64 = 1;
-const HOTSPOT_LIMIT: usize = 5;
+/// Error groups listed for 4xx and for 5xx; a few common 4xx must not push out every 5xx.
+const ERROR_GROUP_LIMIT: usize = 300;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimeBucket {
-    pub label: String,
+    /// Epoch milliseconds of the start, reading the log-local time as UTC.
+    pub t: i64,
     pub count: u64,
     pub error_count: u64,
     pub server_error_count: u64,
@@ -126,13 +176,44 @@ pub struct Breakdown {
     pub value: String,
     pub count: u64,
     pub error_count: u64,
+    pub server_error_count: u64,
     pub body_bytes: u64,
 }
+
+/// A referring site, which is the host of its pages' addresses.
+#[derive(Serialize)]
+pub struct Site {
+    #[serde(flatten)]
+    pub total: Breakdown,
+    /// Distinct referrers on the site.
+    pub pages: usize,
+}
+
+const BREAKDOWN_LIMIT: usize = 100;
 
 #[derive(Serialize)]
 pub struct StatusCount {
     pub status: u16,
     pub count: u64,
+}
+
+/// A single request, as logged.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Request {
+    /// Orders the list: the time or the duration.
+    #[serde(skip)]
+    pub(crate) rank: u64,
+    pub t: i64,
+    pub method: String,
+    pub path: String,
+    pub status: u16,
+    pub body_bytes: u64,
+    pub request_ms: Option<f64>,
+    pub upstream_ms: Option<f64>,
+    pub client: String,
+    pub referrer: String,
+    pub agent: String,
 }
 
 #[derive(Serialize)]
@@ -141,17 +222,26 @@ pub struct Report {
     pub summary: Summary,
     pub endpoints: Vec<Endpoint>,
     pub endpoint_count: usize,
-    pub slowest_endpoints: Vec<Hotspot>,
-    pub failing_endpoints: Vec<Hotspot>,
+    pub errors: Vec<ErrorGroup>,
+    /// Distinct 4xx and 5xx error groups, listed or not.
+    pub error_group_counts: [usize; 2],
+    /// Minutes per `fine_stats` bucket; 0 when the log is too long for them.
+    pub fine_minutes: u32,
+    pub fine_stats: Vec<TimeBucket>,
     pub hourly_stats: Vec<TimeBucket>,
     pub daily_stats: Vec<TimeBucket>,
     pub clients: Vec<Breakdown>,
     pub referrers: Vec<Breakdown>,
+    pub sites: Vec<Site>,
     pub user_agents: Vec<Breakdown>,
     pub client_count: usize,
     pub referrer_count: usize,
+    pub site_count: usize,
     pub user_agent_count: usize,
     pub status_counts: Vec<StatusCount>,
+    /// Requests per status family (index 2 is 2xx) whatever status is filtered on.
+    pub family_counts: [u64; 6],
+    pub requests: Vec<Request>,
     pub dates: Vec<String>,
     pub methods: Vec<String>,
     pub diagnostics: Diagnostics,
@@ -307,7 +397,7 @@ impl Histogram {
         }
     }
 
-    fn merge(&mut self, other: Self) {
+    fn merge(&mut self, other: &Self) {
         for (key, count) in other.buckets() {
             self.add(key, count);
         }
@@ -348,11 +438,22 @@ impl TimingAcc {
             *self = other;
             return;
         }
+        self.add_timing(&other);
+    }
+
+    fn add_timing(&mut self, other: &Self) {
+        if other.count == 0 {
+            return;
+        }
+        if self.count == 0 {
+            self.min = other.min;
+            self.max = other.max;
+        }
         self.count += other.count;
         self.sum += other.sum;
         self.min = self.min.min(other.min);
         self.max = self.max.max(other.max);
-        self.hist.merge(other.hist);
+        self.hist.merge(&other.hist);
     }
 
     fn quantiles(&self) -> [f64; 4] {
@@ -386,7 +487,11 @@ impl TimingAcc {
         }
         let mut bins = vec![0; LATENCY_BINS];
         for (key, count) in self.hist.buckets() {
-            let value = if key == ZERO_KEY { 0.0 } else { bucket_value(key) };
+            let value = if key == ZERO_KEY {
+                0.0
+            } else {
+                bucket_value(key)
+            };
             bins[LATENCY_BIN_EDGES_MS.partition_point(|&edge| edge <= value)] += count;
         }
         bins
@@ -398,7 +503,7 @@ impl TimingAcc {
         }
         match key {
             "avgMs" => Some(round(self.sum / self.count as f64)),
-            "maxMs" => Some(round(f64::from(self.max))),
+            "totalMs" => Some(round(self.sum)),
             "p95Ms" => Some(round(self.quantiles()[2])),
             "p99Ms" => Some(round(self.quantiles()[3])),
             _ => None,
@@ -412,6 +517,7 @@ impl TimingAcc {
         let quantiles = self.quantiles();
         Latency {
             count: self.count,
+            total_ms: round(self.sum),
             avg_ms: Some(round(self.sum / self.count as f64)),
             min_ms: Some(round(f64::from(self.min))),
             max_ms: Some(round(f64::from(self.max))),
@@ -461,6 +567,15 @@ impl Counts {
         self.server_errors += other.server_errors;
         self.bytes += other.bytes;
     }
+    /// The number a list is ranked by.
+    fn rank(&self, key: &str) -> u64 {
+        match key {
+            "clientErrors" => self.errors - self.server_errors,
+            "serverErrors" => self.server_errors,
+            "bytes" => self.bytes,
+            _ => self.count,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -483,19 +598,53 @@ impl Metrics {
         self.request.merge(other.request);
         self.upstream.merge(other.upstream);
     }
+    fn add_metrics(&mut self, other: &Self) {
+        self.counts.add_counts(&other.counts);
+        self.request.add_timing(&other.request);
+        self.upstream.add_timing(&other.upstream);
+    }
+}
+
+/// One error status on one endpoint; `first` and `last` are `moment`s.
+#[derive(Default)]
+pub(crate) struct ErrorAcc {
+    pub(crate) count: u64,
+    pub(crate) first: u64,
+    pub(crate) last: u64,
+    /// A hash per distinct client, which shards can compare without sharing ids.
+    pub(crate) clients: Vec<u64>,
+}
+
+impl ErrorAcc {
+    fn merge(&mut self, other: Self) {
+        if self.count == 0 {
+            *self = other;
+            return;
+        }
+        self.count += other.count;
+        self.first = self.first.min(other.first);
+        self.last = self.last.max(other.last);
+        self.clients.extend(other.clients);
+    }
 }
 
 #[derive(Default)]
 pub struct Partial {
     pub(crate) summary: Metrics,
     pub(crate) endpoints: HashMap<(String, String), Metrics>,
-    pub(crate) hourly: HashMap<String, Metrics>,
-    pub(crate) daily: HashMap<String, Metrics>,
+    /// Keyed by slot, or by the hour's first slot (see `Filters::in_slots`).
+    pub(crate) times: HashMap<u32, Metrics>,
     pub(crate) clients: HashMap<String, Counts>,
     pub(crate) referrers: HashMap<String, Counts>,
     pub(crate) agents: HashMap<String, Counts>,
     pub(crate) statuses: HashMap<u16, u64>,
-    pub(crate) dates: HashSet<String>,
+    pub(crate) families: [u64; 6],
+    pub(crate) errors: HashMap<(u16, String, String), ErrorAcc>,
+    /// Requests of any status per endpoint hash, only while a status filter is set.
+    pub(crate) any_status: HashMap<u64, u64>,
+    pub(crate) requests: Vec<Request>,
+    /// Date keys.
+    pub(crate) dates: HashSet<u32>,
     pub(crate) methods: HashSet<String>,
     pub(crate) diagnostics: Diagnostics,
 }
@@ -525,100 +674,254 @@ fn dense<T: Default>(len: usize) -> Vec<T> {
     values
 }
 
-const PATH_OK: u8 = 1;
-const METHOD_OK: u8 = 2;
+const SLOT_SECONDS: u64 = SLOT_MINUTES as u64 * 60;
+
+/// A second on the slot keys' scale, so moments order by time.
+fn moment(slot: u32, second: u16) -> u64 {
+    u64::from(slot) * SLOT_SECONDS + u64::from(second)
+}
+
+fn moment_ms(moment: u64) -> i64 {
+    slot_ms((moment / SLOT_SECONDS) as u32) + (moment % SLOT_SECONDS) as i64 * 1000
+}
+
+/// The endpoint matches the text query.
+const TEXT_OK: u8 = 1;
+/// The endpoint matches the method filter and the focus.
+const EXACT_OK: u8 = 2;
 
 /// Row selection resolved once per aggregate into per-id tables.
 struct RowFilter<'a> {
     group_ids: Option<&'a [u32]>,
     group_flags: Option<Vec<u8>>,
-    /// (text query matches, exact client queries match) per visitor.
+    /// (text query matches, exact client queries and focus match) per visitor.
     visitor_allowed: Option<Vec<(bool, bool)>>,
     time_allowed: Option<Vec<bool>>,
+    by_status: bool,
     family: u16,
     status_code: u16,
     min_ms: f64,
     upstream: bool,
+    /// Index into `Totals::times` per time id.
+    time_groups: Vec<u32>,
+}
+
+impl Timing {
+    fn value(&self, upstream: bool) -> f32 {
+        if upstream {
+            self.upstream_ms
+        } else {
+            self.request_ms
+        }
+    }
+}
+
+/// A row kept for the request list.
+struct Pick {
+    rank: u64,
+    row: Row,
+    bytes: u64,
+    timing: Option<Timing>,
+}
+
+/// The highest ranked rows so far.
+struct Picks {
+    limit: usize,
+    slowest: bool,
+    floor: u64,
+    rows: Vec<Pick>,
+}
+
+impl Picks {
+    fn add(&mut self, at: u64, row: Row, bytes: u64, timing: Option<&Timing>, upstream: bool) {
+        let rank = if self.slowest {
+            match timing.map(|timing| timing.value(upstream)) {
+                // Positive floats order by their bits.
+                Some(millis) if millis.is_finite() => u64::from(millis.to_bits()),
+                _ => return,
+            }
+        } else {
+            at
+        };
+        if rank < self.floor {
+            return;
+        }
+        self.rows.push(Pick {
+            rank,
+            row,
+            bytes,
+            timing: timing.copied(),
+        });
+        if self.rows.len() >= self.limit * 4 + 64 {
+            self.trim();
+        }
+    }
+
+    fn trim(&mut self) {
+        if self.rows.len() > self.limit {
+            let (_, last, _) = self
+                .rows
+                .select_nth_unstable_by(self.limit - 1, |a, b| b.rank.cmp(&a.rank));
+            self.floor = last.rank;
+            self.rows.truncate(self.limit);
+        }
+    }
+}
+
+#[derive(Default)]
+struct ErrorTotals {
+    /// Index into `groups` per (status, endpoint group).
+    ids: HashMap<u64, u32>,
+    groups: Vec<(u16, u32, ErrorAcc)>,
+    /// (error group, client) pairs counted already.
+    seen: HashSet<u64>,
+}
+
+impl ErrorTotals {
+    fn add(&mut self, status: u16, group: u32, client: u32, at: u64) {
+        let next = self.groups.len() as u32;
+        let id = *self
+            .ids
+            .entry((u64::from(status) << 32) | u64::from(group))
+            .or_insert(next);
+        if id == next {
+            let acc = ErrorAcc {
+                first: at,
+                ..ErrorAcc::default()
+            };
+            self.groups.push((status, group, acc));
+        }
+        let acc = &mut self.groups[id as usize].2;
+        acc.count += 1;
+        acc.first = acc.first.min(at);
+        acc.last = acc.last.max(at);
+        self.seen.insert((u64::from(id) << 32) | u64::from(client));
+    }
 }
 
 /// Dense accumulators indexed by engine ids.
 struct Totals {
     summary: Metrics,
     endpoints: Vec<Metrics>,
-    hourly: Vec<Metrics>,
-    daily: Vec<Metrics>,
+    any_status: Vec<u64>,
+    times: Vec<Metrics>,
     visitors: Vec<Counts>,
     // Parsed statuses are always 100..=599.
     statuses: [u64; 600],
+    families: [u64; 6],
+    errors: ErrorTotals,
+    picks: Picks,
 }
 
 impl Totals {
     /// One call per chunk lets the Wasm runtime switch to optimized code between
     /// chunks; a single call over every row stays in the baseline tier throughout.
     #[inline(never)]
-    fn add_chunk(
-        &mut self,
-        chunk: &Chunk,
-        first_row: usize,
-        filter: &RowFilter,
-        times: &[HourSlot],
-        large_bytes: &HashMap<usize, u64>,
-    ) {
+    fn add_chunk(&mut self, engine: &Engine, chunk: &Chunk, first_row: usize, filter: &RowFilter) {
         let mut timings = chunk.timings.iter();
         for (offset, row) in chunk.rows.iter().enumerate() {
             // Advance the sparse timing cursor before any filter skips the row.
-            let timing = if row.timed { timings.next() } else { None };
+            let timing = if row.timed() { timings.next() } else { None };
             let group = filter
                 .group_ids
                 .map_or(row.endpoint, |ids| ids[row.endpoint as usize]);
             let flags = filter
                 .group_flags
                 .as_ref()
-                .map_or(PATH_OK | METHOD_OK, |flags| flags[group as usize]);
-            let (client_matches, exact_client_matches) = filter
+                .map_or(TEXT_OK | EXACT_OK, |flags| flags[group as usize]);
+            let (client_matches, exact_visitor) = filter
                 .visitor_allowed
                 .as_ref()
                 .map_or((true, true), |allowed| allowed[row.visitor as usize]);
-            let family = filter.family;
-            if (flags & PATH_OK == 0 && !client_matches)
-                || !exact_client_matches
-                || flags & METHOD_OK == 0
+            if (flags & TEXT_OK == 0 && !client_matches)
+                || !exact_visitor
+                || flags & EXACT_OK == 0
                 || filter
                     .time_allowed
                     .as_ref()
                     .is_some_and(|allowed| !allowed[row.time as usize])
-                || (family == 9 && row.status < 400)
-                || (family != 0 && family != 9 && row.status / 100 != family)
-                || (filter.status_code != 0 && row.status != filter.status_code)
             {
                 continue;
             }
             if filter.min_ms > 0.0 {
-                let millis = timing.map_or(f32::NAN, |timing| {
-                    if filter.upstream {
-                        timing.upstream_ms
-                    } else {
-                        timing.request_ms
-                    }
-                });
+                let millis = timing.map_or(f32::NAN, |timing| timing.value(filter.upstream));
                 if !millis.is_finite() || f64::from(millis) < filter.min_ms {
                     continue;
                 }
             }
+            let status = row.status;
+            self.families[status as usize / 100] += 1;
+            if filter.by_status {
+                self.any_status[group as usize] += 1;
+                let family = filter.family;
+                if (family != 0 && status / 100 != family)
+                    || (filter.status_code != 0 && status != filter.status_code)
+                {
+                    continue;
+                }
+            }
             let bytes = if row.bytes == LARGE_BYTES {
-                large_bytes[&(first_row + offset)]
+                engine.large_bytes[&(first_row + offset)]
             } else {
                 u64::from(row.bytes)
             };
-            let status = row.status;
             self.summary.add(status, bytes, timing);
             self.endpoints[group as usize].add(status, bytes, timing);
-            self.hourly[row.time as usize].add(status, bytes, timing);
-            self.daily[times[row.time as usize].date as usize].add(status, bytes, timing);
+            self.times[filter.time_groups[row.time as usize] as usize].add(status, bytes, timing);
             self.visitors[row.visitor as usize].add(status, bytes);
             self.statuses[status as usize] += 1;
+            if status >= 400 || self.picks.limit > 0 {
+                let at = moment(engine.times[row.time as usize], row.second());
+                if status >= 400 {
+                    let client = engine.visitor_fields[row.visitor as usize][0];
+                    self.errors.add(status, group, client, at);
+                }
+                if self.picks.limit > 0 {
+                    self.picks.add(at, *row, bytes, timing, filter.upstream);
+                }
+            }
         }
     }
+}
+
+/// Whether each id's text is one of `values`.
+fn one_of(intern: &Intern, values: &[String], part: fn(&str) -> &str) -> Vec<bool> {
+    (0..intern.len() as u32)
+        .map(|id| {
+            let text = intern.text(id);
+            values.iter().any(|value| value == part(&text))
+        })
+        .collect()
+}
+
+fn whole(text: &str) -> &str {
+    text
+}
+
+/// A referrer's host, or all of it when it is not an address.
+fn site(referrer: &str) -> &str {
+    let Some((_, rest)) = referrer.split_once("://") else {
+        return referrer;
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    if end == 0 { referrer } else { &rest[..end] }
+}
+
+/// A query's free text and its exact clients: `ip:` terms, and addresses beside other words.
+fn split_query(query: &str) -> (String, Vec<&str>) {
+    let parts: Vec<&str> = query.split_whitespace().collect();
+    let mut clients = Vec::new();
+    let mut text = Vec::new();
+    for &part in &parts {
+        if let Some(ip) = part.strip_prefix("ip:") {
+            clients.push(ip);
+        } else if parts.len() > 1 && part.parse::<std::net::IpAddr>().is_ok() {
+            clients.push(part);
+        } else {
+            text.push(part);
+        }
+    }
+    (text.join(" "), clients)
 }
 
 impl Engine {
@@ -638,6 +941,73 @@ impl Engine {
         }
     }
 
+    /// Flags per endpoint group, built only when a filter can reject one.
+    fn group_flags(&self, filters: &Filters, groups: &Intern, text: &str) -> Option<Vec<u8>> {
+        let focus: Vec<Vec<bool>> = filters
+            .focus
+            .iter()
+            .filter(|focus| focus.field == "endpoint")
+            .map(|focus| one_of(groups, &focus.values, whole))
+            .collect();
+        if text.is_empty() && filters.methods.is_empty() && focus.is_empty() {
+            return None;
+        }
+        let flags = (0..groups.len() as u32).map(|id| {
+            let endpoint = groups.text(id);
+            let (method, path) = split_endpoint(&endpoint);
+            let text_ok = text.is_empty() || path.to_lowercase().contains(text);
+            let exact_ok = (filters.methods.is_empty()
+                || filters.methods.iter().any(|allowed| allowed == method))
+                && focus.iter().all(|allowed| allowed[id as usize]);
+            (u8::from(text_ok) * TEXT_OK) | (u8::from(exact_ok) * EXACT_OK)
+        });
+        Some(flags.collect())
+    }
+
+    /// See `RowFilter::visitor_allowed`; built only when a filter can reject a visitor.
+    fn visitors_allowed(
+        &self,
+        filters: &Filters,
+        text: &str,
+        client_queries: &[&str],
+    ) -> Option<Vec<(bool, bool)>> {
+        // Each focus as a table of its field's values, with the field's place in a visitor.
+        let focus: Vec<(usize, Vec<bool>)> = filters
+            .focus
+            .iter()
+            .filter_map(|focus| {
+                let (at, intern, part): (_, _, fn(&str) -> &str) = match focus.field.as_str() {
+                    "client" => (0, &self.clients, whole),
+                    "referrer" => (1, &self.referrers, whole),
+                    "site" => (1, &self.referrers, site),
+                    "agent" => (2, &self.agents, whole),
+                    _ => return None,
+                };
+                Some((at, one_of(intern, &focus.values, part)))
+            })
+            .collect();
+        if text.is_empty() && client_queries.is_empty() && focus.is_empty() {
+            return None;
+        }
+        let clients: Vec<(bool, bool)> = (0..self.clients.len() as u32)
+            .map(|id| {
+                let client = self.clients.text(id).to_lowercase();
+                (
+                    text.is_empty() || client.contains(text),
+                    client_queries.iter().all(|query| client == *query),
+                )
+            })
+            .collect();
+        let visitors = self.visitor_fields.iter().map(|fields| {
+            let (text_ok, exact_ok) = clients[fields[0] as usize];
+            let focused = focus
+                .iter()
+                .all(|(at, allowed)| allowed[fields[*at] as usize]);
+            (text_ok, exact_ok && focused)
+        });
+        Some(visitors.collect())
+    }
+
     pub fn aggregate(&mut self, filters: &Filters) -> Partial {
         let mode = match filters.normalize_mode.as_str() {
             "stripQuery" => NormalizeMode::StripQuery,
@@ -655,156 +1025,189 @@ impl Engine {
             _ => (&self.endpoints, None),
         };
         let query = filters.query.to_lowercase();
-        let parts: Vec<&str> = query.split_whitespace().collect();
-        let mut client_queries: Vec<&str> = Vec::new();
-        let mut text_parts: Vec<&str> = Vec::new();
-        for &part in &parts {
-            if let Some(ip) = part.strip_prefix("ip:") {
-                client_queries.push(ip);
-            } else if parts.len() > 1 && part.parse::<std::net::IpAddr>().is_ok() {
-                client_queries.push(part);
-            } else {
-                text_parts.push(part);
-            }
-        }
-        let text_query = text_parts.join(" ");
-        // Per-id filter tables are only built when a filter can reject something.
-        let group_flags: Option<Vec<u8>> = (!text_query.is_empty() || !filters.methods.is_empty())
-            .then(|| {
-                (0..groups.len() as u32)
-                    .map(|id| {
-                        let endpoint = groups.text(id);
-                        let (method, path) = split_endpoint(&endpoint);
-                        let path_ok =
-                            text_query.is_empty() || path.to_lowercase().contains(&text_query);
-                        let method_ok = filters.methods.is_empty()
-                            || filters.methods.iter().any(|allowed| allowed == method);
-                        (u8::from(path_ok) * PATH_OK) | (u8::from(method_ok) * METHOD_OK)
-                    })
-                    .collect()
-            });
-        let visitor_allowed: Option<Vec<(bool, bool)>> =
-            (!text_query.is_empty() || !client_queries.is_empty()).then(|| {
-                let clients: Vec<(bool, bool)> = (0..self.clients.len() as u32)
-                    .map(|id| {
-                        let client = self.clients.text(id).to_lowercase();
-                        (
-                            text_query.is_empty() || client.contains(&text_query),
-                            client_queries.iter().all(|query| client == *query),
-                        )
-                    })
-                    .collect();
-                self.visitor_fields
-                    .iter()
-                    .map(|fields| clients[fields[0] as usize])
-                    .collect()
-            });
-        let time_allowed: Option<Vec<bool>> =
-            (filters.date_filter != "all" && !filters.date_filter.is_empty()).then(|| {
-                self.times
-                    .iter()
-                    .map(|time| filters.date_filter.as_bytes() == self.dates[time.date as usize])
-                    .collect()
-            });
+        let (text, client_queries) = split_query(&query);
+        let time_allowed = filters.by_date().then(|| {
+            let date = parse_date(&filters.date_filter);
+            self.times
+                .iter()
+                .map(|slot| Some(slot / SLOTS_PER_DAY) == date)
+                .collect()
+        });
         let family = match filters.status_family.as_str() {
             "2xx" => 2,
             "3xx" => 3,
             "4xx" => 4,
             "5xx" => 5,
-            // 4xx + 5xx, the same responses counted as errors.
-            "errors" => 9,
             _ => 0,
         };
-        let upstream = filters.metric == "upstream";
+        let dates: HashSet<u32> = self.times.iter().map(|slot| slot / SLOTS_PER_DAY).collect();
+        let width = if filters.in_slots(dates.len()) {
+            1
+        } else {
+            SLOTS_PER_HOUR
+        };
+        let mut time_keys: Vec<u32> = Vec::new();
+        let mut time_ids: HashMap<u32, u32> = HashMap::new();
+        let time_groups = self
+            .times
+            .iter()
+            .map(|slot| {
+                let key = slot / width * width;
+                *time_ids.entry(key).or_insert_with(|| {
+                    time_keys.push(key);
+                    time_keys.len() as u32 - 1
+                })
+            })
+            .collect();
         let filter = RowFilter {
             group_ids,
-            group_flags,
-            visitor_allowed,
+            group_flags: self.group_flags(filters, groups, &text),
+            visitor_allowed: self.visitors_allowed(filters, &text, &client_queries),
             time_allowed,
+            by_status: filters.by_status(),
             family,
             status_code: filters.status_code,
             min_ms: filters.min_ms,
-            upstream,
+            upstream: filters.metric == "upstream",
+            time_groups,
         };
         let mut totals = Totals {
             summary: Metrics::default(),
             endpoints: dense(groups.len()),
-            hourly: dense(self.times.len()),
-            daily: dense(self.dates.len()),
+            any_status: dense(if filter.by_status { groups.len() } else { 0 }),
+            times: dense(time_keys.len()),
             visitors: dense(self.visitors.len()),
             statuses: [0; 600],
+            families: [0; 6],
+            errors: ErrorTotals::default(),
+            picks: Picks {
+                limit: filters.requests,
+                slowest: filters.request_sort == "duration",
+                floor: 0,
+                rows: Vec::new(),
+            },
         };
         let mut first_row = 0;
         for chunk in &self.chunks {
-            totals.add_chunk(chunk, first_row, &filter, &self.times, &self.large_bytes);
+            totals.add_chunk(self, chunk, first_row, &filter);
             first_row += chunk.rows.len();
         }
-        let Totals {
-            summary,
-            endpoints,
-            hourly,
-            daily,
-            visitors,
-            statuses,
-        } = totals;
         let mut clients: Vec<Counts> = dense(self.clients.len());
         let mut referrers: Vec<Counts> = dense(self.referrers.len());
         let mut agents: Vec<Counts> = dense(self.agents.len());
-        for (counts, &[client, referrer, agent]) in visitors.iter().zip(&self.visitor_fields) {
+        for (counts, &[client, referrer, agent]) in totals.visitors.iter().zip(&self.visitor_fields)
+        {
             if counts.count > 0 {
                 clients[client as usize].add_counts(counts);
                 referrers[referrer as usize].add_counts(counts);
                 agents[agent as usize].add_counts(counts);
             }
         }
-        let mut endpoint_map = HashMap::new();
-        for (id, metrics) in endpoints.into_iter().enumerate() {
+        let mut endpoints = HashMap::new();
+        for (id, metrics) in totals.endpoints.into_iter().enumerate() {
             if metrics.counts.count > 0 {
                 let endpoint = groups.text(id as u32);
                 let (method, path) = split_endpoint(&endpoint);
-                endpoint_map
+                endpoints
                     .entry((method.to_owned(), path.to_owned()))
                     .or_insert_with(Metrics::default)
                     .merge(metrics);
             }
         }
-        // Dates are formatted from validated ASCII digits.
-        let date_text =
-            |date: u32| String::from_utf8_lossy(&self.dates[date as usize]).into_owned();
+        let mut any_status = HashMap::new();
+        for (id, count) in totals.any_status.into_iter().enumerate() {
+            if count > 0 {
+                let endpoint = hash_bytes(groups.text(id as u32).as_bytes());
+                *any_status.entry(endpoint).or_default() += count;
+            }
+        }
+        totals.picks.trim();
         Partial {
-            summary,
-            endpoints: endpoint_map,
-            hourly: hourly
+            summary: totals.summary,
+            endpoints,
+            times: time_keys
                 .into_iter()
-                .enumerate()
+                .zip(totals.times)
                 .filter(|(_, metrics)| metrics.counts.count > 0)
-                .map(|(id, metrics)| {
-                    let time = &self.times[id];
-                    (
-                        format!("{} {:02}:00", date_text(time.date), time.hour),
-                        metrics,
-                    )
-                })
-                .collect(),
-            daily: daily
-                .into_iter()
-                .enumerate()
-                .filter(|(_, metrics)| metrics.counts.count > 0)
-                .map(|(id, metrics)| (date_text(id as u32), metrics))
                 .collect(),
             clients: counts_map(&self.clients, clients),
             referrers: counts_map(&self.referrers, referrers),
             agents: counts_map(&self.agents, agents),
             statuses: (0u16..)
-                .zip(statuses)
+                .zip(totals.statuses)
                 .filter(|&(_, count)| count > 0)
                 .collect(),
-            dates: (0..self.dates.len() as u32).map(date_text).collect(),
+            families: totals.families,
+            errors: self.error_map(totals.errors, groups),
+            any_status,
+            requests: totals
+                .picks
+                .rows
+                .into_iter()
+                .map(|pick| self.request(pick))
+                .collect(),
+            dates,
             methods: (0..self.methods.len() as u32)
                 .map(|id| self.methods.text(id).into_owned())
                 .collect(),
             diagnostics: self.diagnostics.clone(),
         }
+    }
+
+    fn error_map(
+        &self,
+        errors: ErrorTotals,
+        groups: &Intern,
+    ) -> HashMap<(u16, String, String), ErrorAcc> {
+        let mut accs = errors.groups;
+        for pair in errors.seen {
+            let client = self.clients.text(pair as u32);
+            accs[(pair >> 32) as usize]
+                .2
+                .clients
+                .push(hash_bytes(client.as_bytes()));
+        }
+        let mut map: HashMap<_, ErrorAcc> = HashMap::new();
+        for (status, group, acc) in accs {
+            let endpoint = groups.text(group);
+            let (method, path) = split_endpoint(&endpoint);
+            map.entry((status, method.to_owned(), path.to_owned()))
+                .or_default()
+                .merge(acc);
+        }
+        map
+    }
+
+    fn request(&self, pick: Pick) -> Request {
+        let row = pick.row;
+        let endpoint = self.endpoints.text(row.endpoint);
+        let (method, path) = split_endpoint(&endpoint);
+        let [client, referrer, agent] = self.visitor_fields[row.visitor as usize];
+        let millis = |upstream| {
+            pick.timing
+                .map(|timing| f64::from(timing.value(upstream)))
+                .filter(|millis| millis.is_finite())
+                .map(round)
+        };
+        Request {
+            rank: pick.rank,
+            t: moment_ms(moment(self.times[row.time as usize], row.second())),
+            method: method.to_owned(),
+            path: path.to_owned(),
+            status: row.status,
+            body_bytes: pick.bytes,
+            request_ms: millis(false),
+            upstream_ms: millis(true),
+            client: self.clients.text(client).into_owned(),
+            referrer: self.referrers.text(referrer).into_owned(),
+            agent: self.agents.text(agent).into_owned(),
+        }
+    }
+}
+
+fn merge_counts(into: &mut HashMap<String, Counts>, from: HashMap<String, Counts>) {
+    for (key, value) in from {
+        into.entry(key).or_default().merge(value);
     }
 }
 
@@ -814,24 +1217,25 @@ impl Partial {
         for (key, value) in other.endpoints {
             self.endpoints.entry(key).or_default().merge(value);
         }
-        for (key, value) in other.hourly {
-            self.hourly.entry(key).or_default().merge(value);
+        for (key, value) in other.times {
+            self.times.entry(key).or_default().merge(value);
         }
-        for (key, value) in other.daily {
-            self.daily.entry(key).or_default().merge(value);
-        }
-        for (key, value) in other.clients {
-            self.clients.entry(key).or_default().merge(value);
-        }
-        for (key, value) in other.referrers {
-            self.referrers.entry(key).or_default().merge(value);
-        }
-        for (key, value) in other.agents {
-            self.agents.entry(key).or_default().merge(value);
-        }
+        merge_counts(&mut self.clients, other.clients);
+        merge_counts(&mut self.referrers, other.referrers);
+        merge_counts(&mut self.agents, other.agents);
         for (status, count) in other.statuses {
             *self.statuses.entry(status).or_default() += count;
         }
+        for (total, count) in self.families.iter_mut().zip(other.families) {
+            *total += count;
+        }
+        for (key, value) in other.errors {
+            self.errors.entry(key).or_default().merge(value);
+        }
+        for (key, count) in other.any_status {
+            *self.any_status.entry(key).or_default() += count;
+        }
+        self.requests.extend(other.requests);
         self.dates.extend(other.dates);
         self.methods.extend(other.methods);
         self.diagnostics.total_lines += other.diagnostics.total_lines;
@@ -853,111 +1257,12 @@ impl Partial {
         let client_count = self.clients.len();
         let referrer_count = self.referrers.len();
         let user_agent_count = self.agents.len();
-        let mut candidates: Vec<_> = self
-            .endpoints
-            .into_iter()
-            .map(|((method, path), metrics)| {
-                let time = if filters.metric == "upstream" {
-                    &metrics.upstream
-                } else {
-                    &metrics.request
-                };
-                let sort_value = time.sort_value(&filters.sort_key);
-                (method, path, metrics, sort_value)
-            })
-            .collect();
-        let compare = |a: &(String, String, Metrics, Option<f64>),
-                       b: &(String, String, Metrics, Option<f64>)| {
-            let order = match filters.sort_key.as_str() {
-                "path" => a.1.cmp(&b.1),
-                "errorCount" => a.2.counts.errors.cmp(&b.2.counts.errors),
-                "bodyBytes" => a.2.counts.bytes.cmp(&b.2.counts.bytes),
-                "avgMs" | "p95Ms" | "p99Ms" | "maxMs" => optional_cmp(a.3, b.3, &filters.sort_dir),
-                _ => a.2.counts.count.cmp(&b.2.counts.count),
-            };
-            let order = if filters.sort_dir == "asc" {
-                order
-            } else {
-                order.reverse()
-            };
-            order
-                .then_with(|| a.1.cmp(&b.1))
-                .then_with(|| a.0.cmp(&b.0))
-        };
-        let upstream = filters.metric == "upstream";
-        let timing = |metrics| selected_timing(metrics, upstream);
-        let hotspot = |index: usize, p95_ms: Option<f64>| {
-            let (method, path, metrics, _) = &candidates[index];
-            let time = timing(metrics);
-            Hotspot {
-                method: method.clone(),
-                path: path.clone(),
-                count: metrics.counts.count,
-                error_count: metrics.counts.errors,
-                timed_count: time.count,
-                avg_ms: time.sort_value("avgMs"),
-                p95_ms,
-            }
-        };
-        let by_name = |a: usize, b: usize| {
-            candidates[a]
-                .1
-                .cmp(&candidates[b].1)
-                .then_with(|| candidates[a].0.cmp(&candidates[b].0))
-        };
-        let mut slow: Vec<(f64, usize)> = candidates
-            .iter()
-            .enumerate()
-            .filter_map(|(index, (_, _, metrics, _))| {
-                let time = timing(metrics);
-                if time.count < HOTSPOT_MIN_TIMED {
-                    return None;
-                }
-                time.sort_value("p95Ms").map(|p95| (p95, index))
-            })
-            .collect();
-        slow.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| by_name(a.1, b.1)));
-        let slowest_endpoints: Vec<_> = slow
-            .into_iter()
-            .take(HOTSPOT_LIMIT)
-            .map(|(p95, index)| hotspot(index, Some(p95)))
-            .collect();
-        let mut failing: Vec<usize> = (0..candidates.len())
-            .filter(|&index| candidates[index].2.counts.errors > 0)
-            .collect();
-        failing.sort_unstable_by(|&a, &b| {
-            candidates[b]
-                .2
-                .counts
-                .errors
-                .cmp(&candidates[a].2.counts.errors)
-                .then_with(|| by_name(a, b))
-        });
-        let failing_endpoints: Vec<_> = failing
-            .into_iter()
-            .take(HOTSPOT_LIMIT)
-            .map(|index| hotspot(index, timing(&candidates[index].2).sort_value("p95Ms")))
-            .collect();
-        if filters.top_n > 0 && filters.top_n < candidates.len() {
-            candidates.select_nth_unstable_by(filters.top_n, &compare);
-            candidates.truncate(filters.top_n);
-        }
-        candidates.sort_unstable_by(compare);
-        let endpoints = candidates
-            .into_iter()
-            .map(|(method, path, metrics, _)| Endpoint {
-                method,
-                path,
-                count: metrics.counts.count,
-                error_count: metrics.counts.errors,
-                body_bytes: metrics.counts.bytes,
-                request_time: metrics.request.finish(),
-                upstream_time: metrics.upstream.finish(),
-            })
-            .collect();
+        let (errors, error_group_counts) =
+            error_groups(self.errors, &self.endpoints, &self.any_status, filters);
         let summary = Summary {
             count: self.summary.counts.count,
             error_count: self.summary.counts.errors,
+            server_error_count: self.summary.counts.server_errors,
             body_bytes: self.summary.counts.bytes,
             unique_clients: client_count,
             request_bins: self.summary.request.bins(),
@@ -971,38 +1276,159 @@ impl Partial {
             .map(|(status, count)| StatusCount { status, count })
             .collect();
         status_counts.sort_unstable_by_key(|entry| entry.status);
+        let mut requests = self.requests;
+        requests.sort_unstable_by(|a, b| {
+            b.rank
+                .cmp(&a.rank)
+                .then_with(|| b.t.cmp(&a.t))
+                .then_with(|| a.client.cmp(&b.client))
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        requests.truncate(filters.requests);
+        let (fine_slots, fine, hourly) = if filters.in_slots(self.dates.len()) {
+            let step = match filters.fine_minutes / SLOT_MINUTES {
+                0 => fine_step(&self.times).unwrap_or(0),
+                step => step,
+            };
+            let fine = if step > 0 {
+                coarser(&self.times, step)
+            } else {
+                HashMap::new()
+            };
+            (step, fine, coarser(&self.times, SLOTS_PER_HOUR))
+        } else {
+            (0, HashMap::new(), self.times)
+        };
+        let daily = coarser(&hourly, SLOTS_PER_DAY);
+        let (sites, site_count) = sites(&self.referrers, &filters.source_sort);
         let mut dates: Vec<_> = self.dates.into_iter().collect();
         dates.sort_unstable();
         let mut methods: Vec<_> = self.methods.into_iter().collect();
         methods.sort_unstable();
         Report {
             summary,
-            endpoints,
+            endpoints: top_endpoints(self.endpoints, filters),
             endpoint_count,
-            slowest_endpoints,
-            failing_endpoints,
-            hourly_stats: time_buckets(self.hourly),
-            daily_stats: time_buckets(self.daily),
-            clients: breakdown(self.clients),
-            referrers: breakdown(self.referrers),
-            user_agents: breakdown(self.agents),
+            errors,
+            error_group_counts,
+            fine_minutes: fine_slots * SLOT_MINUTES,
+            fine_stats: time_buckets(fine),
+            hourly_stats: time_buckets(hourly),
+            daily_stats: time_buckets(daily),
+            clients: breakdown(self.clients, &filters.source_sort),
+            referrers: breakdown(self.referrers, &filters.source_sort),
+            sites,
+            user_agents: breakdown(self.agents, &filters.source_sort),
             client_count,
             referrer_count,
+            site_count,
             user_agent_count,
             status_counts,
-            dates,
+            family_counts: self.families,
+            requests,
+            dates: dates.into_iter().map(date_label).collect(),
             methods,
             diagnostics: self.diagnostics,
         }
     }
 }
 
-fn selected_timing(metrics: &Metrics, upstream: bool) -> &TimingAcc {
-    if upstream {
-        &metrics.upstream
-    } else {
-        &metrics.request
+fn top_endpoints(
+    endpoints: HashMap<(String, String), Metrics>,
+    filters: &Filters,
+) -> Vec<Endpoint> {
+    type Row = (String, String, Metrics, Option<f64>);
+    let mut rows: Vec<Row> = endpoints
+        .into_iter()
+        .map(|((method, path), metrics)| {
+            let time = if filters.metric == "upstream" {
+                &metrics.upstream
+            } else {
+                &metrics.request
+            };
+            let sort_value = time.sort_value(&filters.sort_key);
+            (method, path, metrics, sort_value)
+        })
+        .collect();
+    let compare = |a: &Row, b: &Row| {
+        let order = match filters.sort_key.as_str() {
+            "path" => a.1.cmp(&b.1),
+            "avgMs" | "p95Ms" | "p99Ms" | "totalMs" => optional_cmp(a.3, b.3, &filters.sort_dir),
+            key => a.2.counts.rank(key).cmp(&b.2.counts.rank(key)),
+        };
+        let order = if filters.sort_dir == "asc" {
+            order
+        } else {
+            order.reverse()
+        };
+        order
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.0.cmp(&b.0))
+    };
+    if filters.top_n > 0 && filters.top_n < rows.len() {
+        rows.select_nth_unstable_by(filters.top_n, &compare);
+        rows.truncate(filters.top_n);
     }
+    rows.sort_unstable_by(compare);
+    rows.into_iter()
+        .map(|(method, path, metrics, _)| Endpoint {
+            method,
+            path,
+            count: metrics.counts.count,
+            error_count: metrics.counts.errors,
+            server_error_count: metrics.counts.server_errors,
+            body_bytes: metrics.counts.bytes,
+            request_time: metrics.request.finish(),
+            upstream_time: metrics.upstream.finish(),
+        })
+        .collect()
+}
+
+/// The most frequent 4xx and 5xx groups, and how many of each exist.
+fn error_groups(
+    errors: HashMap<(u16, String, String), ErrorAcc>,
+    endpoints: &HashMap<(String, String), Metrics>,
+    any_status: &HashMap<u64, u64>,
+    filters: &Filters,
+) -> (Vec<ErrorGroup>, [usize; 2]) {
+    type Row = ((u16, String, String), ErrorAcc);
+    let (mut server, mut client): (Vec<Row>, Vec<Row>) =
+        errors.into_iter().partition(|(key, _)| key.0 >= 500);
+    let counts = [client.len(), server.len()];
+    let compare = |a: &Row, b: &Row| b.1.count.cmp(&a.1.count).then_with(|| a.0.cmp(&b.0));
+    for rows in [&mut client, &mut server] {
+        if rows.len() > ERROR_GROUP_LIMIT {
+            rows.select_nth_unstable_by(ERROR_GROUP_LIMIT, compare);
+            rows.truncate(ERROR_GROUP_LIMIT);
+        }
+    }
+    client.append(&mut server);
+    client.sort_unstable_by(compare);
+    let groups = client
+        .into_iter()
+        .map(|((status, method, path), mut acc)| {
+            acc.clients.sort_unstable();
+            acc.clients.dedup();
+            let key = (method, path);
+            let endpoint_count = if filters.by_status() {
+                let text = format!("{} {}", key.0, key.1);
+                any_status.get(&hash_bytes(text.as_bytes())).copied()
+            } else {
+                endpoints.get(&key).map(|metrics| metrics.counts.count)
+            };
+            ErrorGroup {
+                status,
+                method: key.0,
+                path: key.1,
+                count: acc.count,
+                endpoint_count: endpoint_count.unwrap_or(acc.count),
+                clients: acc.clients.len(),
+                first: moment_ms(acc.first),
+                last: moment_ms(acc.last),
+            }
+        })
+        .collect();
+    (groups, counts)
 }
 
 fn optional_cmp(a: Option<f64>, b: Option<f64>, direction: &str) -> Ordering {
@@ -1026,11 +1452,32 @@ fn optional_cmp(a: Option<f64>, b: Option<f64>, direction: &str) -> Ordering {
     }
 }
 
-fn time_buckets(map: HashMap<String, Metrics>) -> Vec<TimeBucket> {
+/// Slots per fine bucket, so the range fits in `FINE_POINTS`; `None` when only hours would.
+fn fine_step(times: &HashMap<u32, Metrics>) -> Option<u32> {
+    let first = slot_ms(*times.keys().min()?);
+    let last = slot_ms(*times.keys().max()?);
+    let slots = (last - first) / (i64::from(SLOT_MINUTES) * 60_000) + 1;
+    [1, 2, 3, 6]
+        .into_iter()
+        .find(|&step| slots <= FINE_POINTS * i64::from(step))
+}
+
+/// Merges time keys into steps of `width` slots.
+fn coarser(times: &HashMap<u32, Metrics>, width: u32) -> HashMap<u32, Metrics> {
+    let mut out: HashMap<u32, Metrics> = HashMap::new();
+    for (key, metrics) in times {
+        out.entry(key / width * width)
+            .or_default()
+            .add_metrics(metrics);
+    }
+    out
+}
+
+fn time_buckets(map: HashMap<u32, Metrics>) -> Vec<TimeBucket> {
     let mut buckets: Vec<_> = map
         .into_iter()
-        .map(|(label, metrics)| TimeBucket {
-            label,
+        .map(|(slot, metrics)| TimeBucket {
+            t: slot_ms(slot),
             count: metrics.counts.count,
             error_count: metrics.counts.errors,
             server_error_count: metrics.counts.server_errors,
@@ -1039,28 +1486,55 @@ fn time_buckets(map: HashMap<String, Metrics>) -> Vec<TimeBucket> {
             upstream_time: metrics.upstream.finish(),
         })
         .collect();
-    buckets.sort_unstable_by(|a, b| a.label.cmp(&b.label));
+    buckets.sort_unstable_by_key(|bucket| bucket.t);
     buckets
 }
 
-fn breakdown(map: HashMap<String, Counts>) -> Vec<Breakdown> {
-    let mut rows: Vec<_> = map
-        .into_iter()
+fn breakdown(map: HashMap<String, Counts>, sort: &str) -> Vec<Breakdown> {
+    type Row = (String, Counts);
+    let mut rows: Vec<Row> = map.into_iter().collect();
+    let compare = |a: &Row, b: &Row| {
+        b.1.rank(sort)
+            .cmp(&a.1.rank(sort))
+            .then_with(|| b.1.count.cmp(&a.1.count))
+            .then_with(|| a.0.cmp(&b.0))
+    };
+    if rows.len() > BREAKDOWN_LIMIT {
+        rows.select_nth_unstable_by(BREAKDOWN_LIMIT, &compare);
+        rows.truncate(BREAKDOWN_LIMIT);
+    }
+    rows.sort_unstable_by(compare);
+    rows.into_iter()
         .map(|(value, counts)| Breakdown {
             value,
             count: counts.count,
             error_count: counts.errors,
+            server_error_count: counts.server_errors,
             body_bytes: counts.bytes,
         })
-        .collect();
-    let compare =
-        |a: &Breakdown, b: &Breakdown| b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value));
-    if rows.len() > 100 {
-        rows.select_nth_unstable_by(100, &compare);
-        rows.truncate(100);
+        .collect()
+}
+
+/// The highest ranked sites, and how many there are.
+fn sites(referrers: &HashMap<String, Counts>, sort: &str) -> (Vec<Site>, usize) {
+    let mut totals: HashMap<&str, (Counts, usize)> = HashMap::new();
+    for (referrer, counts) in referrers {
+        let (total, pages) = totals.entry(site(referrer)).or_default();
+        total.add_counts(counts);
+        *pages += 1;
     }
-    rows.sort_unstable_by(compare);
-    rows
+    let count = totals.len();
+    let mut pages = HashMap::with_capacity(count);
+    let mut counts = HashMap::with_capacity(count);
+    for (host, (total, found)) in totals {
+        pages.insert(host, found);
+        counts.insert(host.to_owned(), total);
+    }
+    let rows = breakdown(counts, sort).into_iter().map(|total| Site {
+        pages: pages[total.value.as_str()],
+        total,
+    });
+    (rows.collect(), count)
 }
 
 pub fn merge_partials(partials: Vec<Partial>, filters: &Filters) -> Report {

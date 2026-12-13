@@ -1,11 +1,12 @@
-//! Fast zero-allocation / minimal-allocation MongoDB query fingerprinting and index suggestion.
+//! Query shapes: what a command asks for without its values, and the index that would serve it.
 
-use crate::json::scan_balanced;
-use memchr::memmem;
+use crate::json::{elements, member, members, text};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
 pub enum MongoOp {
+    #[default]
+    Other = 0,
     Find = 1,
     Aggregate = 2,
     Distinct = 3,
@@ -17,10 +18,24 @@ pub enum MongoOp {
     CreateIndexes = 9,
     DropIndexes = 10,
     Count = 11,
-    Other = 0,
 }
 
 impl MongoOp {
+    pub const ALL: [MongoOp; 12] = [
+        MongoOp::Other,
+        MongoOp::Find,
+        MongoOp::Aggregate,
+        MongoOp::Distinct,
+        MongoOp::GetMore,
+        MongoOp::Insert,
+        MongoOp::Update,
+        MongoOp::Delete,
+        MongoOp::FindAndModify,
+        MongoOp::CreateIndexes,
+        MongoOp::DropIndexes,
+        MongoOp::Count,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             MongoOp::Find => "find",
@@ -39,31 +54,17 @@ impl MongoOp {
     }
 
     pub fn from_u8(value: u8) -> Self {
-        match value {
-            1 => MongoOp::Find,
-            2 => MongoOp::Aggregate,
-            3 => MongoOp::Distinct,
-            4 => MongoOp::GetMore,
-            5 => MongoOp::Insert,
-            6 => MongoOp::Update,
-            7 => MongoOp::Delete,
-            8 => MongoOp::FindAndModify,
-            9 => MongoOp::CreateIndexes,
-            10 => MongoOp::DropIndexes,
-            11 => MongoOp::Count,
-            _ => MongoOp::Other,
-        }
+        Self::ALL.get(value as usize).copied().unwrap_or_default()
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|op| op.as_str() == name)
     }
 }
 
-pub struct FingerprintResult {
-    pub fingerprint: String,
-    pub index_suggestion: String,
-}
-
-/// Detect the operation from the command object bytes.
-pub fn detect_op(cmd: &[u8]) -> MongoOp {
-    let Some(key) = first_quoted_key(cmd) else {
+/// Detect the operation from the command object.
+pub fn detect_op(command: &[u8]) -> MongoOp {
+    let Some((key, _)) = members(command).next() else {
         return MongoOp::Other;
     };
     match key {
@@ -74,355 +75,495 @@ pub fn detect_op(cmd: &[u8]) -> MongoOp {
         b"insert" => MongoOp::Insert,
         b"update" => MongoOp::Update,
         b"delete" => MongoOp::Delete,
-        b"findAndModify" => MongoOp::FindAndModify,
+        b"findAndModify" | b"findandmodify" => MongoOp::FindAndModify,
         b"createIndexes" => MongoOp::CreateIndexes,
         b"dropIndexes" => MongoOp::DropIndexes,
         b"count" => MongoOp::Count,
-        b"q" => legacy_query_op(cmd),
-        _ => nested_write_op(cmd),
+        // One write of a batch, logged by itself.
+        b"q" if member(command, b"u").is_some() => MongoOp::Update,
+        b"q" => MongoOp::Delete,
+        _ => MongoOp::Other,
     }
 }
 
-/// The first quoted key of a JSON object slice.
-fn first_quoted_key(cmd: &[u8]) -> Option<&[u8]> {
-    let mut index = 0;
-    while index < cmd.len() && (cmd[index] == b'{' || cmd[index].is_ascii_whitespace()) {
-        index += 1;
-    }
-    if index >= cmd.len() || cmd[index] != b'"' {
-        return None;
-    }
-    index += 1;
-    let start = index;
-    while index < cmd.len() && cmd[index] != b'"' {
-        index += 1;
-    }
-    Some(&cmd[start..index])
+/// How a filter constrains a field, strongest for an index first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Match {
+    Equal,
+    In,
+    Range,
+    /// A case-sensitive regex with a fixed start: an index range.
+    Prefix,
+    /// Any other regex: it has to read every key.
+    Regex,
+    Exists,
+    Not,
 }
 
-/// A legacy `q`-wrapped command: sniff the write verb out of its bytes.
-fn legacy_query_op(cmd: &[u8]) -> MongoOp {
-    if memmem::find(cmd, b"\"u\":").is_some() || memmem::find(cmd, b"\"update\":").is_some() {
-        MongoOp::Update
-    } else if memmem::find(cmd, b"\"remove\":true").is_some()
-        || memmem::find(cmd, b"\"delete\":").is_some()
-    {
-        MongoOp::Delete
-    } else {
-        MongoOp::Other
-    }
-}
-
-/// An unrecognised command whose payload still names a write verb.
-fn nested_write_op(cmd: &[u8]) -> MongoOp {
-    if memmem::find(cmd, b"\"update\":").is_some() {
-        MongoOp::Update
-    } else if memmem::find(cmd, b"\"delete\":").is_some() {
-        MongoOp::Delete
-    } else {
-        MongoOp::Other
-    }
-}
-
-/// Extract keys from an object slice `{ "key1": ..., "key2": ... }`.
-pub fn extract_top_keys(obj_slice: &[u8]) -> Vec<String> {
-    let mut keys = Vec::new();
-    let mut index = 0;
-    while index < obj_slice.len() {
-        if obj_slice[index] != b'"' {
-            index += 1;
-            continue;
+impl Match {
+    fn label(self) -> &'static str {
+        match self {
+            Match::Equal => "",
+            Match::In => ": in",
+            Match::Range => ": range",
+            Match::Prefix => ": prefix",
+            Match::Regex => ": regex",
+            Match::Exists => ": exists",
+            Match::Not => ": not",
         }
-        let key_start = index + 1;
-        let Some(key_end) = scan_string_end(obj_slice, key_start) else {
-            index += 1;
-            continue;
-        };
-        let Some(colon) = colon_after(obj_slice, key_end + 1) else {
-            index += 1;
-            continue;
-        };
-        if let Some(key) = top_key_str(&obj_slice[key_start..key_end]) {
-            keys.push(key.to_string());
-        }
-        index = skip_value(obj_slice, colon + 1);
-    }
-    keys
-}
-
-/// Index of the closing quote of the string that starts at `start`.
-fn scan_string_end(bytes: &[u8], mut index: usize) -> Option<usize> {
-    while index < bytes.len() && bytes[index] != b'"' {
-        index += if bytes[index] == b'\\' { 2 } else { 1 };
-    }
-    (index < bytes.len()).then_some(index)
-}
-
-/// Index of the `:` after `from`, skipping whitespace.
-fn colon_after(bytes: &[u8], from: usize) -> Option<usize> {
-    let mut index = from;
-    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-        index += 1;
-    }
-    (index < bytes.len() && bytes[index] == b':').then_some(index)
-}
-
-/// Index just past the value that follows the colon at `index`.
-fn skip_value(bytes: &[u8], mut index: usize) -> usize {
-    let mut depth = 0;
-    while index < bytes.len() {
-        let byte = bytes[index];
-        if byte == b'"' {
-            let Some(end) = scan_string_end(bytes, index + 1) else {
-                return bytes.len();
-            };
-            index = end + 1;
-            continue;
-        }
-        match byte {
-            b'{' | b'[' => depth += 1,
-            b'}' | b']' if depth == 0 => break,
-            b'}' | b']' => depth -= 1,
-            b',' if depth == 0 => return index + 1,
-            _ => {}
-        }
-        index += 1;
-    }
-    index
-}
-
-/// The key as a string, unless it is driver bookkeeping.
-fn top_key_str(key_bytes: &[u8]) -> Option<&str> {
-    let key = std::str::from_utf8(key_bytes).ok()?;
-    (!key.starts_with("lsid") && key != "$db" && key != "$readPreference").then_some(key)
-}
-
-/// Find a sub-object or sub-array by key name in JSON bytes.
-pub fn find_sub_object<'a>(haystack: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
-    let mut search = Vec::with_capacity(key.len() + 2);
-    search.push(b'"');
-    search.extend_from_slice(key);
-    search.push(b'"');
-
-    let key_pos = memmem::find(haystack, &search)?;
-    let value_start = skip_to_value(haystack, key_pos + search.len())?;
-    match haystack[value_start] {
-        b'{' => Some(scan_balanced(haystack, value_start, b'{', b'}')),
-        b'[' => Some(scan_balanced(haystack, value_start, b'[', b']')),
-        _ => None,
     }
 }
 
-/// Index of the value after `key":"`, skipping whitespace and the colon.
-fn skip_to_value(bytes: &[u8], from: usize) -> Option<usize> {
-    let mut index = from;
-    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-        index += 1;
-    }
-    if index >= bytes.len() || bytes[index] != b':' {
-        return None;
-    }
-    index += 1;
-    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-        index += 1;
-    }
-    (index < bytes.len()).then_some(index)
+struct Field {
+    name: String,
+    matched: Match,
 }
 
-/// Generate MongoDB query fingerprint and index suggestion.
-pub fn generate_fingerprint(
-    op: MongoOp,
-    collection: &str,
-    cmd: &[u8],
-    is_collscan: bool,
-) -> FingerprintResult {
-    let mut filter_keys = Vec::new();
-    let mut sort_keys = Vec::new();
-    let fingerprint = match op {
-        MongoOp::Find => find_fingerprint(cmd, &mut filter_keys, &mut sort_keys),
-        MongoOp::Aggregate => {
-            aggregate_fingerprint(cmd, collection, &mut filter_keys, &mut sort_keys)
-        }
-        MongoOp::Distinct => distinct_fingerprint(cmd, &mut filter_keys),
-        MongoOp::GetMore => get_more_fingerprint(cmd),
-        MongoOp::Update => write_fingerprint("update", collection, cmd, &mut filter_keys),
-        MongoOp::Delete => write_fingerprint("delete", collection, cmd, &mut filter_keys),
-        MongoOp::FindAndModify => find_and_modify_fingerprint(cmd, collection, &mut filter_keys),
-        _ => format!("{}({})", op.as_str(), collection),
-    };
-    let index_suggestion = index_suggestion(collection, is_collscan, &filter_keys, &sort_keys);
-    FingerprintResult {
-        fingerprint,
-        index_suggestion,
-    }
+/// A filter reduced to its fields.
+#[derive(Default)]
+struct Filter {
+    fields: Vec<Field>,
+    /// The fields of each `$or` branch.
+    branches: Vec<Vec<Field>>,
+    /// `$or`, `$nor` and the other top-level operators, in display form.
+    operators: Vec<String>,
 }
 
-/// `find({filter}) sort: {keys}` from the command's `filter` and `sort` objects.
-fn find_fingerprint(
-    cmd: &[u8],
-    filter_keys: &mut Vec<String>,
-    sort_keys: &mut Vec<String>,
-) -> String {
-    let filter_str = match find_sub_object(cmd, b"filter") {
-        Some(filter_obj) => {
-            *filter_keys = extract_top_keys(filter_obj);
-            filter_expression(filter_keys)
-        }
-        None => String::from("{}"),
-    };
-    let sort_str = match find_sub_object(cmd, b"sort") {
-        Some(sort_obj) => {
-            *sort_keys = extract_top_keys(sort_obj);
-            if sort_keys.is_empty() {
-                String::new()
-            } else {
-                format!(" sort: {{{}}}", sort_keys.join(", "))
+impl Filter {
+    fn read(object: &[u8]) -> Self {
+        let mut filter = Self::default();
+        filter.add(object);
+        filter
+    }
+
+    fn add(&mut self, object: &[u8]) {
+        for (key, value) in members(object) {
+            match key {
+                b"$and" => elements(value).for_each(|part| self.add(part)),
+                b"$or" | b"$nor" => {
+                    let mut branches = Vec::new();
+                    collect_branches(value, key, &mut branches);
+                    let parts: Vec<Filter> = branches.into_iter().map(Filter::read).collect();
+                    let mut names: Vec<String> = Vec::new();
+                    for part in &parts {
+                        for name in part.names() {
+                            push_unique(&mut names, name);
+                        }
+                    }
+                    let operator = String::from_utf8_lossy(key);
+                    push_unique(
+                        &mut self.operators,
+                        format!("{operator} [{}]", names.join(", ")),
+                    );
+                    if key == b"$or" && self.branches.is_empty() {
+                        self.branches = parts.into_iter().map(|part| part.fields).collect();
+                    }
+                }
+                _ if key.first() == Some(&b'$') => {
+                    if key != b"$comment" {
+                        push_unique(
+                            &mut self.operators,
+                            String::from_utf8_lossy(key).into_owned(),
+                        );
+                    }
+                }
+                _ => {
+                    let name = text(key);
+                    if !self.fields.iter().any(|field| field.name == name) {
+                        self.fields.push(Field {
+                            name,
+                            matched: match_kind(value),
+                        });
+                    }
+                }
             }
         }
-        None => String::new(),
-    };
-    format!("find({}){}", filter_str, sort_str)
+    }
+
+    /// Adds another filter that has to hold too.
+    fn merge(&mut self, other: Self) {
+        for field in other.fields {
+            if !self.fields.iter().any(|known| known.name == field.name) {
+                self.fields.push(field);
+            }
+        }
+        for operator in other.operators {
+            push_unique(&mut self.operators, operator);
+        }
+        if self.branches.is_empty() {
+            self.branches = other.branches;
+        }
+    }
+
+    fn names(&self) -> impl Iterator<Item = String> + '_ {
+        self.fields
+            .iter()
+            .map(|field| format!("{}{}", field.name, field.matched.label()))
+            .chain(self.operators.iter().cloned())
+    }
+
+    fn display(&self) -> String {
+        format!("{{{}}}", self.names().collect::<Vec<_>>().join(", "))
+    }
+
+    fn regex_fields(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        for field in self.fields.iter().chain(self.branches.iter().flatten()) {
+            if field.matched == Match::Regex {
+                push_unique(&mut names, field.name.clone());
+            }
+        }
+        names
+    }
 }
 
-/// `{"key":"?", ...}` for the collected filter keys.
-fn filter_expression(filter_keys: &[String]) -> String {
-    if filter_keys.is_empty() {
-        return String::from("{}");
+/// The branches of an `$or` or `$nor`, with one that only wraps another `$or` opened up.
+fn collect_branches<'a>(value: &'a [u8], operator: &[u8], branches: &mut Vec<&'a [u8]>) {
+    for branch in elements(value) {
+        let mut parts = members(branch);
+        match (parts.next(), parts.next()) {
+            (Some((b"$or", nested)), None) if operator == b"$or" => {
+                collect_branches(nested, operator, branches);
+            }
+            _ => branches.push(branch),
+        }
     }
-    let parts: Vec<String> = filter_keys
+}
+
+fn push_unique(list: &mut Vec<String>, value: String) {
+    if !list.contains(&value) {
+        list.push(value);
+    }
+}
+
+fn match_kind(value: &[u8]) -> Match {
+    if value.first() != Some(&b'{') {
+        return Match::Equal;
+    }
+    let mut found = None;
+    for (key, operand) in members(value) {
+        let kind = match key {
+            b"$regularExpression" => regex_kind(operand),
+            b"$regex" => match member(operand, b"$regularExpression") {
+                Some(expression) => regex_kind(expression),
+                None if operand.starts_with(b"\"^") && member(value, b"$options").is_none() => {
+                    Match::Prefix
+                }
+                None => Match::Regex,
+            },
+            b"$eq" => Match::Equal,
+            b"$in" => Match::In,
+            b"$gt" | b"$gte" | b"$lt" | b"$lte" => Match::Range,
+            b"$exists" => Match::Exists,
+            b"$elemMatch" | b"$all" => Match::Equal,
+            b"$ne" | b"$nin" | b"$not" | b"$type" | b"$size" | b"$mod" => Match::Not,
+            b"$options" => continue,
+            // Extended JSON (`$oid`, `$date`, …) and embedded documents are plain values.
+            _ => return Match::Equal,
+        };
+        let rank = |kind: Match| match kind {
+            Match::Regex => 0,
+            Match::Equal => 1,
+            Match::In => 2,
+            Match::Prefix => 3,
+            Match::Range => 4,
+            Match::Not => 5,
+            Match::Exists => 6,
+        };
+        if found.is_none_or(|known| rank(kind) < rank(known)) {
+            found = Some(kind);
+        }
+    }
+    found.unwrap_or(Match::Equal)
+}
+
+fn regex_kind(expression: &[u8]) -> Match {
+    let anchored =
+        member(expression, b"pattern").is_some_and(|pattern| pattern.starts_with(b"\"^"));
+    let ignores_case =
+        member(expression, b"options").is_some_and(|options| options.contains(&b'i'));
+    if anchored && !ignores_case {
+        Match::Prefix
+    } else {
+        Match::Regex
+    }
+}
+
+/// One field of a sort or index key pattern.
+type Key = (String, bool);
+
+fn sort_keys(object: &[u8]) -> Vec<Key> {
+    members(object)
+        .filter(|(_, direction)| direction.first() != Some(&b'{'))
+        .map(|(name, direction)| (text(name), direction.first() == Some(&b'-')))
+        .collect()
+}
+
+fn display_keys(keys: &[Key]) -> String {
+    let parts: Vec<String> = keys
         .iter()
-        .map(|key| format!(r#""{}":"?""#, key))
+        .map(|(name, descending)| format!("{name}: {}", if *descending { -1 } else { 1 }))
         .collect();
     format!("{{{}}}", parts.join(", "))
 }
 
-/// `aggregate([$match(...) ➔ $sort(...)])` from the pipeline's stages.
-fn aggregate_fingerprint(
-    cmd: &[u8],
-    collection: &str,
-    filter_keys: &mut Vec<String>,
-    sort_keys: &mut Vec<String>,
-) -> String {
-    let mut stage_parts = Vec::new();
-    if let Some(pipeline) = find_sub_object(cmd, b"pipeline") {
-        push_stage(&mut stage_parts, filter_keys, pipeline, b"$match", "$match");
-        push_stage(&mut stage_parts, sort_keys, pipeline, b"$sort", "$sort");
-    }
-    if stage_parts.is_empty() {
-        format!("aggregate({})", collection)
-    } else {
-        format!("aggregate([{}])", stage_parts.join(" ➔ "))
-    }
+/// What a command looks like without its values.
+#[derive(Default, Clone)]
+pub struct Shape {
+    /// The shape shown to the user and used to group queries.
+    pub text: String,
+    /// Key patterns of the indexes that would serve it, one per line; often one, or one per
+    /// `$or` branch. Empty when an index cannot help.
+    pub indexes: String,
+    /// Fields searched with a regex that no index can narrow, joined with ", ".
+    pub regex: String,
 }
 
-/// Push one `$match` / `$sort` pipeline stage and collect its keys.
-fn push_stage(
-    stage_parts: &mut Vec<String>,
-    keys: &mut Vec<String>,
-    pipeline: &[u8],
-    stage_key: &[u8],
-    stage_name: &str,
-) {
-    let Some(stage_obj) = find_sub_object(pipeline, stage_key) else {
-        return;
+/// The shape of `command`. A `getMore` is described by the command that opened its cursor.
+pub fn describe(op: MongoOp, command: &[u8], originating: Option<&[u8]>) -> Shape {
+    let mut filter = Filter::default();
+    let mut sort = Vec::new();
+    let text = match op {
+        MongoOp::Find => {
+            filter = Filter::read(member(command, b"filter").unwrap_or_default());
+            sort = member(command, b"sort").map(sort_keys).unwrap_or_default();
+            with_sort(filter.display(), &sort)
+        }
+        MongoOp::FindAndModify => {
+            filter = Filter::read(member(command, b"query").unwrap_or_default());
+            sort = member(command, b"sort").map(sort_keys).unwrap_or_default();
+            with_sort(filter.display(), &sort)
+        }
+        MongoOp::Aggregate => pipeline_text(
+            member(command, b"pipeline").unwrap_or_default(),
+            &mut filter,
+            &mut sort,
+        ),
+        MongoOp::Distinct => {
+            filter = Filter::read(member(command, b"query").unwrap_or_default());
+            let field = member(command, b"key").map(text).unwrap_or_default();
+            if filter.names().next().is_none() {
+                field
+            } else {
+                format!("{field} where {}", filter.display())
+            }
+        }
+        MongoOp::Count => {
+            filter = Filter::read(member(command, b"query").unwrap_or_default());
+            filter.display()
+        }
+        MongoOp::Update | MongoOp::Delete => {
+            let batch: &[u8] = if op == MongoOp::Update {
+                b"updates"
+            } else {
+                b"deletes"
+            };
+            let query = member(command, b"q").or_else(|| {
+                let first = elements(member(command, batch)?).next()?;
+                member(first, b"q")
+            });
+            filter = Filter::read(query.unwrap_or_default());
+            filter.display()
+        }
+        MongoOp::GetMore => {
+            return match originating {
+                Some(origin) => describe(detect_op(origin), origin, None),
+                None => Shape {
+                    text: "cursor".into(),
+                    ..Shape::default()
+                },
+            };
+        }
+        _ => members(command)
+            .next()
+            .map(|(name, _)| text(name))
+            .unwrap_or_default(),
     };
-    let stage_keys = extract_top_keys(stage_obj);
-    if stage_keys.is_empty() {
-        return;
+    Shape {
+        text,
+        indexes: index_patterns(&filter, &sort),
+        regex: filter.regex_fields().join(", "),
     }
-    stage_parts.push(format!("{}({})", stage_name, stage_keys.join(", ")));
-    keys.extend(stage_keys);
 }
 
-/// `distinct("key")` from the command's `key` and `query` objects.
-fn distinct_fingerprint(cmd: &[u8], filter_keys: &mut Vec<String>) -> String {
-    let key = find_sub_object(cmd, b"key")
-        .map_or("?", |key_sub| std::str::from_utf8(key_sub).unwrap_or("?"));
-    if let Some(query_obj) = find_sub_object(cmd, b"query") {
-        *filter_keys = extract_top_keys(query_obj);
+fn with_sort(filter: String, sort: &[Key]) -> String {
+    if sort.is_empty() {
+        filter
+    } else {
+        format!("{filter} sort {}", display_keys(sort))
     }
-    format!(r#"distinct("{}")"#, key)
 }
 
-/// `getMore(batchSize=N)` from the command's `batchSize`.
-fn get_more_fingerprint(cmd: &[u8]) -> String {
-    let batch = find_batch_size(cmd).unwrap_or("default");
-    format!("getMore(batchSize={})", batch)
+/// The stages of a pipeline, collecting the filter and sort an index could serve: the
+/// `$match` stages at the start and a `$sort` right after them.
+fn pipeline_text(pipeline: &[u8], filter: &mut Filter, sort: &mut Vec<Key>) -> String {
+    let mut stages = Vec::new();
+    let mut leading = true;
+    for stage in elements(pipeline) {
+        let Some((name, body)) = members(stage).next() else {
+            continue;
+        };
+        let name = String::from_utf8_lossy(name);
+        let text = match &*name {
+            "$match" => {
+                let matched = Filter::read(body);
+                let text = format!("$match {}", matched.display());
+                if leading {
+                    filter.merge(matched);
+                }
+                text
+            }
+            "$sort" => {
+                let keys = sort_keys(body);
+                let text = format!("$sort {}", display_keys(&keys));
+                if leading {
+                    *sort = keys;
+                }
+                text
+            }
+            "$group" => format!(
+                "$group {}",
+                group_key(member(body, b"_id").unwrap_or_default())
+            ),
+            "$lookup" => match member(body, b"from") {
+                Some(from) => format!("$lookup {}", text(from)),
+                None => name.to_string(),
+            },
+            _ => name.to_string(),
+        };
+        leading &= name == "$match";
+        stages.push(text);
+    }
+    if stages.is_empty() {
+        "pipeline".into()
+    } else {
+        stages.join(" → ")
+    }
 }
 
-/// The digits after `"batchSize":`, when present.
-fn find_batch_size(cmd: &[u8]) -> Option<&str> {
-    let key_pos = memmem::find(cmd, b"\"batchSize\":")?;
-    let start = key_pos + 12;
-    let mut end = start;
-    while end < cmd.len() && cmd[end].is_ascii_digit() {
-        end += 1;
+fn group_key(id: &[u8]) -> String {
+    match id.first() {
+        Some(b'"') => text(id).trim_start_matches('$').to_string(),
+        Some(b'{') => {
+            let names: Vec<String> = members(id).map(|(name, _)| text(name)).collect();
+            format!("{{{}}}", names.join(", "))
+        }
+        _ => "all".into(),
     }
-    std::str::from_utf8(&cmd[start..end]).ok()
 }
 
-/// `update(collection {keys})` / `delete(collection {keys})` from the `q` object.
-fn write_fingerprint(
-    verb: &str,
-    collection: &str,
-    cmd: &[u8],
-    filter_keys: &mut Vec<String>,
-) -> String {
-    if let Some(query_obj) = find_sub_object(cmd, b"q") {
-        *filter_keys = extract_top_keys(query_obj);
-    }
-    if filter_keys.is_empty() {
-        return format!("{}({})", verb, collection);
-    }
-    let parts: Vec<String> = filter_keys
-        .iter()
-        .map(|key| format!(r#""{}":"?""#, key))
-        .collect();
-    format!("{}({} {{{}}})", verb, collection, parts.join(", "))
-}
+/// Fields an index is suggested on at most.
+const MAX_INDEX_FIELDS: usize = 4;
 
-/// `findAndModify(collection)` from the command's `query` object.
-fn find_and_modify_fingerprint(
-    cmd: &[u8],
-    collection: &str,
-    filter_keys: &mut Vec<String>,
-) -> String {
-    if let Some(query_obj) = find_sub_object(cmd, b"query") {
-        *filter_keys = extract_top_keys(query_obj);
+/// Equality fields first, then the sort, then one range (MongoDB's ESR rule). A filter that
+/// is only an `$or` needs one index per branch.
+fn index_patterns(filter: &Filter, sort: &[Key]) -> String {
+    if let Some(pattern) = index_pattern(&filter.fields, sort) {
+        return pattern;
     }
-    format!("findAndModify({})", collection)
-}
-
-/// The index suggestion for the collected filter and sort keys.
-fn index_suggestion(
-    collection: &str,
-    is_collscan: bool,
-    filter_keys: &[String],
-    sort_keys: &[String],
-) -> String {
-    if collection.is_empty() || collection == "unknown" || collection == "$cmd" {
+    if filter.fields.iter().any(|field| field.name == "_id") {
         return String::new();
     }
-    let mut combined = Vec::new();
-    for key in filter_keys.iter().chain(sort_keys) {
-        if !key.starts_with('$') && !combined.contains(key) {
-            combined.push(key.clone());
+    let mut patterns = Vec::new();
+    for branch in &filter.branches {
+        match index_pattern(branch, &[]) {
+            Some(pattern) => push_unique(&mut patterns, pattern),
+            // One branch without an index makes the whole $or scan.
+            None => return String::new(),
         }
     }
-    if combined.is_empty() {
-        return if is_collscan {
-            format!(
-                "db.{}.createIndex({{ /* specify filter field */: 1 }})",
-                collection,
-            )
-        } else {
-            String::new()
-        };
+    patterns.join("\n")
+}
+
+fn index_pattern(fields: &[Field], sort: &[Key]) -> Option<String> {
+    let mut keys: Vec<Key> = Vec::new();
+    let add = |keys: &mut Vec<Key>, name: &str, descending: bool| {
+        if !keys.iter().any(|(known, _)| known == name) {
+            keys.push((name.to_string(), descending));
+        }
+    };
+    for wanted in [Match::Equal, Match::In] {
+        for field in fields.iter().filter(|field| field.matched == wanted) {
+            // `_id` is already unique and indexed.
+            if field.name == "_id" {
+                return None;
+            }
+            add(&mut keys, &field.name, false);
+        }
     }
-    let parts: Vec<String> = combined
+    for (name, descending) in sort {
+        add(&mut keys, name, *descending);
+    }
+    let range = fields
         .iter()
-        .take(4)
-        .map(|key| format!("{}: 1", key))
+        .find(|field| matches!(field.matched, Match::Range | Match::Prefix));
+    if let Some(field) = range {
+        add(&mut keys, &field.name, false);
+    }
+    keys.truncate(MAX_INDEX_FIELDS);
+    if keys.is_empty() || (keys.len() == 1 && keys[0].0 == "_id") {
+        return None;
+    }
+    let parts: Vec<String> = keys
+        .iter()
+        .map(|(name, descending)| {
+            let direction = if *descending { -1 } else { 1 };
+            if is_identifier(name) {
+                format!("{name}: {direction}")
+            } else {
+                format!("\"{name}\": {direction}")
+            }
+        })
         .collect();
-    format!("db.{}.createIndex({{ {} }})", collection, parts.join(", "))
+    Some(format!("{{ {} }}", parts.join(", ")))
+}
+
+/// Whether `name` can be written in the Mongo shell without quotes.
+fn is_identifier(name: &str) -> bool {
+    !name.starts_with(|first: char| first.is_ascii_digit())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$')
+}
+
+/// The shell command that creates an index with the key pattern `keys` on `collection`.
+pub fn create_index_command(collection: &str, keys: &str) -> String {
+    if is_identifier(collection) {
+        format!("db.{collection}.createIndex({keys})")
+    } else {
+        format!("db.getCollection(\"{collection}\").createIndex({keys})")
+    }
+}
+
+/// The field names of a key pattern such as `{ a: 1, "b.c": -1 }`, in order.
+pub fn pattern_fields(pattern: &str) -> Vec<&str> {
+    pattern
+        .trim_matches(|symbol: char| symbol == '{' || symbol == '}' || symbol == ' ')
+        .split(", ")
+        .filter_map(|part| part.rsplit_once(':'))
+        .map(|(name, _)| name.trim().trim_matches('"'))
+        .collect()
+}
+
+/// The index key patterns a plan summary names, or `COLLSCAN`.
+pub fn plan_indexes(plan: &str) -> Vec<&str> {
+    if plan.contains("COLLSCAN") {
+        return vec!["COLLSCAN"];
+    }
+    if plan.starts_with("IDHACK") || plan.starts_with("EXPRESS_IDHACK") {
+        return vec!["{ _id: 1 }"];
+    }
+    let mut found = Vec::new();
+    let mut rest = plan;
+    while let Some(open) = rest.find('{') {
+        let Some(close) = rest[open..].find('}') else {
+            break;
+        };
+        let pattern = &rest[open..=open + close];
+        if !found.contains(&pattern) {
+            found.push(pattern);
+        }
+        rest = &rest[open + close + 1..];
+    }
+    found
 }

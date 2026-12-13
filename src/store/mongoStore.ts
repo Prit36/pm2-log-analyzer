@@ -1,18 +1,33 @@
 import { reactive } from "./reactive";
 import { createStore } from "./createStore";
-import type {
-  MongoAggregationResult,
-  MongoFilters,
-  MongoPlanFilter,
-  MongoSlowQuery,
-  MongoSlowQuerySortField,
-  MongoSortField,
-  MongoUserActivity,
+import {
+  DEFAULT_MONGO_FILTERS,
+  MONGO_ISSUES,
+  MONGO_ORDERS,
+  type MongoAggregationResult,
+  type MongoDetailKind,
+  type MongoFilters,
+  type MongoOperation,
+  type MongoSuggestion,
 } from "../mongo/types";
-import { DEFAULT_MONGO_FILTERS, EMPTY_MONGO_RESULT } from "../mongo/types";
 import type { ParseProgress, SourceKind } from "./analysisStore";
 
-export type MongoActiveView = "patterns" | "slow_queries" | "charts" | "diagnostics" | "users";
+export const MONGO_VIEWS = [
+  "queries",
+  "operations",
+  "indexes",
+  "collections",
+  "clients",
+  "events",
+] as const;
+export type MongoActiveView = (typeof MONGO_VIEWS)[number];
+
+/** What the detail drawer is about. */
+export type MongoSelection =
+  | { kind: MongoDetailKind; key: string }
+  | { kind: "suggestion"; key: string; suggestion: MongoSuggestion }
+  | { kind: "operation"; key: string; operation: MongoOperation }
+  | { kind: "event"; key: string };
 
 type MongoStoreState = {
   sourceKind: SourceKind;
@@ -29,8 +44,8 @@ type MongoStoreState = {
   filters: MongoFilters;
   toast: string | null;
   pasteOpen: boolean;
-  activeSlowQuery: MongoSlowQuery | null;
-  activeUserDetail: MongoUserActivity | null;
+  /** The open drawer, last, and the ones it was reached through. */
+  drawer: MongoSelection[];
   activeView: MongoActiveView;
 
   setWorkerReady: (ready: boolean) => void;
@@ -44,17 +59,11 @@ type MongoStoreState = {
   appendLoadedFiles: (files: File[]) => File[];
   setSourcePaste: () => void;
   setFilters: (patch: Partial<MongoFilters>) => void;
-  setOperationFilter: (op: string) => void;
-  setPlanFilter: (plan: MongoPlanFilter) => void;
-  setCollectionFilter: (coll: string) => void;
-  setUserFilter: (user: string) => void;
-  setMinDurationMs: (ms: number) => void;
-  setSearchQuery: (query: string) => void;
-  toggleHighScanRatio: () => void;
-  setSort: (field: MongoSortField, dir?: "asc" | "desc") => void;
-  setSlowSort: (field: MongoSlowQuerySortField, dir?: "asc" | "desc") => void;
-  setActiveSlowQuery: (query: MongoSlowQuery | null) => void;
-  setActiveUserDetail: (user: MongoUserActivity | null) => void;
+  /** Opens the drawer afresh; null closes it. */
+  select: (selection: MongoSelection | null) => void;
+  /** Goes one level deeper from the open drawer. */
+  drill: (selection: MongoSelection) => void;
+  drawerBack: () => void;
   setActiveView: (view: MongoActiveView) => void;
   showToast: (message: string) => void;
   clearToast: () => void;
@@ -81,9 +90,8 @@ export const mongoStore = createStore<MongoStoreState>(
     filters: { ...DEFAULT_MONGO_FILTERS },
     toast: null,
     pasteOpen: false,
-    activeSlowQuery: null,
-    activeUserDetail: null,
-    activeView: "patterns",
+    drawer: [],
+    activeView: "queries",
 
     setWorkerReady: (ready) => set({ isWorkerReady: ready }),
     setParsing: (parsing) => set({ isParsing: parsing }),
@@ -91,8 +99,7 @@ export const mongoStore = createStore<MongoStoreState>(
     setResult: (result) =>
       set({
         result,
-        hasData:
-          result !== null && (result.summary.slowQueryCount > 0 || result.summary.totalLines > 0),
+        hasData: result !== null && result.totalLines > 0,
       }),
     setError: (error) => set({ error }),
 
@@ -133,6 +140,7 @@ export const mongoStore = createStore<MongoStoreState>(
         fileSize: totalSize,
         loadedFiles: files,
         pasteOpen: false,
+        drawer: [],
       });
       return files;
     },
@@ -146,39 +154,18 @@ export const mongoStore = createStore<MongoStoreState>(
         fileNames: [],
         fileSize: null,
         loadedFiles: [],
+        drawer: [],
       }),
 
     setFilters: (patch) => set({ filters: { ...get().filters, ...patch } }),
-    setOperationFilter: (op) => set({ filters: { ...get().filters, operation: op } }),
-    setPlanFilter: (plan) => set({ filters: { ...get().filters, planFilter: plan } }),
-    setCollectionFilter: (collection) => set({ filters: { ...get().filters, collection } }),
-    setUserFilter: (userFilter) => set({ filters: { ...get().filters, userFilter } }),
-    setMinDurationMs: (minDurationMs) => set({ filters: { ...get().filters, minDurationMs } }),
-    setSearchQuery: (searchQuery) => set({ filters: { ...get().filters, searchQuery } }),
-    toggleHighScanRatio: () =>
-      set({ filters: { ...get().filters, highScanRatioOnly: !get().filters.highScanRatioOnly } }),
 
-    setSort: (sortField, dir) => {
-      const current = get().filters;
-      const sortDirection =
-        dir ??
-        (current.sortField === sortField && current.sortDirection === "desc" ? "asc" : "desc");
-      set({ filters: { ...current, sortField, sortDirection } });
+    select: (selection) => set({ drawer: selection ? [selection] : [] }),
+    drill: (selection) => set({ drawer: [...get().drawer, selection] }),
+    drawerBack: () => set({ drawer: get().drawer.slice(0, -1) }),
+    setActiveView: (view) => {
+      set({ activeView: view, drawer: [] });
+      document.getElementById("main")?.scrollTo(0, 0);
     },
-
-    setSlowSort: (slowSortField, dir) => {
-      const current = get().filters;
-      const slowSortDirection =
-        dir ??
-        (current.slowSortField === slowSortField && current.slowSortDirection === "desc"
-          ? "asc"
-          : "desc");
-      set({ filters: { ...current, slowSortField, slowSortDirection } });
-    },
-
-    setActiveSlowQuery: (query) => set({ activeSlowQuery: query }),
-    setActiveUserDetail: (user) => set({ activeUserDetail: user }),
-    setActiveView: (view) => set({ activeView: view }),
 
     showToast: (message) => {
       if (toastTimer) clearTimeout(toastTimer);
@@ -195,11 +182,7 @@ export const mongoStore = createStore<MongoStoreState>(
 
     setPasteOpen: (open) => set({ pasteOpen: open }),
 
-    resetFilters: () =>
-      set({
-        filters: { ...DEFAULT_MONGO_FILTERS },
-        activeSlowQuery: null,
-      }),
+    resetFilters: () => set({ filters: { ...DEFAULT_MONGO_FILTERS, order: get().filters.order } }),
 
     clearAnalysis: () =>
       set({
@@ -214,16 +197,34 @@ export const mongoStore = createStore<MongoStoreState>(
         error: null,
         isParsing: false,
         pasteOpen: false,
-        activeSlowQuery: null,
-        activeUserDetail: null,
+        drawer: [],
       }),
   }),
   {
     name: "mongo-analyzer-filters",
-    partialize: (s) => ({ filters: s.filters, activeView: s.activeView }),
+    // Only what means the same in every log: a saved collection or date would empty the next one.
+    partialize: ({ activeView, filters: { issue, minDurationMs, order } }) => ({
+      activeView,
+      filters: { ...DEFAULT_MONGO_FILTERS, issue, minDurationMs, order },
+    }),
+    merge: (saved, current) => ({ ...current, ...restore(saved) }),
   },
 );
 
-export { EMPTY_MONGO_RESULT };
-
 export const mongoState = reactive(mongoStore);
+
+/** The saved settings that this version still knows. */
+function restore(saved: unknown): Pick<MongoStoreState, "activeView" | "filters"> {
+  // SAFETY: localStorage holds what `partialize` wrote, or an older version's shape; every
+  // field is checked before use.
+  const { activeView, filters } = saved as Partial<MongoStoreState>;
+  return {
+    activeView: MONGO_VIEWS.find((view) => view === activeView) ?? "queries",
+    filters: {
+      ...DEFAULT_MONGO_FILTERS,
+      issue: MONGO_ISSUES.find((issue) => issue === filters?.issue) ?? "all",
+      minDurationMs: Number(filters?.minDurationMs) || 0,
+      order: MONGO_ORDERS.find((order) => order === filters?.order) ?? "duration",
+    },
+  };
+}

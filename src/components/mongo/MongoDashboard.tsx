@@ -1,51 +1,51 @@
-import { Match, Switch } from "solid-js";
-import { mongoState, type MongoActiveView } from "../../store/mongoStore";
-import { MongoKpiRow } from "./MongoKpiRow";
-import { MongoFilterBar } from "./MongoFilterBar";
-import { MongoIndexAdvisor } from "./MongoIndexAdvisor";
-import { MongoPatternTable } from "./MongoPatternTable";
-import { MongoSlowQueryTable } from "./MongoSlowQueryTable";
-import { MongoCharts } from "./MongoCharts";
-import { MongoDiagnosticsPanel } from "./MongoDiagnosticsPanel";
-import { MongoUserActivityPanel } from "./MongoUserActivityPanel";
-import { MongoQueryDetailModal } from "./MongoQueryDetailModal";
+import { Match, Show, Switch } from "solid-js";
+import { mongoState } from "../../store/mongoStore";
 import { PageHeader } from "../shell/PageHeader";
-
-const VIEW_TITLES = {
-  patterns: "Query patterns",
-  slow_queries: "Slow query log",
-  users: "Users & clients",
-  charts: "Charts",
-  diagnostics: "Diagnostics",
-} satisfies Record<MongoActiveView, string>;
+import { EventsView } from "./MongoEvents";
+import { MongoFilterBar, MongoViewTabs } from "./MongoFilterBar";
+import { MongoInspector } from "./MongoInspector";
+import { MongoKpiRow } from "./MongoKpiRow";
+import {
+  ClientsView,
+  CollectionsView,
+  IndexesView,
+  OperationsView,
+  QueriesView,
+} from "./MongoViews";
+import { MONGO_VIEW_INFO } from "./views";
 
 export default function MongoDashboard() {
+  const view = () => mongoState.activeView;
   return (
-    <>
-      <div class="mx-auto flex w-full max-w-[1600px] flex-col gap-3 px-3 pb-8 lg:px-6">
-        <PageHeader mode="mongo" title={VIEW_TITLES[mongoState.activeView]} />
+    <div class="mx-auto flex w-full max-w-[1600px] flex-col gap-3 px-3 pb-8 lg:px-6">
+      <PageHeader mode="mongo" title={MONGO_VIEW_INFO[view()].label} />
+      <MongoViewTabs />
+      {/* Server events are not queries, so the query totals and filters do not apply to them. */}
+      <Show when={view() !== "events"}>
         <MongoKpiRow />
         <MongoFilterBar />
-        <Switch>
-          <Match when={mongoState.activeView === "patterns"}>
-            <MongoIndexAdvisor />
-            <MongoPatternTable />
-          </Match>
-          <Match when={mongoState.activeView === "slow_queries"}>
-            <MongoSlowQueryTable />
-          </Match>
-          <Match when={mongoState.activeView === "users"}>
-            <MongoUserActivityPanel />
-          </Match>
-          <Match when={mongoState.activeView === "charts"}>
-            <MongoCharts />
-          </Match>
-          <Match when={mongoState.activeView === "diagnostics"}>
-            <MongoDiagnosticsPanel />
-          </Match>
-        </Switch>
-      </div>
-      <MongoQueryDetailModal />
-    </>
+      </Show>
+      <Switch>
+        <Match when={view() === "queries"}>
+          <QueriesView />
+        </Match>
+        <Match when={view() === "operations"}>
+          <OperationsView />
+        </Match>
+        <Match when={view() === "indexes"}>
+          <IndexesView />
+        </Match>
+        <Match when={view() === "collections"}>
+          <CollectionsView />
+        </Match>
+        <Match when={view() === "clients"}>
+          <ClientsView />
+        </Match>
+        <Match when={view() === "events"}>
+          <EventsView />
+        </Match>
+      </Switch>
+      <MongoInspector />
+    </div>
   );
 }

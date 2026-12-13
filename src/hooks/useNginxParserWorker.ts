@@ -4,18 +4,19 @@ import type {
   NginxWorkerMessage,
   NginxWorkerResponse,
 } from "../workers/nginxParserWorker";
-import type { NginxFilters, NginxResult } from "../nginx/types";
-import type { NginxSource } from "../store/nginxStore";
+import type { NginxFilters, NginxQuery, NginxResult } from "../nginx/types";
+import type { NginxSelection, NginxSource } from "../store/nginxStore";
 import { nginxStore } from "../store/nginxStore";
 import { isDesktop } from "../utils/platform";
 import { whenIdle } from "../utils/idle";
+import { createLatest } from "../utils/latest";
 import {
   cancelNginxNative,
   clearNginxNative,
   isNativeNginxActive,
   parseNginxTextNative,
   reaggregateNginxNative,
-  getNginxExportNative,
+  queryNginxNative,
 } from "../services/nativeBridge";
 
 export type NginxBench = {
@@ -47,6 +48,9 @@ const {
   setSourceFiles,
   appendSourceFiles,
   setSourcePaste,
+  setFilters,
+  resetFilters,
+  select,
 } = nginxStore.getState();
 const pending = new Map<
   number,
@@ -55,7 +59,7 @@ const pending = new Map<
 let worker: Worker | null = null;
 let sequence = 0;
 let uploadGeneration = 0;
-let exportSequence = 0;
+let querySequence = 0;
 
 export function getNginxUploadGeneration(): number {
   return uploadGeneration;
@@ -310,10 +314,52 @@ export async function reaggregateNginx(): Promise<void> {
   }
 }
 
-export async function getNginxExportResult(filters: NginxFilters): Promise<NginxResult | null> {
-  const options = { ...filters, topN: 0 };
-  if (isDesktop() && isNativeNginxActive()) return getNginxExportNative(options);
-  return run({ type: "EXPORT", id: --exportSequence, filters: options });
+export function filterNginx(patch: Partial<NginxFilters>): void {
+  // Endpoints have other names under another grouping.
+  if (patch.normalizeMode) {
+    select(null);
+    patch = {
+      ...patch,
+      focus: nginxStore.getState().filters.focus.filter(({ field }) => field !== "endpoint"),
+    };
+  }
+  setFilters(patch);
+  void reaggregateNginx();
+}
+
+export function resetNginxFilters(): void {
+  resetFilters();
+  void reaggregateNginx();
+}
+
+/** A report beside the dashboard's own, or null when a newer import or filter overtook it. */
+export async function queryNginx(query: NginxQuery): Promise<NginxResult | null> {
+  if (isDesktop() && isNativeNginxActive()) return queryNginxNative(query);
+  return run({ type: "QUERY", id: --querySequence, query });
+}
+
+const latestDetail = createLatest<NginxResult | null>();
+
+/** The requests of one endpoint, client, status and so on, within the dashboard's filters. */
+export function fetchNginxDetail(
+  { focus, status }: NginxSelection,
+  requestSort: "time" | "duration",
+): Promise<NginxResult | null> {
+  return latestDetail(() => {
+    const { filters, result } = nginxStore.getState();
+    return queryNginx({
+      ...filters,
+      ...(status === undefined ? {} : { statusCode: status, statusFamily: "all" }),
+      focus: focus ? [...filters.focus, focus] : filters.focus,
+      sortKey: "count",
+      sortDir: "desc",
+      topN: 50,
+      sourceSort: "count",
+      requests: 50,
+      requestSort,
+      fineMinutes: result?.fineMinutes ?? 0,
+    });
+  });
 }
 
 export function cancelNginx(): void {

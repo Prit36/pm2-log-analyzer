@@ -64,8 +64,8 @@ function tilesFor(result: NonNullable<typeof analysisState.result>): Tile[] {
       detail: `avg ${formatMs(summary.avg)} · max ${formatMs(summary.max)}`,
       tone: "text-blue-600 dark:text-blue-400",
       trend: hourly.map((h) => h.p95Ms),
-      trendStroke: "stroke-violet-500",
-      trendFill: "fill-violet-500/10",
+      trendStroke: "stroke-blue-500",
+      trendFill: "fill-blue-500/10",
     },
     {
       label: "Slow (≥ 3 s)",
@@ -92,13 +92,18 @@ function Tiles(props: { tiles: Tile[] }) {
       data-testid="kpi-row"
       aria-label="Summary"
       class={cn(
-        "grid grid-cols-2 gap-3",
+        "grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-slate-200 bg-slate-200 dark:border-slate-800 dark:bg-slate-800",
         props.tiles.length === 5 ? "md:grid-cols-3 xl:grid-cols-5" : "md:grid-cols-4",
       )}
     >
       <For each={props.tiles}>
         {(t) => (
-          <div class="flex min-w-0 flex-col rounded-xl border border-slate-200 bg-white px-3.5 pt-2.5 pb-1.5 dark:border-slate-800 dark:bg-slate-900">
+          <div
+            class={cn(
+              "flex min-w-0 flex-col bg-white px-3.5 pt-2.5 pb-1.5 dark:bg-slate-900",
+              props.tiles.length === 5 && "max-xl:last:col-span-2",
+            )}
+          >
             <span class="text-xs font-medium text-slate-500 dark:text-slate-400">{t.label}</span>
             <span
               class={cn(

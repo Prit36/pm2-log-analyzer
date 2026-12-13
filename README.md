@@ -37,7 +37,7 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
 - **Archive Performance**: See the [browser optimization measurements](docs/browser-archive-optimization.md), [subsequent Rust RAR migration](docs/browser-rar-rust-migration.md), and [earlier browser/desktop comparisons](docs/archive-performance.md). Reports include raw results, memory measurements, corpus limits, and reproduction commands.
 - **Session Control**: Append additional logs to an active session or replace existing analysis.
 - **Privacy First**: All parsing and aggregation executes locally. No log data or telemetry is ever transmitted over the network.
-- **Excel Export**: Generate formatted multi-sheet Excel workbooks (`.xlsx`) for PM2 endpoints, cron jobs, MongoDB slow queries, query patterns, and the current Nginx report.
+- **Excel Export**: Generate formatted multi-sheet Excel workbooks (`.xlsx`) for PM2 endpoints, cron jobs, MongoDB queries and slow runs, and the current Nginx report.
 
 ### PM2 HTTP & Cron Analysis
 - **Noise Filtering**: Automatically drops `OPTIONS` preflight requests (typically ~25.9% of corpus) and Socket.IO/websocket tracking frames (~10.8%) at parse time.
@@ -50,9 +50,10 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
 
 ### Nginx Access Analysis
 - **Combined Access Logs**: Supports the standard Nginx combined layout and optional `rt=$request_time urt=$upstream_response_time` suffixes. Custom layouts and error logs are not supported.
-- **Independent Tab**: Endpoint traffic/errors, request and upstream latency, hourly/daily traffic, body bytes, client IPs, referrers, and user agents. All HTTP methods, including `OPTIONS`, are counted.
+- **Six Views**: Endpoints, Errors (each status per endpoint, with its share of that endpoint's requests), Traffic (5-minute, hourly and daily), Clients (by address, country or network), Referrers (by site or page), and User agents (by browser, system or type). All HTTP methods, including `OPTIONS`, are counted.
+- **Detail Drawer**: Any row opens its own timeline, status codes, latency, endpoints, clients, referrers, user agents and single requests; rows inside the drawer open further, and one button filters the whole dashboard to what is open.
 - **Timing Accuracy**: Seconds become milliseconds. Missing or invalid timings remain unavailable; valid zero timings count in averages and percentiles. Upstream values sum recorded numeric attempts. Measurement coverage is shown alongside latency.
-- **Filtering**: Path search, method, status family, logged date, normalization, timing metric, minimum duration, sort order, and Top N. Days and hours use log-local time rather than the computer timezone.
+- **Filtering**: Path search, method, status family or code, endpoint, client, referrer or user agent, logged date, normalization, timing metric, minimum duration, sort order, and Top N. Days and hours use log-local time rather than the computer timezone.
 - **Bounded Reports**: Endpoint results respect Top N; client/referrer/user-agent tables show the exact top 100 with distinct totals. Excel exports the current report with filter metadata and unavailable timings as blank cells.
 - **Shared Rust Core**: Compact retained rows, interned strings, sparse quantile buckets, and binary partial merging. Browser parsing uses up to four persistent shard workers and reusable 32 MiB ingest windows; native parsing uses mmap/Rayon shards. Append parses incoming sources only and commits after successful aggregation.
 - See [Nginx formats, architecture, and benchmarks](docs/nginx-analysis.md) for examples and reproduction commands.
@@ -60,14 +61,16 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
 ### MongoDB Slow Query & Performance Diagnostics
 - **Structured JSON Ingestion**: Supports MongoDB 4.4, 5.0, 6.0, and 7.0+ structured JSON logs (`mongod.log`).
 - **Slow Query Detection**: Ingests operations flagged with `"msg":"Slow query"` and duration metrics.
-- **Query Pattern Fingerprinting**: Normalizes predicates, projections, and sort specifications to group similar queries into actionable patterns.
-- **5 Dedicated Views**:
-  1. **Query Patterns**: Grouped patterns with frequency, execution plan, `docsExamined` vs. `nreturned` ratios, and latency quantiles.
-  2. **Slow Queries**: Virtualized query log browser with namespace, duration, and execution plan filtering.
-  3. **User & Client Activity**: Connection tracking, client IP addresses, authenticated users, and operation distributions.
-  4. **Latency & Distribution Charts**: Interactive hourly timeline and operation type breakdowns (`query`, `update`, `aggregate`, `command`).
-  5. **Diagnostics & Index Recommendations**: Automatic detection of unindexed `COLLSCAN` queries and high scan-to-return ratios with suggested compound indexes.
-- **Query Detail Modal**: Deep inspection of raw query JSON, parsed filters, sort keys, execution stats, and explain plan diagnostics.
+- **Query Shapes**: Groups queries of one collection and operation by what they ask for, without the values, whichever plan served them.
+- **6 Dedicated Views**:
+  1. **Queries**: Every shape with runs, total time, p50/p95/max, documents read per result, and tags for what is wrong with it.
+  2. **Slowest runs**: Single operations by duration, documents read, planning time or time of day.
+  3. **Indexes**: Indexes that would serve queries now scanning, sorting in memory or reading far more than they return, and the indexes in use.
+  4. **Collections**: Slow query time, unindexed share and storage read per collection.
+  5. **Clients**: Addresses, users and drivers, with connections and logins.
+  6. **Server events**: Warnings, errors and notable server messages, grouped and counted over time.
+- **Issue Filters**: Collection scan, regex, wide scan, slow planning, memory sort, disk spill, replanned and failed queries.
+- **Detail Drawer**: A row's timeline, duration distribution, plans, clients, slowest runs and the original log line.
 
 ---
 
@@ -386,7 +389,9 @@ Benchmark histories and stage breakdowns are appended to `scripts/bench/*_histor
 ```text
 ├── src/
 │   ├── components/        # SolidJS components (ApiTable, FilterBar, KpiRow, charts/ SVG kit)
-│   │   └── mongo/         # Mongo views (Patterns, SlowQueries, Diagnostics, UserActivity)
+│   │   ├── mongo/         # Mongo views, tables and detail drawer
+│   │   ├── nginx/         # Nginx views, tables and detail drawer
+│   │   └── ui/            # Shared table, drawer, KPI card, filter and form parts
 │   ├── hooks/             # Worker and store bridge hooks
 │   ├── mongo/             # MongoDB domain types, formatting, and Excel export
 │   ├── nginx/             # Nginx report types, filters, and Excel export

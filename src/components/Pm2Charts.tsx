@@ -11,7 +11,8 @@ import {
 } from "../utils/format";
 import { LATENCY_BIN_COUNT } from "../utils/latencyBins";
 import { cn } from "../utils/cn";
-import { filteredApi, MethodBadge } from "./ApiTable";
+import { filteredApi } from "./ApiTable";
+import { MethodBadge } from "./ui/Tag";
 import { ChartCard, ChartEmpty, ChartTabs, chartColors, share } from "./charts/kit";
 import { Heatmap, type HeatmapRow } from "./charts/Heatmap";
 import { LatencyHistogram } from "./charts/Histogram";

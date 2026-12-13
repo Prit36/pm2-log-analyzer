@@ -142,6 +142,86 @@ html.dark body {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
+/* Text fields draw their own ring in the mode colour; a dialog card is focused only for its keys. */
+input:not([type="checkbox"]):focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[role="dialog"]:focus-visible {
+  outline: none;
+}
+
+/* Dropdowns: one chevron in place of the system arrow, and the open list styled like our menus
+   where the browser supports it (Chromium 135+); others keep their native list. */
+select {
+  appearance: none;
+  padding-right: 1.75rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-position: right 0.5rem center;
+  background-repeat: no-repeat;
+  background-size: 0.875rem;
+  cursor: pointer;
+}
+
+@supports (appearance: base-select) {
+  select,
+  ::picker(select) {
+    appearance: base-select;
+  }
+  select {
+    align-items: center;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  select::picker-icon {
+    display: none;
+  }
+  ::picker(select) {
+    margin-block: 6px;
+    max-height: 20rem;
+    scrollbar-width: thin;
+    scrollbar-color: #cbd5e1 transparent;
+    padding: 6px;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    background: #ffffff;
+    box-shadow: 0 10px 15px -3px rgb(15 23 42 / 0.08);
+  }
+  html.dark ::picker(select) {
+    border-color: #334155;
+    background: #0f172a;
+  }
+  option {
+    padding: 6px 10px;
+    border-radius: 8px;
+    font-size: 13px;
+  }
+  option::checkmark {
+    order: 1;
+    margin-left: auto;
+    padding-left: 12px;
+  }
+  option:hover,
+  option:focus-visible {
+    outline: none;
+    background: #f1f5f9;
+  }
+  html.dark option:hover,
+  html.dark option:focus-visible {
+    background: #1e293b;
+  }
+}
+
+input[type="number"] {
+  appearance: textfield;
+}
+input[type="number"]::-webkit-inner-spin-button {
+  display: none;
+}
+input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--color-accent);
+}
 
 ::-webkit-scrollbar {
   width: 8px;

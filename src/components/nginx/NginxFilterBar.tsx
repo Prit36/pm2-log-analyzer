@@ -1,248 +1,116 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
-import ChevronDown from "@lucide/solid/icons/chevron-down";
-import RotateCcw from "@lucide/solid/icons/rotate-ccw";
-import Search from "@lucide/solid/icons/search";
-import SlidersHorizontal from "@lucide/solid/icons/sliders-horizontal";
-import X from "@lucide/solid/icons/x";
-import { nginxState, nginxStore } from "../../store/nginxStore";
-import { reaggregateNginx } from "../../hooks/useNginxParserWorker";
-import { DEFAULT_NGINX_FILTERS } from "../../nginx/types";
-import type { NginxFilters, NginxStatusFamily, NginxView } from "../../nginx/types";
-import type { NormalizeMode } from "../../parser";
-import { formatNum } from "../../utils/format";
-import { cn } from "../../utils/cn";
-import { ariaBool } from "../../utils/aria";
-import { percent } from "./nginxUi";
-import { Field, inputClass, Segmented } from "../ui/primitives";
+import { For, Show } from "solid-js";
+import { filterNginx, resetNginxFilters } from "../../hooks/useNginxParserWorker";
+import { statusText } from "../../nginx/describe";
+import { countActiveNginxFilters } from "../../nginx/types";
+import type { NormalizeMode, StatusFamily } from "../../parser";
+import { nginxState, nginxStore, NGINX_VIEWS } from "../../store/nginxStore";
+import { formatDate } from "../../utils/format";
+import {
+  filterBarClass,
+  FilterSelect,
+  PickedChip,
+  ResetButton,
+  ToggleChip,
+  ViewTabs,
+} from "../ui/filters";
+import { MinMsField, SearchInput, Segmented } from "../ui/primitives";
 import { MODE_THEME } from "../ui/theme";
+import { NGINX_VIEW_INFO } from "./views";
 
-const { setFilters, resetFilters, setActiveView } = nginxStore.getState();
-const fieldClass = cn(inputClass, MODE_THEME.nginx.ring);
-const normalizeModes: NormalizeMode[] = ["collapseIds", "stripQuery", "exact"];
-const statusFamilies: NginxStatusFamily[] = ["all", "errors", "2xx", "3xx", "4xx", "5xx"];
-const normalizeLabels = {
-  collapseIds: "Collapse IDs",
-  stripQuery: "Strip query",
-  exact: "Exact path",
-} satisfies Record<NormalizeMode, string>;
+const { setActiveView } = nginxStore.getState();
 
-export function updateNginxFilters(patch: Partial<NginxFilters>): void {
-  setFilters(patch);
-  void reaggregateNginx();
-}
-
-/** Exact status code filter; a family filter would contradict it, so it resets. */
-export function filterNginxStatusCode(statusCode: number): void {
-  updateNginxFilters({ statusCode, statusFamily: "all" });
-}
-
-export function resetNginxFilters(): void {
-  resetFilters();
-  void reaggregateNginx();
-}
-
-function countMoreFilters(filters: NginxFilters): number {
-  return (
-    Number(filters.normalizeMode !== "collapseIds") +
-    Number(filters.minMs > 0) +
-    Number(filters.methods.length > 0) +
-    Number(filters.dateFilter !== "all")
-  );
-}
-
-type Chip = { key: string; label: string; clear: Partial<NginxFilters> };
-
-function activeChips(filters: NginxFilters): Chip[] {
-  const d = DEFAULT_NGINX_FILTERS;
-  const chips: Chip[] = [];
-  if (filters.query.trim())
-    chips.push({ key: "query", label: `Search: ${filters.query.trim()}`, clear: { query: "" } });
-  if (filters.statusCode !== 0)
-    chips.push({ key: "code", label: `Status ${filters.statusCode}`, clear: { statusCode: 0 } });
-  if (filters.statusFamily !== "all")
-    chips.push({
-      key: "family",
-      label:
-        filters.statusFamily === "errors" ? "Errors (4xx + 5xx)" : `Status ${filters.statusFamily}`,
-      clear: { statusFamily: "all" },
-    });
-  if (filters.methods.length > 0)
-    chips.push({ key: "methods", label: filters.methods.join(", "), clear: { methods: [] } });
-  if (filters.dateFilter !== "all")
-    chips.push({ key: "date", label: filters.dateFilter, clear: { dateFilter: "all" } });
-  if (filters.minMs > 0)
-    chips.push({ key: "minMs", label: `≥ ${formatNum(filters.minMs)} ms`, clear: { minMs: 0 } });
-  if (filters.normalizeMode !== d.normalizeMode)
-    chips.push({
-      key: "normalize",
-      label: normalizeLabels[filters.normalizeMode],
-      clear: { normalizeMode: d.normalizeMode },
-    });
-  return chips;
-}
-
-function ActiveFilters() {
-  const chips = createMemo(() => activeChips(nginxState.filters));
-  const matched = () => nginxState.result?.summary.count ?? 0;
-  const total = () => nginxState.result?.diagnostics.matchedLines ?? 0;
-  return (
-    <Show when={chips().length > 0}>
-      <div data-testid="nginx-active-filters" class="flex flex-wrap items-center gap-1.5 pb-2.5">
-        <span class="mr-1 text-xs text-slate-500 dark:text-slate-400">
-          Showing{" "}
-          <span class="font-semibold text-slate-700 dark:text-slate-200">
-            {formatNum(matched())}
-          </span>{" "}
-          of {formatNum(total())} requests ({percent(matched(), total())})
-        </span>
-        <For each={chips()}>
-          {(chip) => (
-            <span class="inline-flex max-w-72 items-center gap-1 rounded-full bg-violet-50 py-0.5 pr-1 pl-2 text-[11px] font-medium text-violet-700 ring-1 ring-violet-200 dark:bg-violet-950/50 dark:text-violet-300 dark:ring-violet-900">
-              <span class="truncate">{chip.label}</span>
-              <button
-                type="button"
-                aria-label={`Remove filter ${chip.label}`}
-                onClick={() => updateNginxFilters(chip.clear)}
-                class="rounded-full p-0.5 hover:bg-violet-200 dark:hover:bg-violet-900"
-              >
-                <X class="size-3" aria-hidden="true" />
-              </button>
-            </span>
-          )}
-        </For>
-      </div>
-    </Show>
-  );
-}
-
-const VIEWS: { value: NginxView; label: string; count?: () => number }[] = [
-  { value: "endpoints", label: "Endpoints", count: () => nginxState.result?.endpointCount ?? 0 },
-  { value: "traffic", label: "Traffic" },
-  { value: "clients", label: "Clients", count: () => nginxState.result?.clientCount ?? 0 },
-  { value: "referrers", label: "Referrers", count: () => nginxState.result?.referrerCount ?? 0 },
-  {
-    value: "userAgents",
-    label: "User agents",
-    count: () => nginxState.result?.userAgentCount ?? 0,
-  },
+const GROUPINGS: { value: NormalizeMode; label: string }[] = [
+  { value: "collapseIds", label: "Group by route" },
+  { value: "stripQuery", label: "Group by path" },
+  { value: "exact", label: "Exact URLs" },
 ];
 
-function ViewTabs() {
-  return (
-    <nav
-      aria-label="Nginx analysis views"
-      class="-mx-1 flex gap-1 overflow-x-auto border-b border-slate-200 [scrollbar-width:none] lg:hidden dark:border-slate-800"
-    >
-      <For each={VIEWS}>
-        {(view) => {
-          const active = () => nginxState.activeView === view.value;
-          return (
-            <button
-              type="button"
-              data-testid={`nginx-view-${view.value}`}
-              aria-current={active() ? "page" : undefined}
-              onClick={() => setActiveView(view.value)}
-              class={cn(
-                "flex shrink-0 items-center gap-1.5 px-2.5 py-2.5 text-[13px] font-medium",
-                active()
-                  ? MODE_THEME.nginx.tabActive
-                  : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200",
-              )}
-            >
-              {view.label}
-              <Show when={view.count}>
-                {(count) => (
-                  <span
-                    class={cn(
-                      "rounded-full px-1.5 text-[10px] font-medium tabular-nums",
-                      active()
-                        ? "bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300"
-                        : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400",
-                    )}
-                  >
-                    {formatNum(count()())}
-                  </span>
-                )}
-              </Show>
-            </button>
-          );
-        }}
-      </For>
-    </nav>
-  );
-}
+/** The index is the family's place in `familyCounts`. */
+const FAMILIES: [StatusFamily, number][] = [
+  ["2xx", 2],
+  ["3xx", 3],
+  ["4xx", 4],
+  ["5xx", 5],
+];
 
-function toggleMethod(filters: NginxFilters, method: string): string[] {
-  if (method === "All") return [];
-  if (filters.methods.length === 0) return [method];
-  return filters.methods.includes(method)
-    ? filters.methods.filter((value) => value !== method)
-    : [...filters.methods, method];
+export function NginxViewTabs() {
+  return (
+    <ViewTabs
+      mode="nginx"
+      label="Nginx views"
+      views={NGINX_VIEWS}
+      info={NGINX_VIEW_INFO}
+      active={nginxState.activeView}
+      onSelect={setActiveView}
+    />
+  );
 }
 
 export function NginxFilterBar() {
   const filters = () => nginxState.filters;
-  const dates = () => nginxState.result?.dates;
-  const methods = () => nginxState.result?.methods;
-  const extraCount = () => countMoreFilters(filters());
-  const [expanded, setExpanded] = createSignal(countMoreFilters(nginxStore.getState().filters) > 0);
-  const hasTiming = () =>
-    (nginxState.result?.summary.requestTime.count ?? 0) > 0 ||
-    (nginxState.result?.summary.upstreamTime.count ?? 0) > 0 ||
-    filters().minMs > 0 ||
-    filters().metric !== "request";
-  const changed = () => {
-    const f = filters();
-    return (
-      extraCount() > 0 ||
-      f.query !== "" ||
-      f.statusFamily !== "all" ||
-      f.statusCode !== 0 ||
-      f.metric !== "request" ||
-      f.sortKey !== "count" ||
-      f.sortDir !== "desc" ||
-      f.topN !== 50
-    );
+  const dates = () => nginxState.result?.dates ?? [];
+  const methods = () => nginxState.result?.methods ?? [];
+  const familyCounts = () => nginxState.result?.familyCounts ?? [];
+  const timings = () => {
+    const summary = nginxState.result?.summary;
+    const request = (summary?.requestTime.count ?? 0) > 0;
+    const upstream = (summary?.upstreamTime.count ?? 0) > 0;
+    return { any: request || upstream || filters().minMs > 0, both: request && upstream };
   };
+
   return (
-    <section
-      aria-label="Nginx filters"
-      class="z-20 -mx-3 border-b border-slate-200 bg-slate-50/90 px-3 backdrop-blur md:sticky md:top-0 lg:-mx-6 lg:px-6 dark:border-slate-800 dark:bg-slate-950/85"
-    >
-      <ViewTabs />
-      <fieldset
-        disabled={nginxState.isParsing}
-        class="flex flex-wrap items-center gap-2 py-2.5 disabled:opacity-50"
-      >
-        <label class="relative min-w-[14rem] flex-1">
-          <span class="sr-only">Search paths or client IPs</span>
-          <Search
-            class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-slate-400"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            data-testid="nginx-filter-search"
-            class={cn(fieldClass, "w-full pl-8")}
-            placeholder="Search paths or client IPs"
-            value={filters().query}
-            onInput={(event) => updateNginxFilters({ query: event.currentTarget.value })}
-          />
-        </label>
-        <Segmented
-          label="Status"
-          testId="nginx-filter-status"
-          activeClass={MODE_THEME.nginx.segActive}
-          value={filters().statusFamily}
-          options={statusFamilies.map((value) => ({
-            value,
-            label: value === "all" ? "All status" : value === "errors" ? "Errors" : value,
-          }))}
-          onChange={(statusFamily) => updateNginxFilters({ statusFamily, statusCode: 0 })}
+    <fieldset disabled={nginxState.isParsing} class={filterBarClass}>
+      <div class="flex flex-wrap items-center gap-2">
+        <SearchInput
+          label="Search paths or client IPs"
+          testId="nginx-filter-search"
+          value={filters().query}
+          onInput={(query) => filterNginx({ query })}
+          ring={MODE_THEME.nginx.ring}
+          shortcut
+          class="min-w-56 flex-1 max-sm:w-full max-sm:flex-none"
         />
-        <Show when={hasTiming()}>
+        <Show when={methods().length > 1 || filters().methods.length > 0}>
+          <FilterSelect
+            mode="nginx"
+            label="Method"
+            idle="all"
+            value={filters().methods[0] ?? "all"}
+            onChange={(method) => filterNginx({ methods: method === "all" ? [] : [method] })}
+            options={[
+              { value: "all", label: "All methods" },
+              ...methods().map((method) => ({ value: method, label: method })),
+            ]}
+          />
+        </Show>
+        <Show when={dates().length > 1 || filters().dateFilter !== "all"}>
+          <FilterSelect
+            mode="nginx"
+            label="Date"
+            testId="nginx-filter-date"
+            idle="all"
+            value={filters().dateFilter}
+            onChange={(dateFilter) => filterNginx({ dateFilter })}
+            options={[
+              { value: "all", label: "All days" },
+              ...dates().map((date) => ({ value: date, label: formatDate(date) })),
+            ]}
+          />
+        </Show>
+        <FilterSelect
+          mode="nginx"
+          label="Path grouping"
+          idle="collapseIds"
+          value={filters().normalizeMode}
+          onChange={(picked) => {
+            const mode = GROUPINGS.find(({ value }) => value === picked);
+            if (mode) filterNginx({ normalizeMode: mode.value });
+          }}
+          options={GROUPINGS}
+        />
+        <Show when={timings().both || filters().metric === "upstream"}>
           <Segmented
-            label="Timing metric"
+            label="Timing"
             testId="nginx-filter-metric"
             activeClass={MODE_THEME.nginx.segActive}
             value={filters().metric}
@@ -250,132 +118,77 @@ export function NginxFilterBar() {
               { value: "request", label: "Request time" },
               { value: "upstream", label: "Upstream time" },
             ]}
-            onChange={(metric) => updateNginxFilters({ metric })}
+            onChange={(metric) => filterNginx({ metric })}
           />
         </Show>
-        <button
-          type="button"
-          data-testid="nginx-more-filters"
-          aria-expanded={ariaBool(expanded())}
-          aria-controls="nginx-extra-filters"
-          onClick={() => setExpanded(!expanded())}
-          class="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-[13px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-        >
-          <SlidersHorizontal class="size-3.5" aria-hidden="true" />
-          More
-          <Show when={extraCount() > 0}>
-            <span class="rounded-full bg-violet-100 px-1.5 text-[10px] text-violet-700 dark:bg-violet-950 dark:text-violet-300">
-              {extraCount()}
-            </span>
-          </Show>
-          <ChevronDown
-            class={cn("size-3 transition-transform", expanded() && "rotate-180")}
-            aria-hidden="true"
+        <Show when={timings().any}>
+          <MinMsField
+            label="Minimum duration"
+            testId="nginx-filter-min-ms"
+            class="focus-within:border-violet-500 focus-within:ring-violet-500/20"
+            value={filters().minMs}
+            onChange={(minMs) => filterNginx({ minMs })}
           />
-        </button>
-        <Show when={changed()}>
-          <button
-            type="button"
-            data-testid="nginx-reset-filters"
-            onClick={resetNginxFilters}
-            class="ml-auto inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-800"
-          >
-            <RotateCcw class="size-3.5" aria-hidden="true" />
-            Reset
-          </button>
         </Show>
-      </fieldset>
-      <ActiveFilters />
-      <Show when={expanded()}>
-        <fieldset
-          id="nginx-extra-filters"
-          disabled={nginxState.isParsing}
-          class="flex flex-wrap items-end gap-4 border-t border-slate-200/70 py-2.5 disabled:opacity-50 dark:border-slate-800"
+      </div>
+      <div class="flex min-h-7 flex-wrap items-center gap-1">
+        <div
+          role="group"
+          aria-label="Status"
+          data-testid="nginx-filter-status"
+          class="flex flex-wrap gap-1"
         >
-          <Field label="Group paths">
-            <select
-              class={fieldClass}
-              value={filters().normalizeMode}
-              onChange={(event) => {
-                const value = event.currentTarget.value;
-                const mode = normalizeModes.find((entry) => entry === value);
-                if (mode) updateNginxFilters({ normalizeMode: mode });
-              }}
-            >
-              <option value="collapseIds">Collapse IDs</option>
-              <option value="stripQuery">Strip query</option>
-              <option value="exact">Exact path</option>
-            </select>
-          </Field>
-          <Show when={hasTiming()}>
-            <Field label="Slower than (ms)">
-              <input
-                data-testid="nginx-filter-min-ms"
-                class={cn(fieldClass, "w-24")}
-                type="number"
-                min={0}
-                value={filters().minMs}
-                onChange={(event) =>
-                  updateNginxFilters({
-                    minMs: Math.max(0, Number(event.currentTarget.value) || 0),
-                  })
-                }
-              />
-            </Field>
-          </Show>
-          <Show
-            when={dates()?.length && ((dates()?.length ?? 0) > 1 || filters().dateFilter !== "all")}
-          >
-            <Field label="Day · log-local time">
-              <select
-                data-testid="nginx-filter-date"
-                class={fieldClass}
-                value={filters().dateFilter}
-                onChange={(event) => updateNginxFilters({ dateFilter: event.currentTarget.value })}
-              >
-                <option value="all">All days ({dates()?.length ?? 0})</option>
-                <For each={dates() ?? []}>{(date) => <option value={date}>{date}</option>}</For>
-              </select>
-            </Field>
-          </Show>
-          <Show when={(methods()?.length ?? 0) > 1 || filters().methods.length > 0}>
-            <div class="flex flex-col gap-1">
-              <span class="text-[11px] font-semibold tracking-wider text-slate-500 uppercase dark:text-slate-400">
-                Methods
-              </span>
-              <div class="flex flex-wrap items-center gap-1.5">
-                <For each={["All", ...(methods() ?? [])]}>
-                  {(method) => {
-                    const active = () => {
-                      const selected = filters().methods;
-                      return method === "All"
-                        ? selected.length === 0
-                        : selected.length === 0 || selected.includes(method);
-                    };
-                    return (
-                      <button
-                        type="button"
-                        aria-pressed={ariaBool(active())}
-                        onClick={() =>
-                          updateNginxFilters({ methods: toggleMethod(filters(), method) })
-                        }
-                        class={cn(
-                          "h-7 rounded-md px-2 font-mono-data text-[11px] font-semibold ring-1",
-                          active()
-                            ? "bg-violet-50 text-violet-700 ring-violet-200 dark:bg-violet-950/60 dark:text-violet-300 dark:ring-violet-800"
-                            : "text-slate-500 ring-slate-200 dark:text-slate-400 dark:ring-slate-700",
-                        )}
-                      >
-                        {method}
-                      </button>
-                    );
-                  }}
-                </For>
-              </div>
-            </div>
-          </Show>
-        </fieldset>
-      </Show>
-    </section>
+          <ToggleChip
+            mode="nginx"
+            label="All status"
+            count={familyCounts().reduce((sum, count) => sum + count, 0)}
+            active={filters().statusFamily === "all" && filters().statusCode === 0}
+            onClick={() => filterNginx({ statusFamily: "all", statusCode: 0 })}
+          />
+          <For each={FAMILIES}>
+            {([family, index]) => {
+              const active = () => filters().statusFamily === family;
+              const count = () => familyCounts()[index] ?? 0;
+              return (
+                <Show when={count() > 0 || active()}>
+                  <ToggleChip
+                    mode="nginx"
+                    label={family}
+                    count={count()}
+                    active={active()}
+                    onClick={() =>
+                      filterNginx({ statusFamily: active() ? "all" : family, statusCode: 0 })
+                    }
+                  />
+                </Show>
+              );
+            }}
+          </For>
+        </div>
+        <Show when={filters().statusCode}>
+          {(status) => (
+            <PickedChip
+              label={`${status()} ${statusText(status())}`}
+              onRemove={() => filterNginx({ statusCode: 0 })}
+            />
+          )}
+        </Show>
+        <For each={filters().focus}>
+          {(focus) => (
+            <PickedChip
+              label={focus.label}
+              onRemove={() =>
+                filterNginx({ focus: filters().focus.filter((other) => other !== focus) })
+              }
+            />
+          )}
+        </For>
+        <ResetButton
+          active={countActiveNginxFilters(filters())}
+          onClick={resetNginxFilters}
+          testId="nginx-reset-filters"
+        />
+      </div>
+    </fieldset>
   );
 }

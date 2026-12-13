@@ -2,6 +2,8 @@
 
 pub use store::{Engine, MONGO_LINE_EXTEND};
 
+use reagg::Filters;
+
 mod fingerprint;
 mod json;
 mod parse;
@@ -52,27 +54,66 @@ impl MongoEngine {
         self.inner.total_lines as u32
     }
 
-    /// Fast reaggregate returning serialized JSON string.
+    /// The dashboard report for the queries that pass the filters, as JSON.
+    #[allow(clippy::too_many_arguments)]
     pub fn reaggregate(
         &self,
         op: &str,
-        plan_filter: u8,
+        issue: &str,
         min_duration_ms: u32,
         collection: &str,
-        search_query: &str,
-        high_scan_ratio_only: bool,
+        search: &str,
         user: &str,
+        client: &str,
+        date: &str,
+        order: &str,
     ) -> String {
-        let params = reagg::FilterParams {
+        let filters = Filters {
             op,
-            plan_filter,
+            issue,
             min_duration_ms,
             collection,
-            search_query,
-            high_scan_ratio_only,
+            search,
             user,
+            client,
+            date,
+            order,
         };
-        reagg::reaggregate(&self.inner, params)
+        reagg::reaggregate(&self.inner, &filters)
+    }
+
+    /// One shape, collection, client, user or index within the filters, as JSON.
+    #[allow(clippy::too_many_arguments)]
+    pub fn detail(
+        &self,
+        op: &str,
+        issue: &str,
+        min_duration_ms: u32,
+        collection: &str,
+        search: &str,
+        user: &str,
+        client: &str,
+        date: &str,
+        kind: &str,
+        key: &str,
+    ) -> String {
+        let filters = Filters {
+            op,
+            issue,
+            min_duration_ms,
+            collection,
+            search,
+            user,
+            client,
+            date,
+            order: "duration",
+        };
+        reagg::detail(&self.inner, &filters, kind, key)
+    }
+
+    /// The raw log line of a query (`"query"`) or event (`"event"`), as JSON.
+    pub fn log_line(&self, kind: &str, index: u32) -> String {
+        reagg::log_line(&self.inner, kind, index)
     }
 
     /// Parse shard directly from the ingest window without extra copying
@@ -92,7 +133,7 @@ impl MongoEngine {
     }
 
     /// Encode shard data into compact transferable byte array for web worker messaging
-    pub fn encode_shard(&self) -> Vec<u8> {
+    pub fn encode_shard(&mut self) -> Vec<u8> {
         self.inner.encode_shard()
     }
 
@@ -130,7 +171,6 @@ impl MongoEngine {
     pub fn feed_slice(&mut self, data: &[u8]) -> u32 {
         self.inner.feed_slice(data)
     }
-
 }
 
 impl Default for MongoEngine {
@@ -138,4 +178,3 @@ impl Default for MongoEngine {
         Self::new()
     }
 }
-

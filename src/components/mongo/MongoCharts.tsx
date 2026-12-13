@@ -1,5 +1,7 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
-import type { MongoQueryPattern, MongoTimelineBucket } from "../../mongo/types";
+import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { collectionLabel, formatReads } from "../../mongo/describe";
+import type { MongoMetrics, MongoShape, MongoTimeBucket } from "../../mongo/types";
 import { mongoState, mongoStore } from "../../store/mongoStore";
 import {
   formatCompact,
@@ -8,8 +10,8 @@ import {
   formatMs,
   formatMsTick,
   formatNum,
-  formatRatio,
 } from "../../utils/format";
+import { cn } from "../../utils/cn";
 import {
   CHART_MARGIN,
   ChartCard,
@@ -18,13 +20,11 @@ import {
   ChartTabs,
   chartColors,
   FloatingTooltip,
-  share,
   TooltipCard,
   X_AXIS_HEIGHT,
 } from "../charts/kit";
 import { LatencyHistogram } from "../charts/Histogram";
-import { RankedBars, type RankedItem } from "../charts/RankedBars";
-import { SyncedTimeline, type TimelinePoint } from "../charts/SyncedTimeline";
+import { SyncedTimeline, type TimelinePanel, type TimelinePoint } from "../charts/SyncedTimeline";
 import { createSize } from "../charts/svg";
 import {
   DAY_MS,
@@ -35,11 +35,13 @@ import {
   type Granularity,
 } from "../charts/time";
 
-const EMPTY_TIMELINE: MongoTimelineBucket[] = [];
-const EMPTY_PATTERNS: MongoQueryPattern[] = [];
+const EMPTY_TIMELINE: MongoTimeBucket[] = [];
+const EMPTY_SHAPES: MongoShape[] = [];
 const MAP_LIMIT = 300;
 /** Log axes leave this factor of room around the outermost points. */
 const LOG_PAD = 1.6;
+
+const { select } = mongoStore.getState();
 
 /** Ticks for a log axis: powers of ten, or 1-2-5 steps when the range spans under three decades. */
 function logTicks(min: number, max: number): number[] {
@@ -55,87 +57,129 @@ function logTicks(min: number, max: number): number[] {
   return ticks;
 }
 
-const { setActiveSlowQuery } = mongoStore.getState();
-
-function openPattern(p: MongoQueryPattern) {
-  const { userFilter } = mongoStore.getState().filters;
-  setActiveSlowQuery(
-    userFilter !== "all" && !p.exampleQuery.user
-      ? { ...p.exampleQuery, user: userFilter }
-      : p.exampleQuery,
-  );
-}
-
-function toPoint(b: MongoTimelineBucket): TimelinePoint {
+function toPoint(b: MongoTimeBucket): TimelinePoint {
   return {
     t: b.t,
-    indexed: b.queryCount - b.collscanCount,
-    collscan: b.collscanCount,
-    avg: b.avgDurationMs,
-    p95: b.p95DurationMs,
+    other: b.count - b.collscans,
+    collscan: b.collscans,
+    total: b.totalMs,
+    p50: b.p50Ms,
+    p95: b.p95Ms,
+    max: b.maxMs,
   };
 }
 
 const emptyPoint = (t: number): TimelinePoint => ({
   t,
-  indexed: 0,
+  other: 0,
   collscan: 0,
-  avg: null,
+  total: 0,
+  p50: null,
   p95: null,
+  max: null,
 });
 
-export function MongoTimelineChart(props: { class?: string }) {
+/** Milliseconds on an axis that reaches hours: one unit for the whole axis. */
+const DURATION_UNITS = [
+  { ms: 3_600_000, name: "h" },
+  { ms: 60_000, name: "m" },
+  { ms: 1000, name: "s" },
+];
+const durationUnit = (max: number) => DURATION_UNITS.find(({ ms }) => max >= ms)?.ms ?? 1;
+const durationTick = (value: number, _top: number, unit: number) =>
+  value === 0
+    ? "0"
+    : `${Number((value / unit).toFixed(2))}${DURATION_UNITS.find(({ ms }) => ms === unit)?.name ?? "ms"}`;
+
+type TimelineMetric = "queries" | "duration" | "total";
+
+/**
+ * Slow queries, their durations or their combined time over the log's whole time span. A
+ * drawer passes its own buckets and keeps the dashboard's time axis.
+ */
+export function MongoTimeline(props: {
+  hourly: readonly MongoTimeBucket[];
+  daily: readonly MongoTimeBucket[];
+  height?: number;
+  class?: string | undefined;
+  testId?: string;
+}) {
   const c = chartColors;
-  const hourly = () => mongoState.result?.hourlyTimeline ?? EMPTY_TIMELINE;
-  const daily = () => mongoState.result?.dailyTimeline ?? EMPTY_TIMELINE;
-  const first = () => hourly()[0]?.t ?? 0;
-  const last = () => (hourly()[hourly().length - 1]?.t ?? 0) + HOUR_MS;
+  const height = () => props.height ?? 240;
+  const span = () => mongoState.result?.hourly ?? EMPTY_TIMELINE;
+  const first = () => span()[0]?.t ?? 0;
+  const last = () => (span()[span().length - 1]?.t ?? 0) + HOUR_MS;
   const canHourly = () => last() - first() <= MAX_HOURLY_SPAN;
+  const multiDay = () => (mongoState.result?.daily.length ?? 0) > 1;
   const [picked, setPicked] = createSignal<Granularity | null>(null);
   const granularity = (): Granularity =>
     !canHourly() ? "day" : (picked() ?? defaultGranularity(first(), last()));
-  const data = createMemo(() =>
-    fillGaps(
-      (granularity() === "day" ? daily() : hourly()).map(toPoint),
-      granularity() === "day" ? DAY_MS : HOUR_MS,
-      emptyPoint,
-    ),
-  );
+  const data = createMemo(() => {
+    const step = granularity() === "day" ? DAY_MS : HOUR_MS;
+    const points = (granularity() === "day" ? props.daily : props.hourly).map(toPoint);
+    const from = Math.floor(first() / step) * step;
+    const to = Math.floor((last() - HOUR_MS) / step) * step;
+    if (points.length > 0 && points[0]!.t > from) points.unshift(emptyPoint(from));
+    if (points.length > 0 && points[points.length - 1]!.t < to) points.push(emptyPoint(to));
+    return fillGaps(points, step, emptyPoint);
+  });
   // One chart at a time: counts and durations are never stacked together.
-  const [view, setView] = createSignal<"queries" | "duration">("queries");
-  const panels = createMemo(() => [
-    view() === "queries"
-      ? {
-          id: "queries",
-          label: "Slow queries",
-          kind: "stack" as const,
-          height: 240,
-          format: formatNum,
-          tick: formatCountAxisTick,
-          totalLabel: "slow queries",
-          series: [
-            { key: "indexed", label: "Indexed", color: c().indexed },
-            { key: "collscan", label: "COLLSCAN", color: c().collscan },
-          ],
-        }
-      : {
-          id: "duration",
-          label: "Duration",
-          kind: "lines" as const,
-          height: 240,
-          format: formatMs,
-          tick: formatMsTick,
-          scale: "log" as const,
-          series: [
-            { key: "avg", label: "Avg", color: c().muted },
-            { key: "p95", label: "p95", color: c().accent.mongo },
-          ],
-        },
-  ]);
+  const [view, setView] = createSignal<TimelineMetric>("queries");
+  const panels = createMemo((): TimelinePanel[] => {
+    const base = { id: view(), height: height() };
+    switch (view()) {
+      case "queries":
+        return [
+          {
+            ...base,
+            label: "Slow queries",
+            kind: "stack",
+            format: formatNum,
+            tick: formatCountAxisTick,
+            totalLabel: "slow queries",
+            series: props.daily.some((day) => day.collscans > 0)
+              ? [
+                  { key: "other", label: "Other", color: c().accent.mongo },
+                  { key: "collscan", label: "Collection scan", color: c().collscan },
+                ]
+              : [{ key: "other", label: "All queries", color: c().accent.mongo }],
+          },
+        ];
+      case "duration":
+        return [
+          {
+            ...base,
+            label: "Duration",
+            kind: "lines",
+            format: formatMs,
+            tick: formatMsTick,
+            scale: "log",
+            series: [
+              { key: "p50", label: "p50", color: c().muted },
+              { key: "p95", label: "p95", color: c().accent.mongo },
+              { key: "max", label: "Max", color: c().warn, dashed: true },
+            ],
+          },
+        ];
+      case "total":
+        return [
+          {
+            ...base,
+            label: "Time in slow queries",
+            kind: "stack",
+            format: formatDuration,
+            tick: durationTick,
+            axisUnit: durationUnit,
+            totalLabel: "total",
+            series: [{ key: "total", label: "All queries", color: c().accent.mongo }],
+          },
+        ];
+    }
+  });
   return (
     <ChartCard
-      testId="mongo-latency-chart"
-      class={props.class}
+      testId={props.testId}
+      class={cn("shrink-0", props.class)}
       title={
         <ChartTabs
           label="Timeline"
@@ -145,12 +189,13 @@ export function MongoTimelineChart(props: { class?: string }) {
           options={[
             { value: "queries", label: "Slow queries" },
             { value: "duration", label: "Duration" },
+            { value: "total", label: "Total time" },
           ]}
         />
       }
-      meta={`per ${granularity()} · UTC`}
+      meta={`per ${granularity()}`}
       controls={
-        canHourly() && daily().length > 1 ? (
+        canHourly() && multiDay() ? (
           <ChartTabs
             label="Interval"
             mode="mongo"
@@ -167,13 +212,13 @@ export function MongoTimelineChart(props: { class?: string }) {
       <Show
         when={data().length > 0}
         fallback={
-          <ChartEmpty height={260}>No timestamped slow queries match the filters.</ChartEmpty>
+          <ChartEmpty height={height() + 20}>No timestamped slow queries match.</ChartEmpty>
         }
       >
         <SyncedTimeline
           data={data()}
           granularity={granularity()}
-          multiDay={daily().length > 1}
+          multiDay={multiDay()}
           panels={panels()}
         />
       </Show>
@@ -181,28 +226,72 @@ export function MongoTimelineChart(props: { class?: string }) {
   );
 }
 
-export function MongoDurationChart(props: { class?: string }) {
+export function MongoDurations(props: {
+  bins: readonly number[];
+  summary: MongoMetrics;
+  title: JSX.Element;
+}) {
   const c = chartColors;
-  const summary = () => mongoState.result?.summary;
   return (
     <ChartCard
       testId="mongo-duration-chart"
-      class={props.class}
-      title="Duration distribution"
-      meta={summary() ? `${formatNum(summary()?.slowQueryCount ?? 0)} slow queries` : undefined}
+      title={props.title}
+      meta={`${formatNum(props.summary.count)} slow queries`}
     >
       <LatencyHistogram
-        bins={mongoState.result?.durationBins ?? []}
+        bins={props.bins}
         color={c().accent.mongo}
         unit="slow queries"
         height={232}
         markers={[
-          { label: "p50", ms: summary()?.p50DurationMs },
-          { label: "p95", ms: summary()?.p95DurationMs },
-          { label: "p99", ms: summary()?.p99DurationMs },
+          { label: "p50", ms: props.summary.p50Ms },
+          { label: "p95", ms: props.summary.p95Ms },
+          { label: "p99", ms: props.summary.p99Ms },
         ]}
       />
     </ChartCard>
+  );
+}
+
+/** The charts beside the query table: the load over time, then how durations spread. */
+export function MongoChartPanel(props: { class?: string }) {
+  const [tab, setTab] = createSignal<"durations" | "map">("durations");
+  const tabs = () => (
+    <ChartTabs
+      label="Query charts"
+      mode="mongo"
+      value={tab()}
+      onChange={setTab}
+      options={[
+        { value: "durations", label: "Distribution" },
+        { value: "map", label: "Runs × duration" },
+      ]}
+    />
+  );
+  return (
+    <Show when={mongoState.result}>
+      {(result) => (
+        <div class={cn("flex flex-col gap-3", props.class)}>
+          <MongoTimeline
+            testId="mongo-latency-chart"
+            hourly={result().hourly}
+            daily={result().daily}
+          />
+          <Switch>
+            <Match when={tab() === "durations"}>
+              <MongoDurations
+                title={tabs()}
+                bins={result().durationBins}
+                summary={result().summary}
+              />
+            </Match>
+            <Match when={tab() === "map"}>
+              <MongoShapeMap title={tabs()} />
+            </Match>
+          </Switch>
+        </div>
+      )}
+    </Show>
   );
 }
 
@@ -210,16 +299,16 @@ const MAP_Y_WIDTH = 52;
 const MAP_MARGIN = { ...CHART_MARGIN, right: 16, bottom: 14 };
 
 /** Every query shape placed by how often it ran and how slow it was; area is total time. */
-export function MongoPatternMap(props: { class?: string }) {
+export function MongoShapeMap(props: { title: JSX.Element }) {
   const c = chartColors;
   const size = createSize();
   const [hover, setHover] = createSignal<number | null>(null);
-  const patterns = () => mongoState.result?.patterns ?? EMPTY_PATTERNS;
+  const shapes = () => mongoState.result?.shapes ?? EMPTY_SHAPES;
 
   const top = createMemo(() =>
-    patterns()
-      .filter((p) => p.count > 0 && p.avgDurationMs > 0)
-      .sort((a, b) => b.totalDurationMs - a.totalDurationMs)
+    shapes()
+      .filter((p) => p.count > 0 && p.p50Ms > 0)
+      .sort((a, b) => b.totalMs - a.totalMs)
       .slice(0, MAP_LIMIT),
   );
 
@@ -241,9 +330,9 @@ export function MongoPatternMap(props: { class?: string }) {
     for (const p of ranked) {
       minX = Math.min(minX, p.count);
       maxX = Math.max(maxX, p.count);
-      minY = Math.min(minY, p.avgDurationMs);
-      maxY = Math.max(maxY, p.avgDurationMs);
-      maxTotal = Math.max(maxTotal, p.totalDurationMs);
+      minY = Math.min(minY, p.p50Ms);
+      maxY = Math.max(maxY, p.p50Ms);
+      maxTotal = Math.max(maxTotal, p.totalMs);
     }
     const scale = (min: number, max: number, from: number, span: number, flip: boolean) => {
       const lo = Math.log10(min / LOG_PAD);
@@ -260,8 +349,8 @@ export function MongoPatternMap(props: { class?: string }) {
       i,
       p,
       cx: x(p.count),
-      cy: y(p.avgDurationMs),
-      r: Math.sqrt((40 + (maxTotal > 0 ? p.totalDurationMs / maxTotal : 0) * 520) / Math.PI),
+      cy: y(p.p50Ms),
+      r: Math.sqrt((40 + (maxTotal > 0 ? p.totalMs / maxTotal : 0) * 520) / Math.PI),
     }));
     return {
       xTicks: ranked.length > 0 ? logTicks(minX, maxX).map((v) => ({ v, at: x(v) })) : [],
@@ -285,27 +374,26 @@ export function MongoPatternMap(props: { class?: string }) {
   return (
     <ChartCard
       testId="mongo-pattern-map"
-      class={props.class}
-      title="Query shapes"
+      title={props.title}
       meta={
-        patterns().length > top().length
-          ? `top ${formatNum(top().length)} of ${formatNum(patterns().length)} · size = total time`
+        shapes().length > top().length
+          ? `top ${formatNum(top().length)} of ${formatNum(shapes().length)} · size = total time`
           : `${formatNum(top().length)} · size = total time`
       }
       controls={
         <ChartLegend
           items={[
-            { label: "Indexed", color: c().indexed },
-            { label: "COLLSCAN", color: c().collscan },
+            { label: "Other", color: c().accent.mongo },
+            { label: "Collection scan", color: c().collscan },
           ]}
         />
       }
     >
       <Show
         when={top().length > 0}
-        fallback={<ChartEmpty height={300}>No query shapes match the filters.</ChartEmpty>}
+        fallback={<ChartEmpty height={252}>No queries match the filters.</ChartEmpty>}
       >
-        <div class="relative flex-1" style={{ "min-height": "300px" }}>
+        <div class="relative flex-1" style={{ "min-height": "252px" }}>
           <div ref={size.ref} class="absolute inset-0" onPointerLeave={() => setHover(null)}>
             <Show when={size.width() > 0 && size.height() > 0}>
               <svg
@@ -313,13 +401,13 @@ export function MongoPatternMap(props: { class?: string }) {
                 height={size.height()}
                 class="block overflow-visible"
                 role="img"
-                aria-label="Query shapes by executions and average duration"
+                aria-label="Queries by number of runs and median duration"
                 onPointerMove={pick}
                 onClick={(e) => {
                   const target = e.target;
                   if (!(target instanceof SVGCircleElement)) return;
                   const point = geometry().points[Number(target.dataset.i)];
-                  if (point) openPattern(point.p);
+                  if (point) select({ kind: "shape", key: point.p.id });
                 }}
               >
                 <For each={geometry().xTicks}>
@@ -382,7 +470,7 @@ export function MongoPatternMap(props: { class?: string }) {
                   font-size="11"
                   fill={c().tick}
                 >
-                  Executions (log)
+                  Runs (log)
                 </text>
                 <text
                   transform={`translate(10 ${plot().top + plot().height / 2}) rotate(-90)`}
@@ -390,7 +478,7 @@ export function MongoPatternMap(props: { class?: string }) {
                   font-size="11"
                   fill={c().tick}
                 >
-                  Avg duration (log)
+                  Median duration (log)
                 </text>
                 <Show when={active()}>
                   {(point) => (
@@ -425,7 +513,7 @@ export function MongoPatternMap(props: { class?: string }) {
                         cx={point.cx}
                         cy={point.cy}
                         r={point.r}
-                        fill={point.p.isCollscan ? c().collscan : c().indexed}
+                        fill={point.p.collscans > 0 ? c().collscan : c().accent.mongo}
                       />
                     )}
                   </For>
@@ -443,19 +531,19 @@ export function MongoPatternMap(props: { class?: string }) {
                       <TooltipCard
                         title={
                           <span class="font-mono-data">
-                            {p().op} {p().ns}
+                            {p().op} {collectionLabel(p().ns)}
                           </span>
                         }
                         rows={[
                           {
-                            name: p().isCollscan ? "COLLSCAN" : p().planSummary || "indexed",
-                            value: formatDuration(p().totalDurationMs),
-                            color: p().isCollscan ? c().collscan : c().indexed,
+                            name: p().collscans > 0 ? "total, collection scan" : "total",
+                            value: formatDuration(p().totalMs),
+                            color: p().collscans > 0 ? c().collscan : c().accent.mongo,
                           },
-                          { name: "executions", value: formatNum(p().count) },
-                          { name: "avg", value: formatMs(p().avgDurationMs) },
-                          { name: "p95", value: formatMs(p().p95DurationMs) },
-                          { name: "examined / returned", value: formatRatio(p().scanRatio) },
+                          { name: "runs", value: formatNum(p().count) },
+                          { name: "p50", value: formatMs(p().p50Ms) },
+                          { name: "p95", value: formatMs(p().p95Ms) },
+                          { name: "documents read per result", value: formatReads(p()) },
                         ]}
                       />
                     </FloatingTooltip>
@@ -467,108 +555,5 @@ export function MongoPatternMap(props: { class?: string }) {
         </div>
       </Show>
     </ChartCard>
-  );
-}
-
-type CostBy = "collections" | "operations" | "users";
-
-/** Where slow-query time goes: by collection, operation, or user. */
-export function MongoTimeCost(props: { class?: string }) {
-  const c = chartColors;
-  const [by, setBy] = createSignal<CostBy>("collections");
-  const users = () => mongoState.result?.users;
-  const items = createMemo((): RankedItem[] => {
-    type Row = { key: string; label: string; total: number; count: number; collscan: number };
-    const result = mongoState.result;
-    let rows: Row[] = [];
-    if (by() === "collections") {
-      rows = (result?.collections ?? []).map((x) => ({
-        key: x.ns,
-        label: x.ns,
-        total: x.totalDurationMs,
-        count: x.queryCount,
-        collscan: x.collscanCount,
-      }));
-    } else if (by() === "operations") {
-      const map = new Map<string, Row>();
-      for (const p of result?.patterns ?? []) {
-        const row = map.get(p.op) ?? { key: p.op, label: p.op, total: 0, count: 0, collscan: 0 };
-        row.total += p.totalDurationMs;
-        row.count += p.count;
-        row.collscan += p.collscanCount;
-        map.set(p.op, row);
-      }
-      rows = [...map.values()];
-    } else {
-      rows = (result?.users ?? []).map((u) => ({
-        key: `${u.userName}@${u.authDb}`,
-        label: u.userName || "(unauthenticated)",
-        total: u.totalDurationMs,
-        count: u.slowQueryCount,
-        collscan: u.collscanCount,
-      }));
-    }
-    const grand = rows.reduce((sum, r) => sum + r.total, 0);
-    return rows
-      .filter((r) => r.total > 0)
-      .sort((a, b) => b.total - a.total)
-      .slice(0, 8)
-      .map((r) => ({
-        key: r.key,
-        title: r.label,
-        value: r.total,
-        label: (
-          <span class="min-w-0 truncate font-mono-data text-[12px] text-slate-800 [direction:rtl] dark:text-slate-200">
-            <bdi>{r.label}</bdi>
-          </span>
-        ),
-        display: share(r.total, grand),
-        detail: `${formatDuration(r.total)} · ${formatNum(r.count)} queries${
-          r.collscan > 0 ? ` · ${share(r.collscan, r.count)} COLLSCAN` : ""
-        }`,
-      }));
-  });
-
-  return (
-    <ChartCard
-      testId="mongo-time-cost"
-      class={props.class}
-      title="Where time goes"
-      controls={
-        <ChartTabs
-          label="Group time by"
-          mode="mongo"
-          value={by()}
-          onChange={setBy}
-          options={[
-            { value: "collections", label: "Collections" },
-            { value: "operations", label: "Operations" },
-            ...((users()?.length ?? 0) > 0 ? [{ value: "users" as const, label: "Users" }] : []),
-          ]}
-        />
-      }
-    >
-      <Show
-        when={items().length > 0}
-        fallback={<ChartEmpty height={300}>Nothing matches the filters.</ChartEmpty>}
-      >
-        <RankedBars items={items()} color={c().accent.mongo} />
-      </Show>
-    </ChartCard>
-  );
-}
-
-export function MongoCharts() {
-  return (
-    <div class="flex flex-col gap-3">
-      <div class="grid gap-3 xl:grid-cols-3">
-        <MongoTimelineChart class="xl:col-span-2" />
-        <MongoDurationChart />
-      </div>
-      <div class="grid gap-3 xl:grid-cols-3">
-        <MongoPatternMap class="xl:col-span-2" />
-        <MongoTimeCost />
-      </div>
-    </div>
   );
 }

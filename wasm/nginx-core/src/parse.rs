@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use crate::time::{SLOT_MINUTES, SLOTS_PER_DAY, date_key};
 use crate::{Engine, Row, Timing};
 
 struct Parsed<'a> {
@@ -8,9 +9,10 @@ struct Parsed<'a> {
     endpoint: Cow<'a, [u8]>,
     referrer: Cow<'a, [u8]>,
     agent: Cow<'a, [u8]>,
-    date: [u8; 10],
-    hour: u8,
+    /// See `time_key`.
     time_key: u32,
+    /// Seconds into the time slot.
+    second: u16,
     status: u16,
     bytes: u64,
     request_ms: f32,
@@ -125,8 +127,8 @@ fn integer(bytes: &[u8]) -> Option<u64> {
     Some(value)
 }
 
-/// Returns the `YYYY-MM-DD` label, the hour, and a numeric key ordered by (date, hour).
-fn timestamp(bytes: &[u8]) -> Option<([u8; 10], u8, u32)> {
+/// Returns the time slot's key and the seconds into that slot.
+fn timestamp(bytes: &[u8]) -> Option<(u32, u16)> {
     if bytes.len() != 26
         || bytes[2] != b'/'
         || bytes[6] != b'/'
@@ -163,23 +165,24 @@ fn timestamp(bytes: &[u8]) -> Option<([u8; 10], u8, u32)> {
         _ => 31,
     };
     let hour = integer(&bytes[12..14])?;
+    let minute = integer(&bytes[15..17])?;
+    let second = integer(&bytes[18..20])?;
     if day == 0
         || day > days
         || hour > 23
-        || integer(&bytes[15..17])? > 59
-        || integer(&bytes[18..20])? > 59
+        || minute > 59
+        || second > 59
         || integer(&bytes[22..24])? > 23
         || integer(&bytes[24..26])? > 59
     {
         return None;
     }
-    let mut date = *b"0000-00-00";
-    date[..4].copy_from_slice(&bytes[7..11]);
-    date[5] = b'0' + month / 10;
-    date[6] = b'0' + month % 10;
-    date[8..].copy_from_slice(&bytes[..2]);
-    let key = ((year as u32 * 12 + u32::from(month) - 1) * 31 + day as u32 - 1) * 24 + hour as u32;
-    Some((date, hour as u8, key))
+    let date = date_key(year as u32, month, day as u32);
+    let slot = (hour as u32 * 60 + minute as u32) / SLOT_MINUTES;
+    Some((
+        date * SLOTS_PER_DAY + slot,
+        (minute as u16 % SLOT_MINUTES as u16) * 60 + second as u16,
+    ))
 }
 
 fn seconds(bytes: &[u8]) -> Option<f64> {
@@ -246,7 +249,7 @@ fn parse(line: &[u8]) -> Option<Parsed<'_>> {
     }
     cursor += 1;
     let end = cursor + memchr::memchr(b']', &line[cursor..])?;
-    let (date, hour, time_key) = timestamp(&line[cursor..end])?;
+    let (time_key, second) = timestamp(&line[cursor..end])?;
     cursor = end + 1;
     let request = quoted(line, &mut cursor)?;
     let endpoint = if request.as_ref() == b"-" {
@@ -332,9 +335,8 @@ fn parse(line: &[u8]) -> Option<Parsed<'_>> {
         endpoint,
         referrer,
         agent,
-        date,
-        hour,
         time_key,
+        second,
         status: status as u16,
         bytes,
         request_ms,
@@ -391,10 +393,10 @@ impl Engine {
         let row = Row {
             endpoint,
             visitor: self.visitor_id(parsed.client, &parsed.referrer, &parsed.agent),
-            time: self.time_id(parsed.time_key, parsed.date, parsed.hour),
+            time: self.time_id(parsed.time_key),
             bytes: 0,
             status: parsed.status,
-            timed: false,
+            moment: parsed.second,
         };
         self.push_row(row, parsed.bytes, timing);
     }

@@ -106,17 +106,16 @@ pub struct MongoReaggResult {
 
 #[derive(serde::Deserialize, Clone, Debug, Default)]
 pub struct MongoFilterOptions {
-    pub op: Option<String>,
-    #[serde(rename = "planFilter")]
-    pub plan_filter: Option<u8>,
+    pub operation: String,
+    pub issue: String,
     #[serde(rename = "minDurationMs")]
-    pub min_duration_ms: Option<u32>,
-    pub collection: Option<String>,
-    #[serde(rename = "searchQuery")]
-    pub search_query: Option<String>,
-    #[serde(rename = "highScanRatioOnly")]
-    pub high_scan_ratio_only: Option<bool>,
-    pub user: Option<String>,
+    pub min_duration_ms: u32,
+    pub collection: String,
+    pub search: String,
+    pub user: String,
+    pub client: String,
+    pub date: String,
+    pub order: String,
 }
 
 #[derive(serde::Serialize, Clone, Debug)]
@@ -869,13 +868,15 @@ fn mongo_result(engine: &mongo_core::MongoEngine, json: String, elapsed_ms: u64)
 /// Reaggregate a merged Mongo engine with the current filters.
 fn filtered_mongo_json(engine: &mongo_core::MongoEngine, options: &MongoFilterOptions) -> String {
     engine.reaggregate(
-        options.op.as_deref().unwrap_or("all"),
-        options.plan_filter.unwrap_or(0),
-        options.min_duration_ms.unwrap_or(0),
-        options.collection.as_deref().unwrap_or("all"),
-        options.search_query.as_deref().unwrap_or(""),
-        options.high_scan_ratio_only.unwrap_or(false),
-        options.user.as_deref().unwrap_or("all"),
+        &options.operation,
+        &options.issue,
+        options.min_duration_ms,
+        &options.collection,
+        &options.search,
+        &options.user,
+        &options.client,
+        &options.date,
+        &options.order,
     )
 }
 
@@ -2527,19 +2528,41 @@ fn reaggregate_mongo(
     let lock = state.mongo.lock().unwrap();
     let engine = lock.engine.as_ref().ok_or("MongoDB engine is not initialized")?;
 
-    let json = engine.reaggregate(
-        options.op.as_deref().unwrap_or("all"),
-        options.plan_filter.unwrap_or(0),
-        options.min_duration_ms.unwrap_or(0),
-        options.collection.as_deref().unwrap_or("all"),
-        options.search_query.as_deref().unwrap_or(""),
-        options.high_scan_ratio_only.unwrap_or(false),
-        options.user.as_deref().unwrap_or("all"),
-    );
+    let json = filtered_mongo_json(engine, &options);
     Ok(MongoReaggResult {
         payload: publish_payload(json),
         reagg_wall_ms: t0.elapsed().as_millis() as u64,
     })
+}
+
+/// One shape, collection, client, user or index within the filters, as JSON.
+fn mongo_detail(
+    options: MongoFilterOptions,
+    kind: String,
+    key: String,
+    app: AppHandle,
+) -> Result<String, String> {
+    let lock = app.state().mongo.lock().unwrap();
+    let engine = lock.engine.as_ref().ok_or("MongoDB engine is not initialized")?;
+    Ok(engine.detail(
+        &options.operation,
+        &options.issue,
+        options.min_duration_ms,
+        &options.collection,
+        &options.search,
+        &options.user,
+        &options.client,
+        &options.date,
+        &kind,
+        &key,
+    ))
+}
+
+/// The raw log line of a slow query or event, as JSON.
+fn mongo_log_line(kind: String, index: u32, app: AppHandle) -> Result<String, String> {
+    let lock = app.state().mongo.lock().unwrap();
+    let engine = lock.engine.as_ref().ok_or("MongoDB engine is not initialized")?;
+    Ok(engine.log_line(&kind, index))
 }
 
 fn ingest_native_files(

@@ -2,8 +2,12 @@ import { compileMongoCoreModule } from "../wasm/loadMongoCore";
 import init, { MongoEngine } from "../wasm/pkg_mongo/mongo_core.js";
 import {
   DEFAULT_MONGO_FILTERS,
+  mongoResult,
   type MongoAggregationResult,
+  type MongoDetail,
+  type MongoDetailKind,
   type MongoFilters,
+  type MongoLogLine,
 } from "../mongo/types";
 import MongoShardWorkerCtor from "./mongoShardWorker.ts?worker";
 import type { MongoShardParsed, MongoShardRequest, MongoShardResponse } from "./mongoShardWorker";
@@ -31,6 +35,13 @@ export type MongoWorkerMessage =
   | { type: "SOURCE_CLOSE"; payload: { sourceId: number; size: number } }
   | { type: "STREAMS_FINISH"; payload: { filters: MongoFilters } }
   | { type: "REAGGREGATE"; payload: { filters: MongoFilters } }
+  /** Answered by a DETAIL with the same id. */
+  | {
+      type: "DETAIL";
+      payload: { id: number; filters: MongoFilters; kind: MongoDetailKind; key: string };
+    }
+  /** Answered by a LINE with the same id. */
+  | { type: "LINE"; payload: { id: number; kind: "query" | "event"; index: number } }
   | { type: "CLEAR" }
   | { type: "CANCEL" };
 
@@ -45,6 +56,8 @@ export type MongoWorkerResponse =
       };
     }
   | { type: "RESULT"; payload: MongoAggregationResult }
+  | { type: "DETAIL"; payload: { id: number; detail: MongoDetail | null } }
+  | { type: "LINE"; payload: { id: number; line: MongoLogLine | null } }
   | { type: "PERF"; payload: { kind: "parse" | "reagg"; totalMs: number } }
   | { type: "ERROR"; payload: { message: string } };
 
@@ -164,21 +177,19 @@ function writeIngest(eng: MongoEngine, src: Uint8Array): number {
   return len;
 }
 
-function runReaggregate(eng: MongoEngine, filters: MongoFilters): MongoAggregationResult {
-  const planCode =
-    filters.planFilter === "collscan_only" ? 1 : filters.planFilter === "ixscan_only" ? 2 : 0;
-
-  const jsonStr = eng.reaggregate(
-    filters.operation,
-    planCode,
-    filters.minDurationMs,
-    filters.collection,
-    filters.searchQuery,
-    filters.highScanRatioOnly,
-    filters.userFilter || "all",
+function runReaggregate(eng: MongoEngine, f: MongoFilters): MongoAggregationResult {
+  const json = eng.reaggregate(
+    f.operation,
+    f.issue,
+    f.minDurationMs,
+    f.collection,
+    f.search,
+    f.user,
+    f.client,
+    f.date,
+    f.order,
   );
-  // SAFETY: Rust reaggregate returns a JSON serialized MongoAggregationResult structure
-  return JSON.parse(jsonStr) as MongoAggregationResult;
+  return mongoResult(JSON.parse(json));
 }
 
 async function streamParseFile(file: File, bytesOffset: number, totalAllBytes: number) {
@@ -634,6 +645,38 @@ self.onmessage = async (e: MessageEvent<MongoWorkerMessage>) => {
   if (msg.type === "CLEAR") {
     if (engine) engine.clear();
     terminateShardPool();
+    return;
+  }
+
+  if (msg.type === "DETAIL") {
+    const { id, filters: f, kind, key } = msg.payload;
+    const eng = await ensureEngine();
+    const json = eng.detail(
+      f.operation,
+      f.issue,
+      f.minDurationMs,
+      f.collection,
+      f.search,
+      f.user,
+      f.client,
+      f.date,
+      kind,
+      key,
+    );
+    self.postMessage({
+      type: "DETAIL",
+      payload: { id, detail: JSON.parse(json) },
+    } satisfies MongoWorkerResponse);
+    return;
+  }
+
+  if (msg.type === "LINE") {
+    const { id, kind, index } = msg.payload;
+    const eng = await ensureEngine();
+    self.postMessage({
+      type: "LINE",
+      payload: { id, line: JSON.parse(eng.log_line(kind, index)) },
+    } satisfies MongoWorkerResponse);
     return;
   }
 

@@ -1,11 +1,30 @@
 import { reactive } from "./reactive";
 import { createStore } from "./createStore";
 import { DEFAULT_NGINX_FILTERS } from "../nginx/types";
-import type { NginxFilters, NginxResult, NginxView } from "../nginx/types";
+import type { NginxFilters, NginxFocus, NginxFocusField, NginxResult } from "../nginx/types";
 import type { ParseProgress, SourceKind } from "./analysisStore";
 import { resolveIps } from "../nginx/ipLookup";
 
 export type NginxSource = { name: string; size: number };
+
+export const NGINX_VIEWS = [
+  "endpoints",
+  "errors",
+  "traffic",
+  "clients",
+  "referrers",
+  "userAgents",
+] as const;
+export type NginxView = (typeof NGINX_VIEWS)[number];
+
+/** What the detail drawer is about: a value, a status, or a status within a value. */
+export type NginxSelection = {
+  kind: NginxFocusField | "status";
+  /** Finds the row in its table. */
+  key: string;
+  focus?: NginxFocus;
+  status?: number;
+};
 
 type NginxStoreState = {
   sourceKind: SourceKind;
@@ -21,6 +40,8 @@ type NginxStoreState = {
   error: string | null;
   filters: NginxFilters;
   activeView: NginxView;
+  /** The open drawer, last, and the ones it was reached through. */
+  drawer: NginxSelection[];
   pasteOpen: boolean;
   toast: string | null;
   setWorkerReady: (ready: boolean) => void;
@@ -37,6 +58,11 @@ type NginxStoreState = {
   setFilters: (patch: Partial<NginxFilters>) => void;
   resetFilters: () => void;
   setActiveView: (view: NginxView) => void;
+  /** Opens the drawer afresh; null closes it. */
+  select: (selection: NginxSelection | null) => void;
+  /** Goes one level deeper from the open drawer. */
+  drill: (selection: NginxSelection) => void;
+  drawerBack: () => void;
   setPasteOpen: (open: boolean) => void;
   showToast: (message: string) => void;
   clearToast: () => void;
@@ -74,6 +100,7 @@ export const nginxStore = createStore<NginxStoreState>(
     error: null,
     filters: { ...DEFAULT_NGINX_FILTERS },
     activeView: "endpoints",
+    drawer: [],
     pasteOpen: false,
     toast: null,
     setWorkerReady: (ready) => set({ isWorkerReady: ready }),
@@ -111,9 +138,13 @@ export const nginxStore = createStore<NginxStoreState>(
         pasteOpen: false,
       }),
     setFilters: (patch) => set({ filters: { ...get().filters, ...patch } }),
-    resetFilters: () => set({ filters: { ...DEFAULT_NGINX_FILTERS } }),
+    resetFilters: () => set({ filters: { ...DEFAULT_NGINX_FILTERS, ...lasting(get().filters) } }),
+    select: (selection) => set({ drawer: selection ? [selection] : [] }),
+    drill: (selection) => set({ drawer: [...get().drawer, selection] }),
+    drawerBack: () => set({ drawer: get().drawer.slice(0, -1) }),
     setActiveView: (activeView) => {
-      set({ activeView });
+      set({ activeView, drawer: [] });
+      document.getElementById("main")?.scrollTo(0, 0);
       const clients = get().result?.clients;
       if (activeView === "clients" && clients) void resolveIps(clients.map((row) => row.value));
     },
@@ -139,23 +170,41 @@ export const nginxStore = createStore<NginxStoreState>(
         isParsing: false,
         progress: null,
         error: null,
+        drawer: [],
         pasteOpen: false,
       }),
   }),
   {
     name: "nginx-analyzer-filters",
-    // Filters saved before a field existed keep working with its default.
-    merge: (persisted, current) => {
-      // SAFETY: persisted state was written by partialize below.
-      const saved = (persisted ?? {}) as Partial<Pick<NginxStoreState, "filters" | "activeView">>;
-      return {
-        ...current,
-        ...saved,
-        filters: { ...DEFAULT_NGINX_FILTERS, ...saved.filters },
-      };
-    },
-    partialize: (state) => ({ filters: state.filters, activeView: state.activeView }),
+    // Only what means the same in every log: a saved search or day would empty the next one.
+    partialize: ({ activeView, filters }) => ({
+      activeView,
+      filters: { ...DEFAULT_NGINX_FILTERS, ...lasting(filters) },
+    }),
+    merge: (saved, current) => ({ ...current, ...restore(saved) }),
   },
 );
 
 export const nginxState = reactive(nginxStore);
+
+/** How the report is laid out, rather than which requests are in it. */
+function lasting({ normalizeMode, metric, topN }: NginxFilters) {
+  return { normalizeMode, metric, topN };
+}
+
+/** The saved settings that this version still knows. */
+function restore(saved: unknown): Pick<NginxStoreState, "activeView" | "filters"> {
+  // SAFETY: localStorage holds what `partialize` wrote, or an older version's shape; every
+  // field is checked before use.
+  const { activeView, filters } = saved as Partial<NginxStoreState>;
+  const modes: NginxFilters["normalizeMode"][] = ["collapseIds", "stripQuery", "exact"];
+  return {
+    activeView: NGINX_VIEWS.find((view) => view === activeView) ?? "endpoints",
+    filters: {
+      ...DEFAULT_NGINX_FILTERS,
+      normalizeMode: modes.find((mode) => mode === filters?.normalizeMode) ?? "collapseIds",
+      metric: filters?.metric === "upstream" ? "upstream" : "request",
+      topN: Number(filters?.topN) || DEFAULT_NGINX_FILTERS.topN,
+    },
+  };
+}

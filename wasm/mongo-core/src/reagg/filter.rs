@@ -1,0 +1,169 @@
+//! Which rows a report covers.
+
+use super::{Context, WASTEFUL_DOCS, WASTEFUL_RATIO};
+use crate::fingerprint::MongoOp;
+use crate::parse::{flag, parse_iso_epoch};
+use crate::store::{Engine, Interner, NONE, Row};
+
+/// The dashboard's filters. `"all"` and empty strings leave a filter off.
+pub struct Filters<'a> {
+    pub op: &'a str,
+    /// One of [`ISSUES`].
+    pub issue: &'a str,
+    pub min_duration_ms: u32,
+    /// `db.collection`.
+    pub collection: &'a str,
+    pub search: &'a str,
+    pub user: &'a str,
+    pub client: &'a str,
+    /// `YYYY-MM-DD`.
+    pub date: &'a str,
+    /// What the listed operations are ranked by: duration, time, docs, read or planning.
+    pub order: &'a str,
+}
+
+/// Problems a query can have, by bit position.
+pub(super) const ISSUES: [&str; 8] = [
+    "collscan",
+    "regex",
+    "scan",
+    "planning",
+    "sort",
+    "disk",
+    "replanned",
+    "failed",
+];
+
+/// Whether choosing a plan took at least half of a query's time.
+pub(super) fn mostly_planning(row: &Row) -> bool {
+    row.planning_ms > 0 && u64::from(row.planning_ms) * 2 >= u64::from(row.duration_ms)
+}
+
+/// The bits of every problem `row` has.
+pub(super) fn issues_of(engine: &Engine, row: &Row) -> u8 {
+    let docs = u64::from(row.docs);
+    let has = |flag: u16| row.flags & flag != 0;
+    let found = [
+        has(flag::COLLSCAN),
+        !engine.shapes[row.shape as usize].shape.regex.is_empty(),
+        docs >= WASTEFUL_DOCS && docs >= WASTEFUL_RATIO * u64::from(row.returned.max(1)),
+        mostly_planning(row),
+        has(flag::SORT),
+        has(flag::DISK),
+        has(flag::REPLANNED),
+        has(flag::FAILED),
+    ];
+    found
+        .into_iter()
+        .enumerate()
+        .fold(0, |bits, (index, found)| bits | u8::from(found) << index)
+}
+
+/// Queries and time per problem, over the rows that pass every other filter.
+#[derive(Default)]
+pub(super) struct IssueTotals {
+    pub all: (u32, u64),
+    pub each: [(u32, u64); ISSUES.len()],
+}
+
+impl IssueTotals {
+    pub fn add(&mut self, row: &Row, issues: u8) {
+        let count = |total: &mut (u32, u64)| {
+            total.0 += 1;
+            total.1 += u64::from(row.duration_ms);
+        };
+        count(&mut self.all);
+        for (index, total) in self.each.iter_mut().enumerate() {
+            if issues & (1 << index) != 0 {
+                count(total);
+            }
+        }
+    }
+}
+
+/// The filters resolved to ids, once per report.
+pub(super) struct Selection {
+    op: Option<MongoOp>,
+    issue: u8,
+    min_duration_ms: u32,
+    /// `Some(None)` when the filter names something the log does not have.
+    collection: Option<Option<u32>>,
+    user: Option<Option<u32>>,
+    client: Option<Option<u32>>,
+    /// Days since the epoch.
+    date: Option<i64>,
+    search: Option<Search>,
+}
+
+/// Which names contain the search text, per table.
+struct Search {
+    namespaces: Vec<bool>,
+    shapes: Vec<bool>,
+    plans: Vec<bool>,
+    hosts: Vec<bool>,
+    users: Vec<bool>,
+}
+
+fn wanted(value: &str) -> Option<&str> {
+    (!value.is_empty() && value != "all").then_some(value)
+}
+
+impl Selection {
+    pub fn new(context: &Context, filters: &Filters) -> Self {
+        let engine = context.engine;
+        let id = |names: &Interner, value| wanted(value).map(|name| names.find(name));
+        let needle = filters.search.trim().to_lowercase();
+        let contains = |name: &String| name.to_lowercase().contains(&needle);
+        let names = |names: &Interner| names.names.iter().map(contains).collect();
+        Self {
+            op: wanted(filters.op).and_then(MongoOp::parse),
+            issue: ISSUES
+                .iter()
+                .position(|&issue| issue == filters.issue)
+                .map_or(0, |index| 1 << index),
+            min_duration_ms: filters.min_duration_ms,
+            collection: id(&engine.namespaces, filters.collection),
+            user: id(&engine.users, filters.user),
+            client: id(&engine.hosts, filters.client),
+            date: wanted(filters.date)
+                .map(|date| parse_iso_epoch(&format!("{date}T00:00:00")).div_euclid(86_400_000)),
+            search: (!needle.is_empty()).then(|| Search {
+                namespaces: names(&engine.namespaces),
+                shapes: engine
+                    .shapes
+                    .iter()
+                    .map(|entry| contains(&entry.shape.text))
+                    .collect(),
+                plans: names(&engine.plans),
+                hosts: names(&engine.hosts),
+                users: names(&engine.users),
+            }),
+        }
+    }
+
+    /// Whether `row` passes every filter but the issue.
+    pub fn matches(&self, engine: &Engine, row: &Row) -> bool {
+        let is =
+            |filter: Option<Option<u32>>, id: u32| filter.is_none_or(|wanted| wanted == Some(id));
+        row.duration_ms >= self.min_duration_ms
+            && self.op.is_none_or(|op| row.op == op)
+            && is(self.collection, row.namespace)
+            && is(self.client, row.host)
+            && (self.user.is_none() || is(self.user, engine.user_of(row)))
+            && self
+                .date
+                .is_none_or(|day| row.time_ms.div_euclid(86_400_000) == day)
+            && self.search.as_ref().is_none_or(|search| {
+                let user = engine.user_of(row);
+                search.namespaces[row.namespace as usize]
+                    || search.shapes[row.shape as usize]
+                    || search.plans[row.plan as usize]
+                    || search.hosts[row.host as usize]
+                    || (user != NONE && search.users[user as usize])
+            })
+    }
+
+    pub fn issue_allows(&self, issues: u8) -> bool {
+        self.issue == 0 || issues & self.issue != 0
+    }
+}

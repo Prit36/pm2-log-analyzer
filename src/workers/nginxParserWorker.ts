@@ -1,6 +1,6 @@
 import init, { NginxAggregator } from "../wasm/pkg_nginx/nginx_core.js";
 import { compileNginxCoreModule } from "../wasm/loadNginxCore";
-import type { NginxFilters, NginxResult } from "../nginx/types";
+import type { NginxFilters, NginxQuery, NginxResult } from "../nginx/types";
 import type { ParseProgress } from "../store/analysisStore";
 import type {
   NginxShardRequest,
@@ -17,7 +17,7 @@ export type NginxInput =
 export type NginxWorkerMessage =
   | { type: "PARSE"; id: number; inputs: NginxInput[]; filters: NginxFilters; append: boolean }
   | { type: "REAGGREGATE"; id: number; filters: NginxFilters }
-  | { type: "EXPORT"; id: number; filters: NginxFilters }
+  | { type: "QUERY"; id: number; query: NginxQuery }
   | { type: "CANCEL"; id: number }
   | { type: "CLEAR"; id: number }
   /**
@@ -247,7 +247,7 @@ function checkEpoch(token: number): void {
 }
 
 async function aggregate(
-  filters: NginxFilters,
+  filters: NginxQuery,
   includePending: boolean,
   token: number,
 ): Promise<NginxResult> {
@@ -309,8 +309,9 @@ async function processMessage(message: NginxWorkerMessage, token: number): Promi
       return;
     }
     if (message.type === "CANCEL") return;
-    if (message.type === "REAGGREGATE" || message.type === "EXPORT") {
-      const result = await aggregate(message.filters, false, token);
+    if (message.type === "REAGGREGATE" || message.type === "QUERY") {
+      const query = message.type === "QUERY" ? message.query : message.filters;
+      const result = await aggregate(query, false, token);
       checkEpoch(token);
       self.postMessage({ type: "RESULT", id: message.id, payload: result });
       return;
@@ -383,7 +384,7 @@ async function processMessage(message: NginxWorkerMessage, token: number): Promi
 
 self.onmessage = ({ data }) => {
   if (
-    data.type === "EXPORT" ||
+    data.type === "QUERY" ||
     data.type === "STREAM_OPEN" ||
     data.type === "STREAM_CHUNK" ||
     data.type === "STREAM_CLOSE" ||

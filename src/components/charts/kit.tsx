@@ -144,7 +144,7 @@ export function ChartCard(props: {
   controls?: JSX.Element;
   children: JSX.Element;
   class?: string | undefined;
-  testId?: string;
+  testId?: string | undefined;
   id?: string;
 }) {
   const title = children(() => props.title);
@@ -193,7 +193,7 @@ export function ChartTabs<T extends string>(props: {
     <div
       role="group"
       aria-label={props.label}
-      class="inline-flex shrink-0 rounded-md bg-slate-100 p-0.5 dark:bg-slate-800/80"
+      class="inline-flex shrink-0 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800/80"
     >
       <For each={props.options}>
         {(option) => (
@@ -203,7 +203,7 @@ export function ChartTabs<T extends string>(props: {
             aria-pressed={ariaBool(props.value === option.value)}
             onClick={() => props.onChange(option.value)}
             class={cn(
-              "whitespace-nowrap rounded px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100",
+              "whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100",
               props.value === option.value && TAB_ACTIVE[props.mode],
             )}
           >

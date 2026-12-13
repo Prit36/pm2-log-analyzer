@@ -3,7 +3,16 @@ import MongoParserWorker from "../workers/mongoParserWorker.ts?worker";
 import { mongoStore } from "../store/mongoStore";
 import { isDesktop } from "../utils/platform";
 import { whenIdle } from "../utils/idle";
-import { clearNative, isNativeMongoActive, reaggregateMongoNative } from "../services/nativeBridge";
+import { createLatest } from "../utils/latest";
+import {
+  clearNative,
+  isNativeMongoActive,
+  mongoBenchCounts,
+  mongoDetailNative,
+  mongoLineNative,
+  reaggregateMongoNative,
+} from "../services/nativeBridge";
+import type { MongoDetail, MongoDetailKind, MongoFilters, MongoLogLine } from "../mongo/types";
 
 export type MongoBench = {
   at: string;
@@ -52,6 +61,11 @@ let worker: Worker | null = null;
 let resolveFn: (() => void) | null = null;
 let rejectFn: ((reason: Error) => void) | null = null;
 
+/** Requests waiting for their answer from the worker, by id. */
+const details = new Map<number, (detail: MongoDetail | null) => void>();
+const lines = new Map<number, (line: MongoLogLine | null) => void>();
+let nextRequestId = 0;
+
 function handleResultMessage(payload: Extract<MongoWorkerResponse, { type: "RESULT" }>) {
   setResult(payload.payload);
   if (mongoStore.getState().isParsing) {
@@ -82,6 +96,12 @@ export function getOrCreateMongoWorker(): Worker {
       setProgress(msg.payload);
     } else if (msg.type === "RESULT") {
       handleResultMessage(msg);
+    } else if (msg.type === "DETAIL") {
+      details.get(msg.payload.id)?.(msg.payload.detail);
+      details.delete(msg.payload.id);
+    } else if (msg.type === "LINE") {
+      lines.get(msg.payload.id)?.(msg.payload.line);
+      lines.delete(msg.payload.id);
     } else if (msg.type === "ERROR") {
       handleErrorMessage(msg.payload);
     }
@@ -144,18 +164,13 @@ export async function parseMongoFile(file: File): Promise<void> {
   await runMongoParse({ type: "PARSE_FILE", payload: { file, filters } });
   const ms = Math.round(performance.now() - t0);
   const result = mongoStore.getState().result;
-  const count = result?.summary.slowQueryCount ?? 0;
-  const collscans = result?.summary.collscanCount ?? 0;
+  const counts = mongoBenchCounts(result);
   ensureMongoBench({
     parseWallMs: ms,
-    slowQueryCount: count,
-    collscanCount: collscans,
-    patternsCount: result?.patterns.length ?? 0,
-    collectionsCount: result?.collections.length ?? 0,
-    p95DurationMs: result?.summary.p95DurationMs ?? 0,
+    ...counts,
   });
   showToast(
-    `Parsed ${count.toLocaleString()} slow queries (${collscans.toLocaleString()} COLLSCANs) in ${ms}ms`,
+    `Parsed ${counts.slowQueryCount.toLocaleString()} slow queries (${counts.collscanCount.toLocaleString()} COLLSCANs) in ${ms}ms`,
   );
 }
 
@@ -176,18 +191,13 @@ export async function parseMongoFiles(files: File[]): Promise<void> {
   await runMongoParse({ type: "PARSE_FILES", payload: { files, filters } });
   const ms = Math.round(performance.now() - t0);
   const result = mongoStore.getState().result;
-  const count = result?.summary.slowQueryCount ?? 0;
-  const collscans = result?.summary.collscanCount ?? 0;
+  const counts = mongoBenchCounts(result);
   ensureMongoBench({
     parseWallMs: ms,
-    slowQueryCount: count,
-    collscanCount: collscans,
-    patternsCount: result?.patterns.length ?? 0,
-    collectionsCount: result?.collections.length ?? 0,
-    p95DurationMs: result?.summary.p95DurationMs ?? 0,
+    ...counts,
   });
   showToast(
-    `Parsed ${count.toLocaleString()} slow queries across ${files.length} files in ${ms}ms`,
+    `Parsed ${counts.slowQueryCount.toLocaleString()} slow queries across ${files.length} files in ${ms}ms`,
   );
 }
 
@@ -243,19 +253,15 @@ export async function finishMongoStreams(fileCount: number, fileBytes: number): 
   await runMongoParse({ type: "STREAMS_FINISH", payload: { filters } });
   const ms = Math.round(performance.now() - streamStartedAt);
   const result = mongoStore.getState().result;
-  const count = result?.summary.slowQueryCount ?? 0;
+  const counts = mongoBenchCounts(result);
   ensureMongoBench({
     parseWallMs: ms,
-    slowQueryCount: count,
-    collscanCount: result?.summary.collscanCount ?? 0,
-    patternsCount: result?.patterns.length ?? 0,
-    collectionsCount: result?.collections.length ?? 0,
-    p95DurationMs: result?.summary.p95DurationMs ?? 0,
+    ...counts,
   });
   showToast(
     fileCount > 1
-      ? `Parsed ${count.toLocaleString()} slow queries across ${fileCount} files in ${ms}ms`
-      : `Parsed ${count.toLocaleString()} slow queries in ${ms}ms`,
+      ? `Parsed ${counts.slowQueryCount.toLocaleString()} slow queries across ${fileCount} files in ${ms}ms`
+      : `Parsed ${counts.slowQueryCount.toLocaleString()} slow queries in ${ms}ms`,
   );
 }
 
@@ -272,17 +278,12 @@ export async function parseMongoText(text: string): Promise<void> {
   await runMongoParse({ type: "PARSE_TEXT", payload: { text, filters } });
   const ms = Math.round(performance.now() - t0);
   const result = mongoStore.getState().result;
-  const count = result?.summary.slowQueryCount ?? 0;
-  const collscans = result?.summary.collscanCount ?? 0;
+  const counts = mongoBenchCounts(result);
   ensureMongoBench({
     parseWallMs: ms,
-    slowQueryCount: count,
-    collscanCount: collscans,
-    patternsCount: result?.patterns.length ?? 0,
-    collectionsCount: result?.collections.length ?? 0,
-    p95DurationMs: result?.summary.p95DurationMs ?? 0,
+    ...counts,
   });
-  showToast(`Parsed ${count.toLocaleString()} slow queries in ${ms}ms`);
+  showToast(`Parsed ${counts.slowQueryCount.toLocaleString()} slow queries in ${ms}ms`);
 }
 
 export async function reaggregateMongo(): Promise<void> {
@@ -299,9 +300,52 @@ export async function reaggregateMongo(): Promise<void> {
   bench.reaggTimes = [...bench.reaggTimes, ms];
 }
 
-export async function resetMongoFilters(): Promise<void> {
+/** Changes filters and recomputes the report with them. */
+export function filterMongo(patch: Partial<MongoFilters>): void {
+  mongoStore.getState().setFilters(patch);
+  void reaggregateMongo();
+}
+
+export function resetMongoFilters(): void {
   mongoStore.getState().resetFilters();
-  await reaggregateMongo();
+  void reaggregateMongo();
+}
+
+const latestDetail = createLatest<MongoDetail | null>();
+const latestLine = createLatest<MongoLogLine | null>();
+
+/** One shape, collection, client, user or index under the current filters. */
+export function fetchMongoDetail(kind: MongoDetailKind, key: string): Promise<MongoDetail | null> {
+  return latestDetail(() => {
+    if (isDesktop() && isNativeMongoActive()) return mongoDetailNative(kind, key);
+    const id = ++nextRequestId;
+    const { filters } = mongoStore.getState();
+    return new Promise((resolve) => {
+      details.set(id, resolve);
+      getOrCreateMongoWorker().postMessage({
+        type: "DETAIL",
+        payload: { id, filters, kind, key },
+      } satisfies MongoWorkerMessage);
+    });
+  });
+}
+
+/** The log line of an operation (`row`) or of an event (`index`). */
+export function fetchMongoLine(
+  kind: "query" | "event",
+  index: number,
+): Promise<MongoLogLine | null> {
+  return latestLine(() => {
+    if (isDesktop() && isNativeMongoActive()) return mongoLineNative(kind, index);
+    const id = ++nextRequestId;
+    return new Promise((resolve) => {
+      lines.set(id, resolve);
+      getOrCreateMongoWorker().postMessage({
+        type: "LINE",
+        payload: { id, kind, index },
+      } satisfies MongoWorkerMessage);
+    });
+  });
 }
 
 export function cancelMongo(): void {

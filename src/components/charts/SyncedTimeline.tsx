@@ -92,6 +92,8 @@ function logTicks(lo: number, hi: number): number[] {
 export function SyncedTimeline(props: {
   data: TimelinePoint[];
   granularity: Granularity;
+  /** Milliseconds per point, when it is less than the hour. */
+  step?: number | undefined;
   multiDay: boolean;
   panels: TimelinePanel[];
   /** Tooltip title for a point; defaults to its date and time. */
@@ -106,7 +108,9 @@ export function SyncedTimeline(props: {
     const i = hover();
     const point = i == null ? undefined : props.data[i];
     if (!point) return "";
-    return props.titleFor ? props.titleFor(point.t) : timeTitle(point.t, props.granularity);
+    return props.titleFor
+      ? props.titleFor(point.t)
+      : timeTitle(point.t, props.granularity, props.step);
   };
 
   const toggle = (panel: TimelinePanel, s: TimelineSeries) => {
@@ -164,6 +168,7 @@ export function SyncedTimeline(props: {
             onHover={setHover}
             onToggle={(s) => toggle(panel, s)}
             granularity={props.granularity}
+            step={props.step}
             multiDay={props.multiDay}
           />
         )}
@@ -185,6 +190,7 @@ function PanelView(props: {
   onHover: (index: number | null) => void;
   onToggle: (series: TimelineSeries) => void;
   granularity: Granularity;
+  step: number | undefined;
   multiDay: boolean;
 }) {
   const c = chartColors;
@@ -324,7 +330,8 @@ function PanelView(props: {
           kind,
         };
       });
-      if (panel.totalLabel) rows.unshift({ name: panel.totalLabel, value: panel.format(total) });
+      if (panel.totalLabel && panel.series.length > 1)
+        rows.unshift({ name: panel.totalLabel, value: panel.format(total) });
     } else {
       rows = [...shown]
         .sort((a, b) => (p[b.key] ?? -1) - (p[a.key] ?? -1))
@@ -345,7 +352,7 @@ function PanelView(props: {
     if (!props.last) return [];
     const tick = timeTick(props.granularity, props.multiDay);
     const data = props.data;
-    const unit = props.granularity === "day" ? DAY_MS : HOUR_MS;
+    const unit = props.granularity === "day" ? DAY_MS : (props.step ?? HOUR_MS);
     const indices = labelIndices(
       data.length,
       props.slots.step,
@@ -372,7 +379,8 @@ function PanelView(props: {
             {props.panel.format(totals().total)}
           </span>
         </Show>
-        <For each={props.panel.series}>
+        {/* The total already says what a lone bar series shows. */}
+        <For each={isBars() && props.panel.series.length === 1 ? [] : props.panel.series}>
           {(s, k) => {
             const value = () => totals().values.get(s.key) ?? 0;
             const shown = () => visible(s);
@@ -383,7 +391,7 @@ function PanelView(props: {
                 title={shown() ? `Hide ${s.label}` : `Show ${s.label}`}
                 onClick={() => props.onToggle(s)}
                 class={cn(
-                  "flex items-center gap-1.5 rounded px-1 py-0.5 hover:bg-slate-100 dark:hover:bg-slate-800",
+                  "flex items-center gap-1.5 rounded-md px-1 py-0.5 hover:bg-slate-100 dark:hover:bg-slate-800",
                   !shown() && "opacity-45",
                 )}
               >

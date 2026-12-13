@@ -1,11 +1,13 @@
 import { nginxStore } from "../store/nginxStore";
-import { getNginxExportResult } from "../hooks/useNginxParserWorker";
+import { queryNginx } from "../hooks/useNginxParserWorker";
 import { buildXlsx, downloadXlsx, type XlsxBook, type XlsxColumn } from "../utils/xlsx";
 import type {
   NginxBreakdown,
+  NginxCounts,
   NginxEndpoint,
-  NginxHotspot,
+  NginxErrorGroup,
   NginxLatency,
+  NginxSite,
   NginxTimeBucket,
 } from "./types";
 import { countryName, ipInfoStore } from "./ipLookup";
@@ -21,6 +23,7 @@ const PERCENT_FMT = "0.0%";
 const MAX_TABLE_ROWS = 1_048_576 - HEADER_ROW;
 const TIME_FIELDS = [
   ["Measured", "count"],
+  ["Total ms", "totalMs"],
   ["Avg ms", "avgMs"],
   ["Min ms", "minMs"],
   ["Max ms", "maxMs"],
@@ -40,6 +43,11 @@ function ratio(part: number, total: number): number {
   return total > 0 ? part / total : 0;
 }
 
+/** "2026-12-13 14:05:00", in the log's own time zone, which is read as UTC. */
+function logTime(t: number): string {
+  return new Date(t).toISOString().slice(0, 19).replace("T", " ");
+}
+
 function timeColumns<Row>(label: string, time: (row: Row) => NginxLatency): ReportColumn<Row>[] {
   return TIME_FIELDS.map(([name, field]) => ({
     header: `${label} ${name}`,
@@ -49,9 +57,9 @@ function timeColumns<Row>(label: string, time: (row: Row) => NginxLatency): Repo
 
 function columnWidth(header: string): number {
   if (["Path", "Referrer", "User agent", "Log line"].includes(header)) return 64;
-  if (["Metric", "Country", "Network", "Client IP"].includes(header)) return 30;
+  if (["Metric", "Country", "Network", "Client IP", "Site"].includes(header)) return 30;
   if (header === "Value") return 100;
-  if (header === "Log-local time") return 24;
+  if (header === "Log-local time" || header.endsWith(" seen")) return 24;
   if (header === "Method" || header === "Type") return 12;
   return 20;
 }
@@ -174,13 +182,12 @@ async function addMetricSheet(book: XlsxBook, name: string, note: string, rows: 
 }
 
 /** Request, error and byte columns shared by every table of counts. */
-function metricColumns<Row extends { count: number; errorCount: number; bodyBytes: number }>(
-  total: number,
-): ReportColumn<Row>[] {
+function metricColumns<Row extends NginxCounts>(total: number): ReportColumn<Row>[] {
   return [
     { header: "Requests", number: (row) => row.count },
     { header: "Request share %", number: (row) => ratio(row.count, total) },
     { header: "Errors", number: (row) => row.errorCount },
+    { header: "5xx errors", number: (row) => row.serverErrorCount },
     { header: "Error %", number: (row) => ratio(row.errorCount, row.count) },
     { header: "Body bytes", number: (row) => row.bodyBytes },
   ];
@@ -197,12 +204,11 @@ export async function exportNginxSpreadsheet(): Promise<void> {
     let exported = 0;
     const blob = await buildXlsx({ creator: "Nginx Log Analyzer" }, async (book) => {
       // The worker starts in the meantime.
-      const result = await getNginxExportResult(filters);
+      const result = await queryNginx({ ...filters, topN: 0, sourceSort: "count" });
       if (!result) throw new Error("Analysis changed during export. Please export again.");
       const s = result.summary;
       const request = s.requestTime.count > 0;
       const upstream = s.upstreamTime.count > 0;
-      const selectedTiming = filters.metric === "request" ? request : upstream;
       const timingLabel = filters.metric === "request" ? "Request" : "Upstream";
       const meta = `Generated ${generated.toLocaleString()} · ${s.count.toLocaleString()} matching requests · Active filters listed in Summary`;
       const diagnostics = result.diagnostics;
@@ -211,6 +217,7 @@ export async function exportNginxSpreadsheet(): Promise<void> {
       const summaryRows: MetricRow[] = [
         { label: "Matching requests", value: s.count },
         { label: "4xx / 5xx errors", value: s.errorCount },
+        { label: "5xx errors", value: s.serverErrorCount },
         { label: "Error rate", value: ratio(s.errorCount, s.count), format: PERCENT_FMT },
         { label: "Body bytes sent", value: s.bodyBytes, format: BYTE_FMT },
         { label: "Unique clients", value: s.uniqueClients },
@@ -251,6 +258,10 @@ export async function exportNginxSpreadsheet(): Promise<void> {
         { label: "Path / client search", value: filters.query || "None" },
         { label: "Status family", value: filters.statusFamily },
         { label: "Exact HTTP status", value: filters.statusCode || "All statuses" },
+        {
+          label: "Only requests of",
+          value: filters.focus.map(({ label }) => label).join("; ") || "Everything",
+        },
         { label: "Minimum latency (ms)", value: filters.minMs, format: MS_FMT },
         { label: "Latency metric", value: timingLabel },
         {
@@ -275,7 +286,7 @@ export async function exportNginxSpreadsheet(): Promise<void> {
         {
           label: "Breakdown scope",
           value:
-            "Clients, referrers and user agents: top 100 by requests, exact counts. Shares use all matching requests; these tables may not sum to 100%.",
+            "Clients, sites, referrers and user agents: top 100 by requests, exact counts. Shares use all matching requests; these tables may not sum to 100%.",
         },
         {
           label: "Client locations",
@@ -311,37 +322,30 @@ export async function exportNginxSpreadsheet(): Promise<void> {
         ],
         endpoints,
       );
-      const hotspotColumns: ReportColumn<NginxHotspot>[] = [
-        { header: "Method", text: (row) => row.method },
-        { header: "Path", text: (row) => row.path },
-        { header: "Requests", number: (row) => row.count },
-        { header: "Errors", number: (row) => row.errorCount },
-        { header: "Error %", number: (row) => ratio(row.errorCount, row.count) },
-      ];
-      if (selectedTiming)
-        hotspotColumns.push(
-          { header: `${timingLabel} Measured`, number: (row) => row.timedCount },
-          { header: `${timingLabel} Avg ms`, number: (row) => row.avgMs },
-          { header: `${timingLabel} p95 ms`, number: (row) => row.p95Ms },
-        );
-      if (result.slowestEndpoints.length)
-        await addSheet(
+      if (result.errors.length) {
+        const [client, server] = result.errorGroupCounts;
+        await addSheet<NginxErrorGroup>(
           book,
-          "Slowest endpoints",
-          `Highest average ${timingLabel.toLowerCase()} latency across all matching groups, independent of the endpoint table sort.`,
-          hotspotColumns,
-          result.slowestEndpoints,
+          "Errors",
+          `${meta} · ${result.errors.length} of ${client + server} error statuses per endpoint; the most frequent 4xx and 5xx`,
+          [
+            { header: "HTTP status", number: (row) => row.status },
+            { header: "Method", text: (row) => row.method },
+            { header: "Path", text: (row) => row.path },
+            { header: "Responses", number: (row) => row.count },
+            {
+              header: "Share of endpoint %",
+              number: (row) => ratio(row.count, row.endpointCount),
+            },
+            { header: "Clients", number: (row) => row.clients },
+            { header: "First seen", text: (row) => logTime(row.first) },
+            { header: "Last seen", text: (row) => logTime(row.last) },
+          ],
+          result.errors,
         );
-      if (result.failingEndpoints.length)
-        await addSheet(
-          book,
-          "Most errors",
-          "Most 4xx / 5xx errors across all matching groups, independent of the endpoint table sort.",
-          hotspotColumns,
-          result.failingEndpoints,
-        );
-      const bucketColumns: ReportColumn<NginxTimeBucket>[] = [
-        { header: "Log-local time", text: (row) => row.label },
+      }
+      const bucketColumns = (time: (t: number) => string): ReportColumn<NginxTimeBucket>[] => [
+        { header: "Log-local time", text: (row) => time(row.t) },
         ...metricColumns<NginxTimeBucket>(s.count),
         ...(request ? timeColumns<NginxTimeBucket>("Request", (row) => row.requestTime) : []),
         ...(upstream ? timeColumns<NginxTimeBucket>("Upstream", (row) => row.upstreamTime) : []),
@@ -350,10 +354,16 @@ export async function exportNginxSpreadsheet(): Promise<void> {
         book,
         "Hourly",
         `${meta} · Log-local hours`,
-        bucketColumns,
+        bucketColumns((t) => logTime(t).slice(0, 16)),
         result.hourlyStats,
       );
-      await addSheet(book, "Daily", `${meta} · Log-local dates`, bucketColumns, result.dailyStats);
+      await addSheet(
+        book,
+        "Daily",
+        `${meta} · Log-local dates`,
+        bucketColumns((t) => logTime(t).slice(0, 10)),
+        result.dailyStats,
+      );
       await addSheet(
         book,
         "Clients",
@@ -373,6 +383,17 @@ export async function exportNginxSpreadsheet(): Promise<void> {
           ...metricColumns<NginxBreakdown>(s.count),
         ],
         result.clients,
+      );
+      await addSheet(
+        book,
+        "Sites",
+        coverage(result.sites, result.siteCount),
+        [
+          { header: "Site", text: (row) => row.value },
+          { header: "Pages", number: (row) => row.pages },
+          ...metricColumns<NginxSite>(s.count),
+        ],
+        result.sites,
       );
       await addSheet(
         book,

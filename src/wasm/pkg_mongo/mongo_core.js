@@ -15,6 +15,50 @@ export class MongoEngine {
         wasm.mongoengine_clear(this.__wbg_ptr);
     }
     /**
+     * One shape, collection, client, user or index within the filters, as JSON.
+     * @param {string} op
+     * @param {string} issue
+     * @param {number} min_duration_ms
+     * @param {string} collection
+     * @param {string} search
+     * @param {string} user
+     * @param {string} client
+     * @param {string} date
+     * @param {string} kind
+     * @param {string} key
+     * @returns {string}
+     */
+    detail(op, issue, min_duration_ms, collection, search, user, client, date, kind, key) {
+        let deferred10_0;
+        let deferred10_1;
+        try {
+            const ptr0 = passStringToWasm0(op, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ptr1 = passStringToWasm0(issue, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len1 = WASM_VECTOR_LEN;
+            const ptr2 = passStringToWasm0(collection, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len2 = WASM_VECTOR_LEN;
+            const ptr3 = passStringToWasm0(search, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len3 = WASM_VECTOR_LEN;
+            const ptr4 = passStringToWasm0(user, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len4 = WASM_VECTOR_LEN;
+            const ptr5 = passStringToWasm0(client, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len5 = WASM_VECTOR_LEN;
+            const ptr6 = passStringToWasm0(date, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len6 = WASM_VECTOR_LEN;
+            const ptr7 = passStringToWasm0(kind, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len7 = WASM_VECTOR_LEN;
+            const ptr8 = passStringToWasm0(key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len8 = WASM_VECTOR_LEN;
+            const ret = wasm.mongoengine_detail(this.__wbg_ptr, ptr0, len0, ptr1, len1, min_duration_ms, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8);
+            deferred10_0 = ret[0];
+            deferred10_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred10_0, deferred10_1, 1);
+        }
+    }
+    /**
      * Encode shard data into compact transferable byte array for web worker messaging
      * @returns {Uint8Array}
      */
@@ -48,6 +92,26 @@ export class MongoEngine {
     ingest_ptr(len) {
         const ret = wasm.mongoengine_ingest_ptr(this.__wbg_ptr, len);
         return ret >>> 0;
+    }
+    /**
+     * The raw log line of a query (`"query"`) or event (`"event"`), as JSON.
+     * @param {string} kind
+     * @param {number} index
+     * @returns {string}
+     */
+    log_line(kind, index) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(kind, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.mongoengine_log_line(this.__wbg_ptr, ptr0, len0, index);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
     }
     /**
      * Merge another MongoEngine into this one
@@ -86,34 +150,44 @@ export class MongoEngine {
         return ret >>> 0;
     }
     /**
-     * Fast reaggregate returning serialized JSON string.
+     * The dashboard report for the queries that pass the filters, as JSON.
      * @param {string} op
-     * @param {number} plan_filter
+     * @param {string} issue
      * @param {number} min_duration_ms
      * @param {string} collection
-     * @param {string} search_query
-     * @param {boolean} high_scan_ratio_only
+     * @param {string} search
      * @param {string} user
+     * @param {string} client
+     * @param {string} date
+     * @param {string} order
      * @returns {string}
      */
-    reaggregate(op, plan_filter, min_duration_ms, collection, search_query, high_scan_ratio_only, user) {
-        let deferred5_0;
-        let deferred5_1;
+    reaggregate(op, issue, min_duration_ms, collection, search, user, client, date, order) {
+        let deferred9_0;
+        let deferred9_1;
         try {
             const ptr0 = passStringToWasm0(op, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             const len0 = WASM_VECTOR_LEN;
-            const ptr1 = passStringToWasm0(collection, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const ptr1 = passStringToWasm0(issue, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             const len1 = WASM_VECTOR_LEN;
-            const ptr2 = passStringToWasm0(search_query, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const ptr2 = passStringToWasm0(collection, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             const len2 = WASM_VECTOR_LEN;
-            const ptr3 = passStringToWasm0(user, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const ptr3 = passStringToWasm0(search, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             const len3 = WASM_VECTOR_LEN;
-            const ret = wasm.mongoengine_reaggregate(this.__wbg_ptr, ptr0, len0, plan_filter, min_duration_ms, ptr1, len1, ptr2, len2, high_scan_ratio_only, ptr3, len3);
-            deferred5_0 = ret[0];
-            deferred5_1 = ret[1];
+            const ptr4 = passStringToWasm0(user, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len4 = WASM_VECTOR_LEN;
+            const ptr5 = passStringToWasm0(client, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len5 = WASM_VECTOR_LEN;
+            const ptr6 = passStringToWasm0(date, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len6 = WASM_VECTOR_LEN;
+            const ptr7 = passStringToWasm0(order, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len7 = WASM_VECTOR_LEN;
+            const ret = wasm.mongoengine_reaggregate(this.__wbg_ptr, ptr0, len0, ptr1, len1, min_duration_ms, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7);
+            deferred9_0 = ret[0];
+            deferred9_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
-            wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+            wasm.__wbindgen_free(deferred9_0, deferred9_1, 1);
         }
     }
     /**
