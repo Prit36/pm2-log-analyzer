@@ -99,7 +99,7 @@ function ModeNav(props: { mode: AppMode }) {
         aria-current={active() ? "page" : undefined}
         onClick={() => setMode(mode)}
         class={cn(
-          "flex h-13 w-full items-center gap-3 rounded-xl px-2 text-left transition-colors",
+          "flex h-11 w-full items-center gap-2.5 rounded-xl px-2 text-left transition-colors",
           active()
             ? theme.soft
             : "text-slate-700 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800/60",
@@ -107,7 +107,7 @@ function ModeNav(props: { mode: AppMode }) {
       >
         <span
           class={cn(
-            "flex size-9 shrink-0 items-center justify-center rounded-lg transition-colors",
+            "flex size-7 shrink-0 items-center justify-center rounded-lg transition-colors",
             active() ? theme.solid : theme.soft,
           )}
         >
@@ -131,7 +131,7 @@ function ModeNav(props: { mode: AppMode }) {
           )}
         >
           <div class="min-h-0 overflow-hidden">
-            <ul class="slide-highlight mt-1 mb-1 ml-12 space-y-0.5 before:rounded-md before:bg-slate-100 dark:before:bg-slate-800">
+            <ul class="slide-highlight mt-1 mb-1 ml-9.5 space-y-0.5 before:rounded-md before:bg-slate-100 dark:before:bg-slate-800">
               <For each={nav.items}>
                 {(item) => {
                   const selected = () => nav.active() === item.key;
@@ -242,7 +242,7 @@ export function Sidebar(props: { open: boolean; onClose: () => void }) {
       </Presence>
       <aside
         class={cn(
-          "fixed inset-y-0 left-0 z-50 flex w-72 flex-col bg-slate-50 transition-transform duration-200 ease-swift lg:static lg:z-auto lg:w-62 lg:translate-x-0 lg:animate-fade lg:bg-transparent dark:bg-[#0d1220] dark:lg:bg-transparent",
+          "fixed inset-y-0 left-0 z-50 flex w-72 flex-col bg-slate-50 transition-transform duration-200 ease-swift lg:static lg:z-auto lg:w-56 lg:translate-x-0 lg:animate-fade lg:bg-transparent dark:bg-[#0d1220] dark:lg:bg-transparent",
           props.open ? "translate-x-0" : "-translate-x-full",
         )}
         onClick={(e) => {
