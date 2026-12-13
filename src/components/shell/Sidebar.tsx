@@ -10,6 +10,7 @@ import { nginxState, nginxStore, NGINX_VIEWS } from "../../store/nginxStore";
 import { cn } from "../../utils/cn";
 import { MONGO_VIEW_INFO } from "../mongo/views";
 import { NGINX_VIEW_INFO } from "../nginx/views";
+import { Presence } from "../ui/Presence";
 import { MODE_THEME, MODES } from "../ui/theme";
 import { scrollToSection } from "./actions";
 
@@ -98,7 +99,7 @@ function ModeNav(props: { mode: AppMode }) {
         aria-current={active() ? "page" : undefined}
         onClick={() => setMode(mode)}
         class={cn(
-          "flex h-13 w-full items-center gap-3 rounded-xl px-2 text-left",
+          "flex h-13 w-full items-center gap-3 rounded-xl px-2 text-left transition-colors",
           active()
             ? theme.soft
             : "text-slate-700 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800/60",
@@ -106,7 +107,7 @@ function ModeNav(props: { mode: AppMode }) {
       >
         <span
           class={cn(
-            "flex size-9 shrink-0 items-center justify-center rounded-lg",
+            "flex size-9 shrink-0 items-center justify-center rounded-lg transition-colors",
             active() ? theme.solid : theme.soft,
           )}
         >
@@ -115,45 +116,55 @@ function ModeNav(props: { mode: AppMode }) {
         <span class="min-w-0 flex-1">
           <span class="block text-sm font-semibold">{theme.label}</span>
           <Show when={statusLine(mode)}>
-            <span class="block truncate text-xs text-slate-500 tabular-nums dark:text-slate-400">
+            <span class="block animate-fade truncate text-xs text-slate-500 tabular-nums dark:text-slate-400">
               {statusLine(mode)}
             </span>
           </Show>
         </span>
       </button>
-      <Show when={active() && STATE[mode].hasData}>
-        <ul class="mt-1 mb-2 space-y-0.5 pl-12">
-          <For each={nav.items}>
-            {(item) => {
-              const selected = () => nav.active() === item.key;
-              const count = () => item.count?.();
-              return (
-                <Show when={item.visible?.() ?? true}>
-                  <li>
-                    <button
-                      type="button"
-                      aria-current={selected() ? "page" : undefined}
-                      onClick={() => item.onSelect()}
-                      class={cn(
-                        "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[13px]",
-                        selected()
-                          ? cn("bg-slate-100 font-semibold dark:bg-slate-800", theme.text)
-                          : "text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/60 dark:hover:text-slate-100",
-                      )}
-                    >
-                      <span class="truncate">{item.label}</span>
-                      <Show when={count() != null}>
-                        <span class="shrink-0 text-xs text-slate-500 tabular-nums dark:text-slate-500">
-                          {compact.format(count() ?? 0)}
-                        </span>
-                      </Show>
-                    </button>
-                  </li>
-                </Show>
-              );
-            }}
-          </For>
-        </ul>
+      <Show when={STATE[mode].hasData}>
+        <div
+          inert={!active()}
+          class={cn(
+            "grid transition-[grid-template-rows,opacity] duration-200 ease-swift",
+            active() ? "grid-rows-[1fr]" : "grid-rows-[0fr] opacity-0",
+          )}
+        >
+          <div class="min-h-0 overflow-hidden">
+            <ul class="slide-highlight mt-1 mb-1 ml-12 space-y-0.5 before:rounded-md before:bg-slate-100 dark:before:bg-slate-800">
+              <For each={nav.items}>
+                {(item) => {
+                  const selected = () => nav.active() === item.key;
+                  const count = () => item.count?.();
+                  return (
+                    <Show when={item.visible?.() ?? true}>
+                      <li>
+                        <button
+                          type="button"
+                          aria-current={selected() ? "page" : undefined}
+                          onClick={() => item.onSelect()}
+                          class={cn(
+                            "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[13px] transition-colors focus-visible:-outline-offset-2",
+                            selected()
+                              ? cn("font-semibold", theme.text)
+                              : "text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/60 dark:hover:text-slate-100",
+                          )}
+                        >
+                          <span class="truncate">{item.label}</span>
+                          <Show when={count() != null}>
+                            <span class="shrink-0 text-xs text-slate-500 tabular-nums dark:text-slate-500">
+                              {compact.format(count() ?? 0)}
+                            </span>
+                          </Show>
+                        </button>
+                      </li>
+                    </Show>
+                  );
+                }}
+              </For>
+            </ul>
+          </div>
+        </div>
       </Show>
     </li>
   );
@@ -200,7 +211,7 @@ function ThemeToggle() {
       onClick={toggleTheme}
       aria-label={isDark() ? "Switch to light mode" : "Switch to dark mode"}
       title={isDark() ? "Switch to light mode" : "Switch to dark mode"}
-      class="ml-auto rounded-md p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+      class="ml-auto rounded-md p-1.5 text-slate-500 transition hover:bg-slate-200 hover:text-slate-900 active:scale-[0.94] dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
     >
       <Dynamic component={isDark() ? Sun : Moon} class="size-4" aria-hidden="true" />
     </button>
@@ -219,17 +230,19 @@ export function StartBar() {
 export function Sidebar(props: { open: boolean; onClose: () => void }) {
   return (
     <>
-      <Show when={props.open}>
-        <button
-          type="button"
-          aria-label="Close menu"
-          onClick={() => props.onClose()}
-          class="fixed inset-0 z-40 bg-slate-950/40 backdrop-blur-[1px] lg:hidden"
-        />
-      </Show>
+      <Presence when={props.open}>
+        {() => (
+          <button
+            type="button"
+            aria-label="Close menu"
+            onClick={() => props.onClose()}
+            class="panel-scrim fixed inset-0 z-40 bg-slate-950/40 backdrop-blur-[1px] lg:hidden"
+          />
+        )}
+      </Presence>
       <aside
         class={cn(
-          "fixed inset-y-0 left-0 z-50 flex w-72 flex-col bg-slate-50 transition-transform duration-200 lg:static lg:z-auto lg:w-62 lg:translate-x-0 lg:bg-transparent dark:bg-[#0d1220] dark:lg:bg-transparent",
+          "fixed inset-y-0 left-0 z-50 flex w-72 flex-col bg-slate-50 transition-transform duration-200 ease-swift lg:static lg:z-auto lg:w-62 lg:translate-x-0 lg:animate-fade lg:bg-transparent dark:bg-[#0d1220] dark:lg:bg-transparent",
           props.open ? "translate-x-0" : "-translate-x-full",
         )}
         onClick={(e) => {
@@ -247,7 +260,7 @@ export function Sidebar(props: { open: boolean; onClose: () => void }) {
             type="button"
             onClick={() => props.onClose()}
             aria-label="Close menu"
-            class="rounded-md p-1 text-slate-500 hover:bg-slate-200 lg:hidden dark:hover:bg-slate-800"
+            class="rounded-md p-1 text-slate-500 transition-colors hover:bg-slate-200 lg:hidden dark:hover:bg-slate-800"
           >
             <X class="size-4" aria-hidden="true" />
           </button>

@@ -4,6 +4,10 @@ import Network from "@lucide/solid/icons/network";
 import type { LucideIcon } from "@lucide/solid";
 import type { AppMode } from "../../store/appModeStore";
 
+/** The sliding pill behind the picked button of a segmented control. */
+export const TAB_PILL =
+  "slide-highlight before:rounded-md before:bg-white before:shadow-xs dark:before:bg-slate-950";
+
 /** Literal class strings per mode so Tailwind can see them. */
 export type ModeTheme = {
   label: string;
@@ -16,7 +20,7 @@ export type ModeTheme = {
   bar: string;
   ring: string;
   segActive: string;
-  tabActive: string;
+  tabLine: string;
 };
 
 export const MODE_THEME = {
@@ -30,9 +34,8 @@ export const MODE_THEME = {
     dot: "bg-blue-500",
     bar: "bg-blue-500/80 dark:bg-blue-400/70",
     ring: "focus:border-blue-500 focus:ring-blue-500/20",
-    segActive: "bg-white text-blue-700 shadow-xs dark:bg-slate-950 dark:text-blue-300",
-    tabActive:
-      "text-blue-700 shadow-[inset_0_-2px_0_var(--color-blue-600)] dark:text-blue-300 dark:shadow-[inset_0_-2px_0_var(--color-blue-400)]",
+    segActive: "text-blue-700 dark:text-blue-300",
+    tabLine: "before:bg-blue-600 dark:before:bg-blue-400",
   },
   mongo: {
     label: "MongoDB",
@@ -45,9 +48,8 @@ export const MODE_THEME = {
     dot: "bg-emerald-500",
     bar: "bg-emerald-500/80 dark:bg-emerald-400/70",
     ring: "focus:border-emerald-500 focus:ring-emerald-500/20",
-    segActive: "bg-white text-emerald-700 shadow-xs dark:bg-slate-950 dark:text-emerald-300",
-    tabActive:
-      "text-emerald-700 shadow-[inset_0_-2px_0_var(--color-emerald-600)] dark:text-emerald-300 dark:shadow-[inset_0_-2px_0_var(--color-emerald-400)]",
+    segActive: "text-emerald-700 dark:text-emerald-300",
+    tabLine: "before:bg-emerald-600 dark:before:bg-emerald-400",
   },
   nginx: {
     label: "Nginx",
@@ -60,9 +62,8 @@ export const MODE_THEME = {
     dot: "bg-violet-500",
     bar: "bg-violet-500/80 dark:bg-violet-400/70",
     ring: "focus:border-violet-500 focus:ring-violet-500/20",
-    segActive: "bg-white text-violet-700 shadow-xs dark:bg-slate-950 dark:text-violet-300",
-    tabActive:
-      "text-violet-700 shadow-[inset_0_-2px_0_var(--color-violet-600)] dark:text-violet-300 dark:shadow-[inset_0_-2px_0_var(--color-violet-400)]",
+    segActive: "text-violet-700 dark:text-violet-300",
+    tabLine: "before:bg-violet-600 dark:before:bg-violet-400",
   },
 } satisfies Record<AppMode, ModeTheme>;
 

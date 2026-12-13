@@ -10,7 +10,7 @@ whenIdle(() => void Pm2Dashboard.preload());
 
 export function Pm2AppView() {
   return (
-    <Show when={analysisState.hasData} fallback={<Welcome mode="pm2" title="PM2 API logs" />}>
+    <Show when={analysisState.hasData} fallback={<Welcome mode="pm2" />}>
       <Loading>
         <Pm2Dashboard />
       </Loading>

@@ -1,5 +1,4 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import type { JSX } from "@solidjs/web";
 import { formatLatency } from "../../nginx/describe";
 import type { NginxMetric, NginxResult, NginxTimeBucket } from "../../nginx/types";
 import { nginxState } from "../../store/nginxStore";
@@ -289,17 +288,13 @@ export function StatusList(props: {
   );
 }
 
-export function LatencyDistribution(props: {
-  summary: NginxResult["summary"];
-  title?: JSX.Element;
-  height?: number;
-}) {
+export function LatencyDistribution(props: { summary: NginxResult["summary"]; height?: number }) {
   const c = chartColors;
   const time = () => chosenTime(props.summary);
   return (
     <ChartCard
       testId="nginx-latency-distribution"
-      title={props.title ?? metricName(nginxState.filters.metric)}
+      title={metricName(nginxState.filters.metric)}
       meta={`${formatNum(time().count)} timed requests`}
     >
       <LatencyHistogram

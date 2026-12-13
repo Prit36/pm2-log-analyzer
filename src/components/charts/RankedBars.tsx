@@ -74,7 +74,7 @@ export function RankedBars(props: {
                     type="button"
                     title={item.title}
                     onClick={() => select()(item.key)}
-                    class={`${ROW} hover:bg-slate-50 dark:hover:bg-slate-800/60`}
+                    class={`${ROW} transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60`}
                   >
                     {body()}
                   </button>

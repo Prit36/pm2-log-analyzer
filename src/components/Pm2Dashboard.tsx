@@ -8,6 +8,7 @@ import { Pm2ChartPanel } from "./Pm2Charts";
 import { CronTable } from "./CronTable";
 import { SkippedDisclosure } from "./SkippedDisclosure";
 import { PageHeader } from "./shell/PageHeader";
+import { Presence } from "./ui/Presence";
 
 export default function Pm2Dashboard() {
   const [selectedKey, setSelectedKey] = createSignal<string | null>(null);
@@ -21,7 +22,7 @@ export default function Pm2Dashboard() {
   };
 
   return (
-    <div class="mx-auto flex w-full max-w-[1600px] flex-col gap-3 px-3 pb-8 lg:px-6">
+    <div class="rise-children mx-auto flex w-full max-w-[1600px] flex-col gap-3 px-3 pb-8 lg:px-6">
       <PageHeader mode="pm2" title="API latency" />
       <KpiRow />
       <FilterBar />
@@ -35,7 +36,7 @@ export default function Pm2Dashboard() {
         <CronTable />
       </Show>
       <SkippedDisclosure />
-      <Show when={selected()}>
+      <Presence when={selected()}>
         {(row) => (
           <EndpointInspector
             row={row()}
@@ -43,7 +44,7 @@ export default function Pm2Dashboard() {
             onClose={() => setSelectedKey(null)}
           />
         )}
-      </Show>
+      </Presence>
     </div>
   );
 }

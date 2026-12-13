@@ -21,6 +21,7 @@ import {
   type InspectorPosition,
   type InspectorStat,
 } from "../ui/Inspector";
+import { Presence } from "../ui/Presence";
 import { MongoTimeline } from "./MongoCharts";
 import { eventRows, SeverityTag } from "./MongoEvents";
 import {
@@ -84,15 +85,16 @@ function siblings(kind: MongoSelection["kind"]): MongoSelection[] {
 /** The drawer for the row selected in any of the MongoDB views. */
 export function MongoInspector() {
   return (
-    <Show when={mongoState.drawer.at(-1)}>
-      {(selection) => <Drawer selection={selection()} nested={mongoState.drawer.length > 1} />}
-    </Show>
+    <Presence when={mongoState.drawer.length > 0 && mongoState.drawer}>
+      {(stack) => <Drawer selection={stack().at(-1)!} depth={stack().length} />}
+    </Presence>
   );
 }
 
-function Drawer(props: { selection: MongoSelection; nested: boolean }) {
+function Drawer(props: { selection: MongoSelection; depth: number }) {
+  const nested = () => props.depth > 1;
   const position = createMemo((): InspectorPosition | undefined => {
-    if (props.nested) return undefined;
+    if (nested()) return undefined;
     const rows = siblings(props.selection.kind);
     const index = rows.findIndex((row) => row.key === props.selection.key);
     if (index < 0) return undefined;
@@ -108,8 +110,8 @@ function Drawer(props: { selection: MongoSelection; nested: boolean }) {
     <Inspector
       noun={NOUNS[props.selection.kind]}
       position={position()}
-      depth={mongoState.drawer.length}
-      onBack={props.nested ? drawerBack : undefined}
+      depth={props.depth}
+      onBack={nested() ? drawerBack : undefined}
       onClose={() => select(null)}
       title={<Title selection={props.selection} />}
     >
@@ -208,7 +210,7 @@ function FilterButton(props: { field: "collection" | "client" | "user"; value: s
         const patch: Partial<MongoFilters> = { [props.field]: active() ? "all" : props.value };
         filterMongo(patch);
       }}
-      class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 px-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+      class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 px-2 text-xs font-medium text-slate-700 transition active:scale-[0.97] hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
     >
       <Filter class="size-3.5" aria-hidden="true" />
       {active() ? "Clear filter" : "Filter"}
@@ -276,12 +278,18 @@ function DetailBody(props: { kind: MongoDetailKind; key: string }) {
   });
   const shape = () => (props.kind === "shape" ? findShape(props.key) : undefined);
   return (
-    <Loading fallback={<Note text="Loading…" />}>
+    <Loading
+      fallback={
+        <div class="animate-late">
+          <Note text="Loading…" />
+        </div>
+      }
+    >
       <Show when={detail()} fallback={<Note text="No slow queries match these filters." />}>
         {(d) => (
           <div
             class={cn(
-              "flex flex-col gap-3 transition-opacity",
+              "flex animate-fade flex-col gap-3 transition-opacity",
               isPending(() => detail()) && "opacity-60",
             )}
           >

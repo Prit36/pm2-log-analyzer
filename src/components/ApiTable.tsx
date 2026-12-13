@@ -1,7 +1,6 @@
 import { createMemo, createRoot, Show } from "solid-js";
 import { Dynamic } from "@solidjs/web";
 import ArrowDown from "@lucide/solid/icons/arrow-down";
-import ArrowUp from "@lucide/solid/icons/arrow-up";
 import ArrowUpDown from "@lucide/solid/icons/arrow-up-down";
 import Copy from "@lucide/solid/icons/copy";
 import { EmptyNote, ghostButtonClass } from "./ui/primitives";
@@ -88,7 +87,7 @@ function SortHeader(props: { label: string; colKey: ApiSortKey; align?: "left" |
       onClick={() => handleApiSort(props.colKey)}
       aria-sort={active() ? (dir() === "asc" ? "ascending" : "descending") : undefined}
       class={cn(
-        "group flex items-center gap-1 whitespace-nowrap",
+        "group flex items-center gap-1 whitespace-nowrap transition-colors",
         props.align === "left" ? "justify-start" : "justify-end",
         active()
           ? "text-slate-900 dark:text-white"
@@ -97,8 +96,11 @@ function SortHeader(props: { label: string; colKey: ApiSortKey; align?: "left" |
     >
       {props.label}
       <Dynamic
-        component={active() ? (dir() === "asc" ? ArrowUp : ArrowDown) : ArrowUpDown}
-        class={cn("size-3 shrink-0", !active() && "opacity-0 group-hover:opacity-60")}
+        component={active() ? ArrowDown : ArrowUpDown}
+        class={cn(
+          "size-3 shrink-0 transition",
+          active() ? dir() === "asc" && "rotate-180" : "opacity-0 group-hover:opacity-60",
+        )}
         aria-hidden="true"
       />
     </button>
@@ -138,7 +140,7 @@ function ApiRow(props: {
       onClick={() => props.onSelect(props.selected ? null : props.row.key)}
       class={cn(
         GRID,
-        "h-full w-full border-b border-slate-100 text-left text-[13px] transition-colors focus-visible:outline-offset-[-2px] dark:border-slate-800/70",
+        "h-full w-full border-b border-slate-100 text-left text-[13px] transition-[background-color] focus-visible:outline-offset-[-2px] dark:border-slate-800/70",
         props.selected
           ? "bg-blue-50 shadow-[inset_3px_0_0_var(--color-blue-600)] dark:bg-blue-950/40 dark:shadow-[inset_3px_0_0_var(--color-blue-400)]"
           : "hover:bg-slate-50 dark:hover:bg-slate-800/40",

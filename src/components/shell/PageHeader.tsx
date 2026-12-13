@@ -69,13 +69,16 @@ export function PageHeader(props: { mode: AppMode; title: JSX.Element }) {
 
       <div class="ml-auto flex items-center gap-1.5">
         <Show when={info().isParsing}>
-          <span role="status" class={cn("text-xs font-medium tabular-nums", theme.text)}>
+          <span
+            role="status"
+            class={cn("animate-late text-xs font-medium tabular-nums", theme.text)}
+          >
             Updating… {info().progress?.percent ?? 0}%
           </span>
           <button
             type="button"
             onClick={() => cancelParse(mode)}
-            class="mr-1.5 text-xs font-medium text-rose-600 hover:underline dark:text-rose-400"
+            class="mr-1.5 animate-late text-xs font-medium text-rose-600 hover:underline dark:text-rose-400"
           >
             Cancel
           </button>

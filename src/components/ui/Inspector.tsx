@@ -10,7 +10,7 @@ import { cn } from "../../utils/cn";
 import { Meter } from "./primitives";
 
 export const iconButtonClass =
-  "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:pointer-events-none disabled:opacity-35 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100";
+  "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 active:scale-[0.94] disabled:pointer-events-none disabled:opacity-35 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100";
 
 export const inspectorCardClass =
   "shrink-0 rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900";
@@ -53,7 +53,7 @@ export function Inspector(props: {
       onKeyDown={(e) => {
         if (e.key === "Escape") props.onClose();
       }}
-      class="fixed inset-y-0 right-0 z-30 flex w-full flex-col border-l border-slate-200 bg-slate-50 shadow-xl shadow-slate-900/10 sm:w-[34rem] 2xl:w-[38rem] dark:border-slate-800 dark:bg-slate-950 dark:shadow-black/50"
+      class="panel-drawer fixed inset-y-0 right-0 z-30 flex w-full flex-col border-l border-slate-200 bg-slate-50 shadow-xl shadow-slate-900/10 sm:w-[34rem] 2xl:w-[38rem] dark:border-slate-800 dark:bg-slate-950 dark:shadow-black/50"
     >
       <header class="border-b border-slate-200 bg-white px-4 pt-2.5 pb-3.5 dark:border-slate-800 dark:bg-slate-900">
         <div class="flex items-center gap-1">
@@ -62,7 +62,7 @@ export function Inspector(props: {
               <button
                 type="button"
                 onClick={() => back()()}
-                class="-ml-1.5 inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
+                class="-ml-1.5 inline-flex h-7 animate-fade items-center gap-1 rounded-md px-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
               >
                 <ArrowLeft class="size-3.5" aria-hidden="true" />
                 Back
@@ -308,7 +308,7 @@ export function BreakdownList(props: {
                     type="button"
                     title={row.title}
                     onClick={() => select()(row.key)}
-                    class="flex w-full flex-col gap-1.5 rounded-md px-1.5 py-1.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                    class="flex w-full flex-col gap-1.5 rounded-md px-1.5 py-1.5 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60"
                   >
                     {body()}
                   </button>

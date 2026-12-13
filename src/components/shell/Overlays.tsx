@@ -11,9 +11,10 @@ import { ARCHIVE_ACCEPT } from "../../utils/archiveFormats";
 import { formatBytes } from "../../utils/format";
 import { ariaBool } from "../../utils/aria";
 import { cn } from "../../utils/cn";
-import { MODE_THEME, MODES } from "../ui/theme";
+import { MODE_THEME, MODES, TAB_PILL } from "../ui/theme";
 import { Dialog, inputClass, SCRIM, solidButtonBase } from "../ui/primitives";
 import { FileSheets } from "../ui/FileSheets";
+import { Presence } from "../ui/Presence";
 import {
   bindFileInput,
   bindFolderInput,
@@ -98,7 +99,7 @@ export function DropOverlay(props: { onDone: () => void }) {
 
   return (
     <div
-      class={cn(SCRIM, "z-[60]")}
+      class={cn(SCRIM, "z-[60] panel-scrim")}
       onDragOver={(e) => e.preventDefault()}
       onDragLeave={(e) => {
         if (e.relatedTarget === null) props.onDone();
@@ -108,7 +109,12 @@ export function DropOverlay(props: { onDone: () => void }) {
         props.onDone();
       }}
     >
-      <div class={cn("grid w-full max-w-2xl gap-3", zones().length > 1 && "sm:grid-cols-2")}>
+      <div
+        class={cn(
+          "panel-dialog grid w-full max-w-2xl gap-3",
+          zones().length > 1 && "sm:grid-cols-2",
+        )}
+      >
         <For each={zones()}>
           {(z) => (
             <div
@@ -141,7 +147,7 @@ export function DropOverlay(props: { onDone: () => void }) {
                 <Show when={zones().length > 1} fallback={<FileSheets theme={theme()} />}>
                   <span
                     class={cn(
-                      "flex size-12 items-center justify-center rounded-xl",
+                      "flex size-12 items-center justify-center rounded-xl transition-colors",
                       over() === z.mode ? theme().solid : theme().soft,
                     )}
                   >
@@ -168,9 +174,7 @@ const PASTE_HINT = {
 
 export function PasteDialog() {
   return (
-    <Show when={MODE_STATE[appModeState.mode].pasteOpen}>
-      <PasteDialogBody />
-    </Show>
+    <Presence when={MODE_STATE[appModeState.mode].pasteOpen}>{() => <PasteDialogBody />}</Presence>
   );
 }
 
@@ -228,9 +232,7 @@ function PasteDialogBody() {
           type="button"
           data-testid={mode() === "nginx" ? "nginx-analyze-paste" : undefined}
           disabled={!text().trim()}
-          onClick={() => {
-            if (submitPaste(mode(), text())) setText("");
-          }}
+          onClick={() => submitPaste(mode(), text())}
           class={cn(solidButtonBase, theme().solid, "h-9 rounded-full px-5")}
         >
           {MODE_STATE[mode()].hasData ? "Replace analysis" : "Analyze"}
@@ -251,6 +253,7 @@ export function ModeTabs(props: { class?: string; testIds?: boolean }) {
       aria-label="Log type"
       class={cn(
         "flex justify-center gap-1 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800",
+        TAB_PILL,
         props.class,
       )}
     >
@@ -265,14 +268,17 @@ export function ModeTabs(props: { class?: string; testIds?: boolean }) {
               aria-pressed={ariaBool(active())}
               onClick={() => setMode(m)}
               class={cn(
-                "relative flex flex-1 items-center justify-center gap-1.5 rounded-md py-1 font-semibold",
+                "flex flex-1 items-center justify-center gap-1.5 rounded-md py-1 font-semibold transition-colors",
                 active() ? theme.segActive : "text-slate-600 dark:text-slate-400",
               )}
             >
               <theme.Icon class="size-3.5" aria-hidden="true" />
               {theme.short}
               <Show when={MODE_STATE[m].hasData && !active()}>
-                <span class={cn("size-1.5 rounded-full", theme.dot)} aria-hidden="true" />
+                <span
+                  class={cn("size-1.5 animate-pop rounded-full", theme.dot)}
+                  aria-hidden="true"
+                />
               </Show>
             </button>
           );
@@ -289,7 +295,7 @@ export function MobileBar(props: { onMenu: () => void }) {
         type="button"
         onClick={() => props.onMenu()}
         aria-label="Open menu"
-        class="rounded-md p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+        class="rounded-md p-2 text-slate-600 transition-colors hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
       >
         <MenuIcon class="size-5" aria-hidden="true" />
       </button>
@@ -306,14 +312,16 @@ export function Toast() {
     return mode === "nginx" ? nginxState.toast : mode === "mongo" ? (mongo ?? pm2) : (pm2 ?? mongo);
   };
   return (
-    <Show when={toast()}>
-      <div
-        role="status"
-        data-testid="toast"
-        class="fixed inset-x-4 bottom-4 z-[70] rounded-xl bg-slate-900 px-4 py-2.5 text-[13px] font-medium text-white shadow-lg shadow-slate-900/10 sm:inset-x-auto sm:right-5 sm:bottom-5 sm:max-w-sm dark:bg-white dark:text-slate-900"
-      >
-        {toast()}
-      </div>
-    </Show>
+    <Presence when={toast()}>
+      {(message) => (
+        <div
+          role="status"
+          data-testid="toast"
+          class="panel-toast fixed inset-x-4 bottom-4 z-[70] rounded-xl bg-slate-900 px-4 py-2.5 text-[13px] font-medium text-white shadow-lg shadow-slate-900/10 sm:inset-x-auto sm:right-5 sm:bottom-5 sm:max-w-sm dark:bg-white dark:text-slate-900"
+        >
+          {message()}
+        </div>
+      )}
+    </Presence>
   );
 }

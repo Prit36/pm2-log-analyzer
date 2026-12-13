@@ -4,18 +4,19 @@ import Search from "@lucide/solid/icons/search";
 import X from "@lucide/solid/icons/x";
 import { ariaBool } from "../../utils/aria";
 import { cn } from "../../utils/cn";
+import { TAB_PILL } from "./theme";
 
 export const inputClass =
-  "h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-[13px] text-slate-900 placeholder:text-slate-400 outline-none focus:ring-2 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500";
+  "h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-[13px] text-slate-900 placeholder:text-slate-400 outline-none transition focus:ring-2 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500";
 
 export const buttonClass =
-  "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] font-medium text-slate-700 hover:bg-slate-50 disabled:pointer-events-none disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800";
+  "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[13px] font-medium text-slate-700 transition hover:bg-slate-50 active:scale-[0.97] disabled:pointer-events-none disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800";
 
 export const ghostButtonClass =
-  "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:pointer-events-none disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white";
+  "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 active:scale-[0.97] disabled:pointer-events-none disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white";
 
 export const solidButtonBase =
-  "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-3 text-[13px] font-semibold disabled:pointer-events-none disabled:opacity-40";
+  "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-3 text-[13px] font-semibold transition active:scale-[0.97] disabled:pointer-events-none disabled:opacity-40";
 
 export const labelClass = "text-xs font-medium text-slate-600 dark:text-slate-300";
 
@@ -97,7 +98,10 @@ export function Segmented<T extends string>(props: {
       role="group"
       aria-label={props.label}
       data-testid={props.testId}
-      class="inline-flex max-w-full shrink-0 flex-wrap rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800/80"
+      class={cn(
+        "inline-flex max-w-full shrink-0 flex-wrap rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800/80",
+        TAB_PILL,
+      )}
     >
       <For each={props.options}>
         {(option) => (
@@ -158,7 +162,7 @@ export function SearchInput(props: {
           type="button"
           aria-label="Clear search"
           onClick={() => props.onInput("")}
-          class="absolute top-1/2 right-1.5 -translate-y-1/2 rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+          class="absolute top-1/2 right-1.5 -translate-y-1/2 animate-fade rounded-md p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
         >
           <X class="size-3.5" aria-hidden="true" />
         </button>
@@ -178,7 +182,7 @@ export function MinMsField(props: {
   return (
     <label
       class={cn(
-        "relative flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-500 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400",
+        "relative flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-500 transition focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400",
         props.class,
       )}
     >
@@ -271,7 +275,7 @@ export function Dialog(props: {
   });
   return (
     <div
-      class={cn(SCRIM, "z-50")}
+      class={cn(SCRIM, "z-50 panel-scrim")}
       onPointerDown={(e) => {
         if (e.target === e.currentTarget && !props.keepOnOutsideClick) props.onClose();
       }}
@@ -288,7 +292,7 @@ export function Dialog(props: {
         aria-modal="true"
         aria-label={props.label}
         class={cn(
-          "flex max-h-[88vh] w-full max-w-2xl flex-col rounded-2xl border border-slate-200 bg-white shadow-xl shadow-slate-900/10 outline-none dark:border-slate-800 dark:bg-slate-900",
+          "flex max-h-[88vh] w-full max-w-2xl panel-dialog flex-col rounded-2xl border border-slate-200 bg-white shadow-xl shadow-slate-900/10 outline-none dark:border-slate-800 dark:bg-slate-900",
           props.class,
         )}
       >
@@ -298,7 +302,7 @@ export function Dialog(props: {
             type="button"
             onClick={() => props.onClose()}
             aria-label="Close"
-            class="ml-auto shrink-0 rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+            class="ml-auto shrink-0 rounded-lg p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
           >
             <X class="size-4" aria-hidden="true" />
           </button>
@@ -319,7 +323,7 @@ export function Menu(props: {
 }) {
   return (
     <details
-      class={cn("relative", props.class)}
+      class={cn("menu relative", props.class)}
       onFocusOut={(e) => {
         const next = e.relatedTarget;
         if (!(next instanceof Node) || !e.currentTarget.contains(next))
@@ -340,8 +344,8 @@ export function Menu(props: {
       </summary>
       <div
         class={cn(
-          "absolute top-full z-40 mt-1.5 min-w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg shadow-slate-900/8 dark:border-slate-700 dark:bg-slate-900",
-          props.align === "left" ? "left-0" : "right-0",
+          "absolute top-full z-40 mt-1.5 min-w-52 animate-pop rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg shadow-slate-900/8 dark:border-slate-700 dark:bg-slate-900",
+          props.align === "left" ? "left-0 origin-top-left" : "right-0 origin-top-right",
         )}
       >
         {props.children}
@@ -363,7 +367,7 @@ export function MenuItem(props: {
       disabled={props.disabled}
       onClick={() => props.onClick()}
       class={cn(
-        "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] disabled:pointer-events-none disabled:opacity-40",
+        "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors disabled:pointer-events-none disabled:opacity-40",
         props.tone === "danger"
           ? "text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
           : "text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800",
@@ -428,7 +432,7 @@ export function Meter(props: { value: number; class: string }) {
 
 export function EmptyNote(props: { children: JSX.Element }) {
   return (
-    <p class="px-4 py-12 text-center text-[13px] text-slate-500 dark:text-slate-400">
+    <p class="animate-fade px-4 py-12 text-center text-[13px] text-slate-500 dark:text-slate-400">
       {props.children}
     </p>
   );

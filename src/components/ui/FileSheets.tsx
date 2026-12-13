@@ -30,7 +30,7 @@ export function FileSheets(props: { theme: ModeTheme }) {
         <SheetLines widths={[60, 100, 80, 40]} class={props.theme.bar} />
         <span
           class={cn(
-            "absolute -bottom-2.5 left-1/2 flex size-7 -translate-x-1/2 items-center justify-center rounded-full ring-4 ring-slate-50 dark:ring-slate-950",
+            "absolute -bottom-2.5 left-1/2 flex size-7 -translate-x-1/2 items-center justify-center rounded-full ring-4 ring-slate-50 transition-colors duration-200 dark:ring-slate-950",
             props.theme.solid,
           )}
         >
@@ -44,7 +44,12 @@ export function FileSheets(props: { theme: ModeTheme }) {
 function SheetLines(props: { widths: number[]; class: string }) {
   return (
     <For each={props.widths}>
-      {(w) => <span class={cn("h-1 rounded-full", props.class)} style={{ width: `${w}%` }} />}
+      {(w) => (
+        <span
+          class={cn("h-1 rounded-full transition-colors duration-200", props.class)}
+          style={{ width: `${w}%` }}
+        />
+      )}
     </For>
   );
 }

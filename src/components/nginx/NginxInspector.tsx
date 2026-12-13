@@ -38,6 +38,7 @@ import {
   type InspectorPosition,
   type InspectorStat,
 } from "../ui/Inspector";
+import { Presence } from "../ui/Presence";
 import { MethodBadge } from "../ui/Tag";
 import { MODE_THEME } from "../ui/theme";
 import { metricName, NginxTimeline, StatusList, type TimelineMetric } from "./NginxCharts";
@@ -62,15 +63,16 @@ const NOUNS = {
 /** The drawer for the row selected in any of the Nginx views. */
 export function NginxInspector() {
   return (
-    <Show when={nginxState.drawer.at(-1)}>
-      {(selection) => <Drawer selection={selection()} nested={nginxState.drawer.length > 1} />}
-    </Show>
+    <Presence when={nginxState.drawer.length > 0 && nginxState.drawer}>
+      {(stack) => <Drawer selection={stack().at(-1)!} depth={stack().length} />}
+    </Presence>
   );
 }
 
-function Drawer(props: { selection: NginxSelection; nested: boolean }) {
+function Drawer(props: { selection: NginxSelection; depth: number }) {
+  const nested = () => props.depth > 1;
   const position = createMemo((): InspectorPosition | undefined => {
-    if (props.nested) return undefined;
+    if (nested()) return undefined;
     const rows = siblings(props.selection);
     const index = rows.findIndex((row) => row.key === props.selection.key);
     if (index < 0) return undefined;
@@ -86,8 +88,8 @@ function Drawer(props: { selection: NginxSelection; nested: boolean }) {
     <Inspector
       noun={(props.selection.status ?? 0) >= 400 ? "Error" : NOUNS[props.selection.kind]}
       position={position()}
-      depth={nginxState.drawer.length}
-      onBack={props.nested ? drawerBack : undefined}
+      depth={props.depth}
+      onBack={nested() ? drawerBack : undefined}
       onClose={() => select(null)}
       title={<Title selection={props.selection} />}
     >
@@ -212,7 +214,7 @@ function FilterButton(props: { selection: NginxSelection }) {
     <button
       type="button"
       onClick={toggle}
-      class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 px-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+      class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 px-2 text-xs font-medium text-slate-700 transition active:scale-[0.97] hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
     >
       <Filter class="size-3.5" aria-hidden="true" />
       {active() ? "Clear filter" : "Filter"}
@@ -321,7 +323,13 @@ function Body(props: { selection: NginxSelection }) {
     drill(code === undefined ? selection : statusSelection(code, selection.focus));
   };
   return (
-    <Loading fallback={<Note text="Loading…" />}>
+    <Loading
+      fallback={
+        <div class="animate-late">
+          <Note text="Loading…" />
+        </div>
+      }
+    >
       <Show
         when={detail()?.summary.count ? detail() : null}
         fallback={<Note text="No requests match these filters." />}
@@ -329,7 +337,7 @@ function Body(props: { selection: NginxSelection }) {
         {(d) => (
           <div
             class={cn(
-              "flex flex-col gap-3 transition-opacity",
+              "flex animate-fade flex-col gap-3 transition-opacity",
               isPending(() => detail()) && "opacity-60",
             )}
           >
@@ -606,8 +614,8 @@ function RequestRow(props: { row: NginxRequest; withMethod: boolean }) {
     ].filter(([, value]) => value);
   return (
     <li>
-      <details class="group">
-        <summary class="flex cursor-pointer list-none items-center gap-2 rounded-md px-1.5 py-1.5 text-[13px] tabular-nums hover:bg-slate-50 dark:hover:bg-slate-800/60 [&::-webkit-details-marker]:hidden">
+      <details class="disclosure group">
+        <summary class="flex cursor-pointer list-none items-center gap-2 rounded-md px-1.5 py-1.5 text-[13px] tabular-nums transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60 [&::-webkit-details-marker]:hidden">
           <ChevronRight
             class="size-3.5 shrink-0 text-slate-400 transition-transform group-open:rotate-90"
             aria-hidden="true"

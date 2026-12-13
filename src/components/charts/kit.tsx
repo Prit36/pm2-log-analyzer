@@ -1,9 +1,10 @@
-import { children, For, Show } from "solid-js";
+import { children, createContext, For, Show, useContext } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { analysisState } from "../../store/analysisStore";
 import type { AppMode } from "../../store/appModeStore";
 import { ariaBool } from "../../utils/aria";
 import { cn } from "../../utils/cn";
+import { MODE_THEME, TAB_PILL } from "../ui/theme";
 
 /**
  * Chart colors, light and dark stepped separately (checked with the dataviz palette
@@ -62,7 +63,7 @@ export type TooltipRow = {
 /** Shared tooltip card: values lead, series names follow, keyed by a small mark. */
 export function TooltipCard(props: { title: JSX.Element; rows: TooltipRow[] }) {
   return (
-    <div class="min-w-40 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs shadow-lg shadow-slate-900/10 dark:border-slate-700 dark:bg-slate-900 dark:shadow-black/40">
+    <div class="min-w-40 animate-fade rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs shadow-lg shadow-slate-900/10 dark:border-slate-700 dark:bg-slate-900 dark:shadow-black/40">
       <div class="mb-1 font-medium text-slate-500 dark:text-slate-400">{props.title}</div>
       <ul class="flex flex-col gap-0.5">
         <For each={props.rows}>
@@ -88,8 +89,7 @@ export function TooltipCard(props: { title: JSX.Element; rows: TooltipRow[] }) {
 }
 
 /** Glides hover marks between points instead of jumping (off under reduced motion). */
-export const HOVER_MOTION =
-  "transition-transform duration-150 ease-out motion-reduce:transition-none";
+export const HOVER_MOTION = "transition-transform duration-150 ease-out";
 
 /**
  * Positions a tooltip beside a point inside a `relative` chart box, flipping to the
@@ -137,6 +137,24 @@ export function ChartLegend(props: { items: LegendItem[] }) {
   );
 }
 
+const cardClass =
+  "min-w-0 rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900";
+
+const InTabs = createContext(false);
+
+/**
+ * A chart card headed by tabs. The card and its tabs stay while the chart under them changes; the
+ * ChartCard inside adds its meta and controls to the tabs' row and leaves out its own title.
+ */
+export function TabbedCard(props: { tabs: JSX.Element; children: JSX.Element }) {
+  return (
+    <section class={cn(cardClass, "flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-2.5")}>
+      <div class="ml-3.5 flex">{props.tabs}</div>
+      <InTabs value={true}>{props.children}</InTabs>
+    </section>
+  );
+}
+
 /** A chart surface: one header row (title, meta, controls), then the plot. */
 export function ChartCard(props: {
   title: JSX.Element;
@@ -150,22 +168,34 @@ export function ChartCard(props: {
   const title = children(() => props.title);
   const meta = children(() => props.meta);
   const controls = children(() => props.controls);
+  const metaLine = () => (
+    <Show when={meta()}>
+      <span class="text-xs text-slate-500 tabular-nums dark:text-slate-400">{meta()}</span>
+    </Show>
+  );
+  if (useContext(InTabs))
+    return (
+      <div class="contents" data-testid={props.testId}>
+        {metaLine()}
+        <Show when={controls()}>
+          <div class="mr-3.5 ml-auto flex flex-wrap items-center gap-2">{controls()}</div>
+        </Show>
+        <div class="-mt-0.5 flex min-w-0 basis-full animate-fade flex-col px-2 pb-2">
+          {props.children}
+        </div>
+      </div>
+    );
   return (
     <section
       id={props.id}
       data-testid={props.testId}
-      class={cn(
-        "flex min-w-0 scroll-mt-16 flex-col rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900",
-        props.class,
-      )}
+      class={cn(cardClass, "flex scroll-mt-16 flex-col", props.class)}
     >
       <header class="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3.5 pt-2.5 pb-1">
         <Show when={String(title()) === title()} fallback={title()}>
           <h2 class="text-[13px] font-semibold text-slate-900 dark:text-slate-100">{title()}</h2>
         </Show>
-        <Show when={meta()}>
-          <span class="text-xs text-slate-500 tabular-nums dark:text-slate-400">{meta()}</span>
-        </Show>
+        {metaLine()}
         <Show when={controls()}>
           <div class="ml-auto flex flex-wrap items-center gap-2">{controls()}</div>
         </Show>
@@ -174,12 +204,6 @@ export function ChartCard(props: {
     </section>
   );
 }
-
-const TAB_ACTIVE = {
-  pm2: "bg-white text-blue-700 shadow-xs dark:bg-slate-950 dark:text-blue-300",
-  mongo: "bg-white text-emerald-700 shadow-xs dark:bg-slate-950 dark:text-emerald-300",
-  nginx: "bg-white text-violet-700 shadow-xs dark:bg-slate-950 dark:text-violet-300",
-} satisfies Record<AppMode, string>;
 
 /** Compact segmented control for chart-local views. */
 export function ChartTabs<T extends string>(props: {
@@ -193,7 +217,10 @@ export function ChartTabs<T extends string>(props: {
     <div
       role="group"
       aria-label={props.label}
-      class="inline-flex shrink-0 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800/80"
+      class={cn(
+        "inline-flex shrink-0 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800/80",
+        TAB_PILL,
+      )}
     >
       <For each={props.options}>
         {(option) => (
@@ -203,8 +230,8 @@ export function ChartTabs<T extends string>(props: {
             aria-pressed={ariaBool(props.value === option.value)}
             onClick={() => props.onChange(option.value)}
             class={cn(
-              "whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100",
-              props.value === option.value && TAB_ACTIVE[props.mode],
+              "whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-medium text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100",
+              props.value === option.value && MODE_THEME[props.mode].segActive,
             )}
           >
             {option.label}

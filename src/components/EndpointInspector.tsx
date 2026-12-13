@@ -191,7 +191,7 @@ export function EndpointInspector(props: {
 
       <Loading
         fallback={
-          <div class={inspectorCardClass}>
+          <div class={cn(inspectorCardClass, "animate-late")}>
             <ChartEmpty height={TIMELINE_HEIGHT + 64}>Loading timeline…</ChartEmpty>
           </div>
         }
@@ -207,7 +207,10 @@ export function EndpointInspector(props: {
           {(t) => (
             <Pm2Timeline
               testId="endpoint-timeline"
-              class={cn("transition-opacity", isPending(() => timeline()) && "opacity-60")}
+              class={cn(
+                "animate-fade transition-opacity",
+                isPending(() => timeline()) && "opacity-60",
+              )}
               metric={metric()}
               days={t().dailyStats}
               hourly={t().hourlyStats}

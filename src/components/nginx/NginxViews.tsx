@@ -6,7 +6,7 @@ import type { NginxErrorGroup, NginxResult, NginxTimeBucket } from "../../nginx/
 import { nginxState, nginxStore, type NginxSelection } from "../../store/nginxStore";
 import { cn } from "../../utils/cn";
 import { formatBytes, formatNum } from "../../utils/format";
-import { ChartTabs, share } from "../charts/kit";
+import { ChartCard, ChartTabs, share, TabbedCard } from "../charts/kit";
 import { DAY_MS, formatWeekdayDay, HOUR_MS } from "../charts/time";
 import { DataTable, type Column, type SortedRows } from "../ui/DataTable";
 import { EmptyNote, inputClass, Panel, Segmented, StatGrid, type Stat } from "../ui/primitives";
@@ -120,24 +120,26 @@ export function EndpointsView(props: { result: NginxResult }) {
 /** How requests ended, and how long they took when that was logged. */
 function ResponsesCard(props: { result: NginxResult }) {
   const [tab, setTab] = createSignal<"status" | "latency">("status");
-  const tabs = () => (
-    <ChartTabs
-      label="Responses"
-      mode="nginx"
-      value={tab()}
-      onChange={setTab}
-      options={[
-        { value: "status", label: "Status codes" },
-        { value: "latency", label: "Distribution" },
-      ]}
-    />
-  );
   return (
-    <Show
-      when={isTimed() && tab() === "latency"}
-      fallback={<StatusPanel result={props.result} title={isTimed() ? tabs() : undefined} />}
-    >
-      <LatencyDistribution summary={props.result.summary} title={tabs()} height={280} />
+    <Show when={isTimed()} fallback={<StatusPanel result={props.result} />}>
+      <TabbedCard
+        tabs={
+          <ChartTabs
+            label="Responses"
+            mode="nginx"
+            value={tab()}
+            onChange={setTab}
+            options={[
+              { value: "status", label: "Status codes" },
+              { value: "latency", label: "Distribution" },
+            ]}
+          />
+        }
+      >
+        <Show when={tab() === "latency"} fallback={<StatusPanel result={props.result} />}>
+          <LatencyDistribution summary={props.result.summary} height={280} />
+        </Show>
+      </TabbedCard>
     </Show>
   );
 }
@@ -146,25 +148,16 @@ function StatusPanel(props: {
   result: NginxResult;
   /** Only these statuses. */
   from?: number;
-  title?: ReturnType<typeof ChartTabs> | undefined;
 }) {
   const counts = () =>
     props.result.statusCounts.filter(({ status }) => status >= (props.from ?? 0));
   return (
-    <section
-      data-testid="nginx-status-card"
-      class="min-w-0 rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
-    >
-      <header class="flex items-baseline gap-2.5 px-3.5 pt-2.5 pb-1">
-        {props.title ?? (
-          <h2 class="text-[13px] font-semibold text-slate-900 dark:text-slate-100">Status codes</h2>
-        )}
-        <span class="text-xs text-slate-500 tabular-nums dark:text-slate-400">
-          {formatNum(counts().length)}
-        </span>
-      </header>
-      <StatusList counts={counts()} onSelect={openStatus} />
-    </section>
+    <ChartCard testId="nginx-status-card" title="Status codes" meta={formatNum(counts().length)}>
+      {/* The list brings its own padding. */}
+      <div class="-mx-2 -mb-2">
+        <StatusList counts={counts()} onSelect={openStatus} />
+      </div>
+    </ChartCard>
   );
 }
 

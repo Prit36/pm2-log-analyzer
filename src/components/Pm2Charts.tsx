@@ -1,4 +1,4 @@
-import { createMemo, createRoot, createSignal, flush, Match, Show, Switch } from "solid-js";
+import { createMemo, createRoot, createSignal, Match, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { AggregatedEndpoint, DaySummary, HourlyBucket } from "../parser";
 import { EMPTY_DAILY, EMPTY_HOURLY, analysisState } from "../store/analysisStore";
@@ -13,7 +13,7 @@ import { LATENCY_BIN_COUNT } from "../utils/latencyBins";
 import { cn } from "../utils/cn";
 import { filteredApi } from "./ApiTable";
 import { MethodBadge } from "./ui/Tag";
-import { ChartCard, ChartEmpty, ChartTabs, chartColors, share } from "./charts/kit";
+import { ChartCard, ChartEmpty, ChartTabs, chartColors, share, TabbedCard } from "./charts/kit";
 import { Heatmap, type HeatmapRow } from "./charts/Heatmap";
 import { LatencyHistogram } from "./charts/Histogram";
 import { RankedBars, type RankedItem } from "./charts/RankedBars";
@@ -90,18 +90,14 @@ function timelinePoints(
 const PANEL_HEIGHT = 240;
 
 /** Requests (successful vs ≥ 400) or latency, over the log's own time span. */
-export function Pm2TrafficChart(props: {
-  metric: "requests" | "latency";
-  class?: string;
-  title?: JSX.Element;
-}) {
+export function Pm2TrafficChart(props: { metric: "requests" | "latency"; class?: string }) {
   return (
     <Pm2Timeline
       metric={props.metric}
       days={pm2Days()}
       hourly={analysisState.result?.hourlyStats ?? EMPTY_HOURLY}
       class={props.class}
-      title={props.title ?? "Traffic over time"}
+      title="Traffic over time"
       testId={`pm2-${props.metric}-chart`}
     />
   );
@@ -226,7 +222,7 @@ export function Pm2Timeline(props: {
 }
 
 /** Requests per response-time bucket, summed over every endpoint matching the filters. */
-export function Pm2LatencyDistribution(props: { class?: string; title?: JSX.Element }) {
+export function Pm2LatencyDistribution(props: { class?: string }) {
   const c = chartColors;
   const bins = createMemo(() => {
     const sum = new Float64Array(LATENCY_BIN_COUNT);
@@ -245,7 +241,7 @@ export function Pm2LatencyDistribution(props: { class?: string; title?: JSX.Elem
     <ChartCard
       testId="pm2-latency-distribution"
       class={props.class}
-      title={props.title ?? "Response time distribution"}
+      title="Response time distribution"
       meta={`${formatNum(total())} requests`}
     >
       <LatencyHistogram bins={bins()} color={c().accent.pm2} unit="requests" height={232} />
@@ -276,11 +272,7 @@ function topBy<T>(rows: readonly T[], k: number, value: (row: T) => number): T[]
 }
 
 /** The endpoints that cost the most time, are slowest, or fail most; rows open the inspector. */
-export function Pm2TopEndpoints(props: {
-  onSelect: (key: string) => void;
-  class?: string;
-  title?: JSX.Element;
-}) {
+export function Pm2TopEndpoints(props: { onSelect: (key: string) => void; class?: string }) {
   const c = chartColors;
   const [by, setBy] = createSignal<RankBy>("time");
   const items = createMemo((): RankedItem[] => {
@@ -325,7 +317,7 @@ export function Pm2TopEndpoints(props: {
     <ChartCard
       testId="pm2-top-endpoints"
       class={props.class}
-      title={props.title ?? "Top endpoints"}
+      title="Top endpoints"
       controls={
         <ChartTabs
           label="Rank endpoints by"
@@ -362,7 +354,7 @@ export function Pm2TopEndpoints(props: {
 type HeatBy = "count" | "errors" | "p95";
 
 /** Day × hour of day; only shown when the log spans more than one day. */
-export function Pm2Heatmap(props: { class?: string; title?: JSX.Element }) {
+export function Pm2Heatmap(props: { class?: string }) {
   const c = chartColors;
   const days = pm2Days;
   const [by, setBy] = createSignal<HeatBy>("count");
@@ -385,7 +377,7 @@ export function Pm2Heatmap(props: { class?: string; title?: JSX.Element }) {
     <ChartCard
       testId="pm2-heatmap"
       class={props.class}
-      title={props.title ?? "Day × hour"}
+      title="Day × hour"
       controls={
         <ChartTabs
           label="Shade cells by"
@@ -447,42 +439,36 @@ function TabbedChart(props: {
     const p = picked();
     return p && props.tabs.some((t) => t.value === p) ? p : props.tabs[0]!.value;
   };
-  let card: HTMLDivElement | undefined;
-  // Each tab is its own card, so switching rebuilds the strip; keep keyboard focus on it.
-  // Only for keyboard use: refocusing after a mouse click would draw a focus ring.
-  const pick = (value: ChartTab) => {
-    const hadFocus = card?.querySelector(":focus-visible") != null;
-    setPicked(value);
-    flush();
-    if (hadFocus) card?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus();
-  };
-  const strip = () => (
-    <ChartTabs label={props.label} mode="pm2" value={tab()} onChange={pick} options={props.tabs} />
-  );
   return (
-    <div
-      ref={(el) => {
-        card = el;
-      }}
+    <TabbedCard
+      tabs={
+        <ChartTabs
+          label={props.label}
+          mode="pm2"
+          value={tab()}
+          onChange={setPicked}
+          options={props.tabs}
+        />
+      }
     >
       <Switch>
         <Match when={tab() === "requests"}>
-          <Pm2TrafficChart metric="requests" title={strip()} />
+          <Pm2TrafficChart metric="requests" />
         </Match>
         <Match when={tab() === "latency"}>
-          <Pm2TrafficChart metric="latency" title={strip()} />
+          <Pm2TrafficChart metric="latency" />
         </Match>
         <Match when={tab() === "distribution"}>
-          <Pm2LatencyDistribution title={strip()} />
+          <Pm2LatencyDistribution />
         </Match>
         <Match when={tab() === "top"}>
-          <Pm2TopEndpoints title={strip()} onSelect={props.onSelect} />
+          <Pm2TopEndpoints onSelect={props.onSelect} />
         </Match>
         <Match when={tab() === "heatmap"}>
-          <Pm2Heatmap title={strip()} />
+          <Pm2Heatmap />
         </Match>
       </Switch>
-    </div>
+    </TabbedCard>
   );
 }
 

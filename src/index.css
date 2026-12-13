@@ -102,6 +102,175 @@
   --color-border: #e2e8f0;
   --color-ink: #0f172a;
   --color-muted: #64748b;
+
+  /* Motion. What appears fades in over 150-200 ms, and panels leave in 120-150 ms. Nothing waits for an
+     animation: content works from its first frame. Data does not move: sorting, filtering and
+     hovering are instant. */
+  --ease-swift: cubic-bezier(0.2, 0, 0, 1);
+  --animate-fade: fade-in 150ms var(--ease-swift);
+  --animate-rise: rise-in 200ms var(--ease-swift);
+  --animate-pop: pop-in 150ms var(--ease-swift);
+  /* For loading notes: unseen when the wait is short. */
+  --animate-late: fade-in 150ms 150ms var(--ease-swift) backwards;
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+  /* Starts part-way, so a whole page changing never blinks to blank. */
+  @keyframes rise-in {
+    from {
+      opacity: 0.3;
+      translate: 0 6px;
+    }
+  }
+  @keyframes pop-in {
+    from {
+      opacity: 0;
+      scale: 0.94;
+    }
+  }
+}
+
+/* Each block of a page as it appears: a mode being opened, or the picked view being added. Set on
+   the blocks, because moving the page itself would also move the fixed drawer inside it. */
+@utility rise-children {
+  & > * {
+    animation: var(--animate-rise);
+  }
+}
+
+/* Panels over the page. Their exits play inside a closing Presence. */
+@utility panel-scrim {
+  animation: fade-in 150ms var(--ease-swift);
+  [data-closing] & {
+    animation: fade-out 120ms ease-out forwards;
+  }
+}
+@utility panel-dialog {
+  animation: dialog-in 200ms var(--ease-swift);
+  [data-closing] & {
+    animation: dialog-out 120ms ease-out forwards;
+  }
+}
+@utility panel-drawer {
+  animation: drawer-in 220ms var(--ease-swift);
+  [data-closing] & {
+    animation: drawer-out 150ms ease-in forwards;
+  }
+}
+@utility panel-toast {
+  animation: toast-in 200ms var(--ease-swift);
+  [data-closing] & {
+    animation: toast-out 120ms ease-out forwards;
+  }
+}
+@keyframes fade-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes dialog-in {
+  from {
+    scale: 0.97;
+    translate: 0 8px;
+  }
+}
+@keyframes dialog-out {
+  to {
+    scale: 0.98;
+  }
+}
+/* Slides without fading: a see-through drawer would mix its text with the table's. */
+@keyframes drawer-in {
+  from {
+    translate: 100% 0;
+  }
+}
+@keyframes drawer-out {
+  to {
+    translate: 100% 0;
+  }
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    translate: 0 12px;
+  }
+}
+@keyframes toast-out {
+  to {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+
+/* The highlight behind the picked button of a group, which slides to the next pick. The group
+   sets its look with before:* classes. */
+@utility slide-highlight {
+  position: relative;
+  isolation: isolate;
+  anchor-scope: --picked;
+  & :is([aria-pressed="true"], [aria-current="page"]) {
+    anchor-name: --picked;
+  }
+  &::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: anchor(--picked top) anchor(--picked right) anchor(--picked bottom) anchor(--picked left);
+    transition: inset 180ms var(--ease-swift);
+  }
+  @supports not (anchor-scope: --picked) {
+    &::before {
+      display: none;
+    }
+    & :is([aria-pressed="true"], [aria-current="page"]) {
+      background: color-mix(in srgb, currentColor 12%, transparent);
+    }
+  }
+}
+
+/* A <details> that opens to its full height, and a menu that fades. */
+@utility disclosure {
+  interpolate-size: allow-keywords;
+  &::details-content {
+    height: 0;
+    overflow: clip;
+    opacity: 0;
+    transition:
+      height 180ms var(--ease-swift),
+      opacity 180ms var(--ease-swift),
+      content-visibility 180ms allow-discrete;
+  }
+  &[open]::details-content {
+    height: auto;
+    opacity: 1;
+  }
+}
+@utility menu {
+  &::details-content {
+    opacity: 0;
+    transition:
+      opacity 100ms ease-out,
+      content-visibility 100ms allow-discrete;
+  }
+  &[open]::details-content {
+    opacity: 1;
+  }
+  &:not([open])::details-content {
+    pointer-events: none;
+  }
+}
+
+/* The light and dark themes cross-fade as one picture, without each button's own colour change. */
+html:active-view-transition *,
+html:active-view-transition *::before {
+  transition: none !important;
+}
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 180ms;
 }
 
 html {
@@ -185,6 +354,17 @@ select {
     border-radius: 12px;
     background: #ffffff;
     box-shadow: 0 10px 15px -3px rgb(15 23 42 / 0.08);
+    opacity: 0;
+    transition:
+      opacity 100ms ease-out,
+      display 100ms allow-discrete,
+      overlay 100ms allow-discrete;
+  }
+  select:open::picker(select) {
+    opacity: 1;
+    @starting-style {
+      opacity: 0;
+    }
   }
   html.dark ::picker(select) {
     border-color: #334155;
@@ -243,7 +423,17 @@ html.dark ::-webkit-scrollbar-thumb {
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+  ::details-content,
+  ::picker(select) {
+    transition-duration: 0.01ms !important;
+  }
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
   }
 }

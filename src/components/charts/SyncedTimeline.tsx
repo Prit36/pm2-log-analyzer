@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { ariaBool } from "../../utils/aria";
 import { cn } from "../../utils/cn";
 import {
@@ -102,6 +102,13 @@ export function SyncedTimeline(props: {
   const size = createSize();
   const [hover, setHover] = createSignal<number | null>(null);
   const [hidden, setHidden] = createSignal<ReadonlySet<string>>(new Set());
+  // New data rebuilds a panel without a fade; only another measure in its place fades in.
+  const shownIds: string[] = [];
+  const isSwap = (id: string, index: number) => {
+    const last = shownIds[index];
+    shownIds[index] = id;
+    return last !== undefined && last !== id;
+  };
   const plotWidth = () => Math.max(0, size.width() - Y_WIDTH - CHART_MARGIN.right);
   const slots = createMemo(() => band(props.data.length, plotWidth(), BAR_GAP, MAX_BAR));
   const title = () => {
@@ -159,6 +166,7 @@ export function SyncedTimeline(props: {
             panel={panel}
             data={props.data}
             last={index() === props.panels.length - 1}
+            fade={isSwap(panel.id, untrack(index))}
             width={size.width()}
             plotWidth={plotWidth()}
             slots={slots()}
@@ -181,6 +189,7 @@ function PanelView(props: {
   panel: TimelinePanel;
   data: TimelinePoint[];
   last: boolean;
+  fade: boolean;
   width: number;
   plotWidth: number;
   slots: ReturnType<typeof band>;
@@ -371,7 +380,7 @@ function PanelView(props: {
   const svgHeight = () => props.panel.height + (props.last ? X_AXIS_HEIGHT : 0);
 
   return (
-    <div data-testid={`timeline-${props.panel.id}`}>
+    <div data-testid={`timeline-${props.panel.id}`} class={props.fade ? "animate-fade" : undefined}>
       <div class="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1 pr-1 pl-1.5 text-xs">
         <span class="font-semibold text-slate-700 dark:text-slate-200">{props.panel.label}</span>
         <Show when={isBars() && props.panel.totalLabel}>
@@ -391,7 +400,7 @@ function PanelView(props: {
                 title={shown() ? `Hide ${s.label}` : `Show ${s.label}`}
                 onClick={() => props.onToggle(s)}
                 class={cn(
-                  "flex items-center gap-1.5 rounded-md px-1 py-0.5 hover:bg-slate-100 dark:hover:bg-slate-800",
+                  "flex items-center gap-1.5 rounded-md px-1 py-0.5 transition hover:bg-slate-100 dark:hover:bg-slate-800",
                   !shown() && "opacity-45",
                 )}
               >

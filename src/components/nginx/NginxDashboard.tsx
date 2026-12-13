@@ -24,7 +24,7 @@ const ClientsView = lazy(() => import("./NginxClients"));
 export default function NginxDashboard(props: { result: NginxResult }) {
   const view = () => nginxState.activeView;
   return (
-    <div class="mx-auto flex w-full max-w-[1600px] flex-col gap-3 px-3 pb-8 lg:px-6">
+    <div class="rise-children mx-auto flex w-full max-w-[1600px] flex-col gap-3 px-3 pb-8 lg:px-6">
       <PageHeader mode="nginx" title={NGINX_VIEW_INFO[view()].label} />
       <NginxViewTabs />
       <NginxKpiRow result={props.result} />
@@ -40,7 +40,13 @@ export default function NginxDashboard(props: { result: NginxResult }) {
           <TrafficView result={props.result} />
         </Match>
         <Match when={view() === "clients"}>
-          <Loading fallback={<EmptyNote>Loading clients…</EmptyNote>}>
+          <Loading
+            fallback={
+              <div class="animate-late">
+                <EmptyNote>Loading clients…</EmptyNote>
+              </div>
+            }
+          >
             <ClientsView result={props.result} />
           </Loading>
         </Match>
@@ -70,7 +76,7 @@ function UnreadLines(props: { result: NginxResult }) {
     <Show when={parts().length > 0}>
       <details
         class={cn(
-          "group rounded-xl border",
+          "disclosure group rounded-xl border",
           warn()
             ? "border-amber-200 bg-amber-50/60 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/20 dark:text-amber-300"
             : "border-slate-200 bg-white text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300",

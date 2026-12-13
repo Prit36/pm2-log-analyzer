@@ -139,9 +139,12 @@ export const analysisStore = createStore<AnalysisState>(
     pasteOpen: false,
 
     toggleTheme: () => {
-      const next = get().theme === "light" ? "dark" : "light";
-      document.documentElement.classList.toggle("dark", next === "dark");
-      set({ theme: next });
+      const apply = () => get().setTheme(get().theme === "light" ? "dark" : "light");
+      // Cross-fades the window (see index.css); older browsers switch at once.
+      // Toggling again cuts the fade short, which rejects `ready`.
+      if ("startViewTransition" in document)
+        document.startViewTransition(apply).ready.catch(() => {});
+      else apply();
     },
     setTheme: (theme) => {
       document.documentElement.classList.toggle("dark", theme === "dark");

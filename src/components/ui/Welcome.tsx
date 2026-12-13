@@ -1,13 +1,13 @@
-import { Show } from "solid-js";
+import { onSettled, Show } from "solid-js";
 import ClipboardPaste from "@lucide/solid/icons/clipboard-paste";
 import FolderOpen from "@lucide/solid/icons/folder-open";
-import { appModeState, type AppMode } from "../../store/appModeStore";
+import type { AppMode } from "../../store/appModeStore";
 import { analysisState } from "../../store/analysisStore";
 import { mongoState } from "../../store/mongoStore";
 import { nginxState } from "../../store/nginxStore";
 import { cn } from "../../utils/cn";
 import { FileSheets } from "./FileSheets";
-import { MODE_THEME } from "./theme";
+import { MODE_THEME, type ModeTheme } from "./theme";
 import { ghostButtonClass, solidButtonBase } from "./primitives";
 import { cancelParse, chooseFiles, openPaste } from "../shell/actions";
 import { anyLoaded, ModeTabs } from "../shell/Overlays";
@@ -15,25 +15,38 @@ import { Brand } from "../shell/Sidebar";
 
 const STATE = { pm2: analysisState, mongo: mongoState, nginx: nginxState } as const;
 
+const TITLES = {
+  pm2: "PM2 API logs",
+  mongo: "MongoDB slow queries",
+  nginx: "Nginx access logs",
+} satisfies Record<AppMode, string>;
+
+/** Nothing fades in at launch, so the first paint shows the whole page. */
+let launched = false;
+
 /** Idle and parsing share these boxes, so a load never moves the card. */
 const DROP_AREA = "flex h-60 w-full flex-col items-center justify-center rounded-xl border";
 const FOOTER = "flex h-12 items-center gap-1 px-1 pt-2";
 
 /** A flat pill; it lifts when the drop area is hovered. */
 const BROWSE =
-  "mt-4 h-10 rounded-full px-6 text-sm transition duration-200 ease-out group-hover:-translate-y-px group-active:translate-y-0 group-active:scale-[0.98] motion-reduce:transition-none";
+  "mt-4 h-10 rounded-full px-6 text-sm duration-200 group-hover:-translate-y-px group-active:translate-y-0 group-active:scale-[0.98]";
 
 /** Start page: app name and log type tabs above one centred upload card. */
-export function Welcome(props: { mode: AppMode; title: string }) {
-  const mode = props.mode;
-  const theme = MODE_THEME[mode];
-  const progress = () => STATE[mode].progress;
+export function Welcome(props: { mode: AppMode }) {
+  const theme = () => MODE_THEME[props.mode];
+  const progress = () => STATE[props.mode].progress;
+  // Read once: the classes below are worked out again whenever the mode changes.
+  const enter = launched ? "animate-rise" : "";
+  onSettled(() => {
+    launched = true;
+  });
   return (
     <div class="flex min-h-full flex-col items-center justify-center px-4 pt-6 pb-[12vh]">
-      <div class="w-full max-w-2xl">
-        <h1 class="sr-only">{props.title}</h1>
-        {/* Only the visible start page has them, so their test ids stay unique. */}
-        <Show when={!anyLoaded() && appModeState.mode === mode}>
+      <div class={cn("w-full max-w-2xl", enter)}>
+        <h1 class="sr-only">{TITLES[props.mode]}</h1>
+        {/* Once a log is loaded the sidebar has them. */}
+        <Show when={!anyLoaded()}>
           <div class="mb-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-4">
             <div class="flex items-center gap-2.5 pl-1">
               <Brand />
@@ -46,7 +59,7 @@ export function Welcome(props: { mode: AppMode; title: string }) {
         </Show>
         <div class="rounded-2xl border border-slate-200 bg-white p-2 shadow-sm dark:border-slate-800 dark:bg-slate-900">
           <Show
-            when={STATE[mode].isParsing}
+            when={STATE[props.mode].isParsing}
             fallback={
               <>
                 <button
@@ -57,11 +70,7 @@ export function Welcome(props: { mode: AppMode; title: string }) {
                     "group border-dashed border-slate-300 bg-slate-50 transition-colors hover:border-slate-400 hover:bg-slate-100/70 dark:border-slate-700 dark:bg-slate-950/40 dark:hover:border-slate-600 dark:hover:bg-slate-950/70",
                   )}
                 >
-                  <FileSheets theme={theme} />
-                  <span class="mt-5 text-lg font-semibold tracking-tight text-slate-900 dark:text-white">
-                    Drop log files here
-                  </span>
-                  <span class={cn(solidButtonBase, theme.solid, BROWSE)}>Browse files</span>
+                  <DropHint theme={theme()} />
                 </button>
                 <div class={FOOTER}>
                   <button
@@ -90,19 +99,26 @@ export function Welcome(props: { mode: AppMode; title: string }) {
                 "border-slate-200 bg-slate-50 px-6 dark:border-slate-800 dark:bg-slate-950/40",
               )}
             >
-              <div class="flex w-full max-w-sm items-baseline justify-between text-[15px] font-semibold text-slate-900 dark:text-white">
+              <div class="flex w-full max-w-sm animate-fade items-baseline justify-between text-[15px] font-semibold text-slate-900 dark:text-white">
                 <span class="capitalize">{progress()?.stage ?? "Reading"}…</span>
                 <span class="tabular-nums">{progress()?.percent ?? 0}%</span>
               </div>
-              <div class="mt-3 h-1.5 w-full max-w-sm overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+              <div class="mt-3 h-1.5 w-full max-w-sm animate-fade overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
                 <div
-                  class={cn("h-full rounded-full transition-[width] duration-150", theme.dot)}
+                  class={cn(
+                    "h-full rounded-full transition-[width] duration-150 ease-swift",
+                    theme().dot,
+                  )}
                   style={{ width: `${progress()?.percent ?? 0}%` }}
                 />
               </div>
             </div>
             <div class={cn(FOOTER, "justify-center")}>
-              <button type="button" onClick={() => cancelParse(mode)} class={ghostButtonClass}>
+              <button
+                type="button"
+                onClick={() => cancelParse(props.mode)}
+                class={ghostButtonClass}
+              >
                 Cancel
               </button>
             </div>
@@ -110,5 +126,18 @@ export function Welcome(props: { mode: AppMode; title: string }) {
         </div>
       </div>
     </div>
+  );
+}
+
+function DropHint(props: { theme: ModeTheme }) {
+  const enter = launched ? "animate-fade" : "";
+  return (
+    <span class={cn("flex flex-col items-center", enter)}>
+      <FileSheets theme={props.theme} />
+      <span class="mt-5 text-lg font-semibold tracking-tight text-slate-900 dark:text-white">
+        Drop log files here
+      </span>
+      <span class={cn(solidButtonBase, props.theme.solid, BROWSE)}>Browse files</span>
+    </span>
   );
 }

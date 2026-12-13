@@ -1,7 +1,6 @@
 import { createMemo, createRoot, For, Show } from "solid-js";
 import { Dynamic } from "@solidjs/web";
 import ArrowDown from "@lucide/solid/icons/arrow-down";
-import ArrowUp from "@lucide/solid/icons/arrow-up";
 import ArrowUpDown from "@lucide/solid/icons/arrow-up-down";
 import Copy from "@lucide/solid/icons/copy";
 import type { CronAggregated } from "../parser";
@@ -123,10 +122,12 @@ function CronSortHeader(props: { label: string; colKey: CronSortKey }) {
     >
       <span>{props.label}</span>
       <Dynamic
-        component={active() ? (dir() === "asc" ? ArrowUp : ArrowDown) : ArrowUpDown}
+        component={active() ? ArrowDown : ArrowUpDown}
         class={cn(
-          "shrink-0",
-          active() ? "size-3" : "size-2.5 opacity-0 transition-opacity group-hover:opacity-60",
+          "shrink-0 transition",
+          active()
+            ? ["size-3", dir() === "asc" && "rotate-180"]
+            : "size-2.5 opacity-0 group-hover:opacity-60",
         )}
         aria-hidden="true"
       />

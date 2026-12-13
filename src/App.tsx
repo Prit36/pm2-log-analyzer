@@ -14,6 +14,8 @@ import {
 import { Pm2AppView } from "./components/Pm2AppView";
 import { MongoAppView } from "./components/mongo/MongoAppView";
 import { NginxAppView } from "./components/nginx/NginxAppView";
+import { Presence } from "./components/ui/Presence";
+import { Welcome } from "./components/ui/Welcome";
 
 /**
  * Mounts a mode view the first time it is shown and then only hides it, so switching back is a
@@ -53,20 +55,23 @@ export function App() {
           <MobileBar onMenu={() => setNavOpen(true)} />
         </Show>
         <main id="main" class="min-h-0 flex-1 overflow-y-auto">
-          <KeepAlive mode="pm2">
-            <Pm2AppView />
-          </KeepAlive>
-          <KeepAlive mode="mongo">
-            <MongoAppView />
-          </KeepAlive>
-          <KeepAlive mode="nginx">
-            <NginxAppView />
-          </KeepAlive>
+          {/* One start page for every log type, so its tabs and colours can move between them. */}
+          <Show when={anyLoaded()} fallback={<Welcome mode={appModeState.mode} />}>
+            <KeepAlive mode="pm2">
+              <Pm2AppView />
+            </KeepAlive>
+            <KeepAlive mode="mongo">
+              <MongoAppView />
+            </KeepAlive>
+            <KeepAlive mode="nginx">
+              <NginxAppView />
+            </KeepAlive>
+          </Show>
         </main>
       </div>
-      <Show when={dragging()}>
-        <DropOverlay onDone={() => setDragging(false)} />
-      </Show>
+      <Presence when={dragging()}>
+        {() => <DropOverlay onDone={() => setDragging(false)} />}
+      </Presence>
       <FileInputs />
       <PasteDialog />
       <Toast />

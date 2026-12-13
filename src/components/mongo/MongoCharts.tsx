@@ -1,5 +1,4 @@
 import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
-import type { JSX } from "@solidjs/web";
 import { collectionLabel, formatReads } from "../../mongo/describe";
 import type { MongoMetrics, MongoShape, MongoTimeBucket } from "../../mongo/types";
 import { mongoState, mongoStore } from "../../store/mongoStore";
@@ -20,6 +19,7 @@ import {
   ChartTabs,
   chartColors,
   FloatingTooltip,
+  TabbedCard,
   TooltipCard,
   X_AXIS_HEIGHT,
 } from "../charts/kit";
@@ -226,16 +226,12 @@ export function MongoTimeline(props: {
   );
 }
 
-export function MongoDurations(props: {
-  bins: readonly number[];
-  summary: MongoMetrics;
-  title: JSX.Element;
-}) {
+export function MongoDurations(props: { bins: readonly number[]; summary: MongoMetrics }) {
   const c = chartColors;
   return (
     <ChartCard
       testId="mongo-duration-chart"
-      title={props.title}
+      title="Distribution"
       meta={`${formatNum(props.summary.count)} slow queries`}
     >
       <LatencyHistogram
@@ -256,18 +252,6 @@ export function MongoDurations(props: {
 /** The charts beside the query table: the load over time, then how durations spread. */
 export function MongoChartPanel(props: { class?: string }) {
   const [tab, setTab] = createSignal<"durations" | "map">("durations");
-  const tabs = () => (
-    <ChartTabs
-      label="Query charts"
-      mode="mongo"
-      value={tab()}
-      onChange={setTab}
-      options={[
-        { value: "durations", label: "Distribution" },
-        { value: "map", label: "Runs × duration" },
-      ]}
-    />
-  );
   return (
     <Show when={mongoState.result}>
       {(result) => (
@@ -277,18 +261,29 @@ export function MongoChartPanel(props: { class?: string }) {
             hourly={result().hourly}
             daily={result().daily}
           />
-          <Switch>
-            <Match when={tab() === "durations"}>
-              <MongoDurations
-                title={tabs()}
-                bins={result().durationBins}
-                summary={result().summary}
+          <TabbedCard
+            tabs={
+              <ChartTabs
+                label="Query charts"
+                mode="mongo"
+                value={tab()}
+                onChange={setTab}
+                options={[
+                  { value: "durations", label: "Distribution" },
+                  { value: "map", label: "Runs × duration" },
+                ]}
               />
-            </Match>
-            <Match when={tab() === "map"}>
-              <MongoShapeMap title={tabs()} />
-            </Match>
-          </Switch>
+            }
+          >
+            <Switch>
+              <Match when={tab() === "durations"}>
+                <MongoDurations bins={result().durationBins} summary={result().summary} />
+              </Match>
+              <Match when={tab() === "map"}>
+                <MongoShapeMap />
+              </Match>
+            </Switch>
+          </TabbedCard>
         </div>
       )}
     </Show>
@@ -299,7 +294,7 @@ const MAP_Y_WIDTH = 52;
 const MAP_MARGIN = { ...CHART_MARGIN, right: 16, bottom: 14 };
 
 /** Every query shape placed by how often it ran and how slow it was; area is total time. */
-export function MongoShapeMap(props: { title: JSX.Element }) {
+export function MongoShapeMap() {
   const c = chartColors;
   const size = createSize();
   const [hover, setHover] = createSignal<number | null>(null);
@@ -374,7 +369,7 @@ export function MongoShapeMap(props: { title: JSX.Element }) {
   return (
     <ChartCard
       testId="mongo-pattern-map"
-      title={props.title}
+      title="Runs × duration"
       meta={
         shapes().length > top().length
           ? `top ${formatNum(top().length)} of ${formatNum(shapes().length)} · size = total time`

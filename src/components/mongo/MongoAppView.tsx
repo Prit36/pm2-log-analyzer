@@ -9,10 +9,7 @@ whenIdle(() => void MongoDashboard.preload());
 
 export function MongoAppView() {
   return (
-    <Show
-      when={mongoState.hasData}
-      fallback={<Welcome mode="mongo" title="MongoDB slow queries" />}
-    >
+    <Show when={mongoState.hasData} fallback={<Welcome mode="mongo" />}>
       <Loading>
         <MongoDashboard />
       </Loading>

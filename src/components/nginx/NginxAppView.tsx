@@ -9,7 +9,7 @@ whenIdle(() => void NginxDashboard.preload());
 
 export function NginxAppView() {
   return (
-    <Show when={nginxState.result} fallback={<Welcome mode="nginx" title="Nginx access logs" />}>
+    <Show when={nginxState.result} fallback={<Welcome mode="nginx" />}>
       {(result) => (
         <Loading>
           <NginxDashboard result={result()} />

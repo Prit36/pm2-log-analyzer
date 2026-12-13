@@ -1,7 +1,6 @@
 import { createMemo, createRoot, createSignal, For, Show } from "solid-js";
 import { Dynamic, type JSX } from "@solidjs/web";
 import ArrowDown from "@lucide/solid/icons/arrow-down";
-import ArrowUp from "@lucide/solid/icons/arrow-up";
 import ArrowUpDown from "@lucide/solid/icons/arrow-up-down";
 import type { AppMode } from "../../store/appModeStore";
 import { ariaBool } from "../../utils/aria";
@@ -177,7 +176,7 @@ export function DataTable<T>(props: {
                   }}
                   style={{ "grid-template-columns": grid() }}
                   class={cn(
-                    "grid h-full items-center gap-x-4 border-b border-slate-100 px-4 text-[13px] text-slate-700 tabular-nums focus-visible:outline-offset-[-2px] dark:border-slate-800/70 dark:text-slate-300",
+                    "grid h-full items-center gap-x-4 border-b border-slate-100 px-4 text-[13px] transition-[background-color] text-slate-700 tabular-nums focus-visible:outline-offset-[-2px] dark:border-slate-800/70 dark:text-slate-300",
                     props.onSelect && "cursor-pointer",
                     selected()
                       ? SELECTED[props.mode]
@@ -231,15 +230,20 @@ function HeaderCell<T>(props: {
         aria-sort={active() ? (descending() ? "descending" : "ascending") : "none"}
         onClick={() => props.sort?.toggle(props.column)}
         class={cn(
-          "group flex min-w-0 items-center gap-1 whitespace-nowrap hover:text-slate-900 dark:hover:text-slate-100",
+          "group flex min-w-0 items-center gap-1 whitespace-nowrap transition-colors hover:text-slate-900 dark:hover:text-slate-100",
           props.column.align === "right" && "justify-end",
           active() && props.accent,
         )}
       >
         <span class="truncate">{props.column.label}</span>
         <Dynamic
-          component={active() ? (descending() ? ArrowDown : ArrowUp) : ArrowUpDown}
-          class={cn("size-3 shrink-0", !active() && "hidden opacity-60 group-hover:block")}
+          component={active() ? ArrowDown : ArrowUpDown}
+          class={cn(
+            "size-3 shrink-0",
+            active()
+              ? ["transition-transform", !descending() && "rotate-180"]
+              : "hidden opacity-60 group-hover:block",
+          )}
           aria-hidden="true"
         />
       </button>
