@@ -165,6 +165,17 @@ async function ensureEngine(): Promise<MongoEngine> {
   return engine;
 }
 
+/** Imports fill an engine of their own, so a failed or cancelled one keeps the loaded data. */
+async function newEngine(): Promise<MongoEngine> {
+  await ensureEngine();
+  return new MongoEngine();
+}
+
+function commitEngine(next: MongoEngine) {
+  engine?.free();
+  engine = next;
+}
+
 let cachedWasmU8: Uint8Array | null = null;
 
 function writeIngest(eng: MongoEngine, src: Uint8Array): number {
@@ -192,8 +203,12 @@ function runReaggregate(eng: MongoEngine, f: MongoFilters): MongoAggregationResu
   return mongoResult(JSON.parse(json));
 }
 
-async function streamParseFile(file: File, bytesOffset: number, totalAllBytes: number) {
-  const eng = await ensureEngine();
+async function streamParseFile(
+  file: File,
+  eng: MongoEngine,
+  bytesOffset: number,
+  totalAllBytes: number,
+) {
   const CHUNK_SIZE = 16 * 1024 * 1024; // 16MB streaming chunks
   const QUEUE_DEPTH = 3;
   const pendingReads: Promise<Uint8Array>[] = [];
@@ -315,7 +330,7 @@ async function parseFileSharded(
 ) {
   const n = shardCountFor(file.size);
   if (n === 1) {
-    await streamParseFile(file, bytesOffset, totalAllBytes);
+    await streamParseFile(file, eng, bytesOffset, totalAllBytes);
     return;
   }
 
@@ -398,6 +413,7 @@ type StreamSource = {
  */
 let streamSession: {
   epoch: number;
+  engine: MongoEngine;
   sources: Map<number, StreamSource>;
   queue: {
     range: StreamRange;
@@ -491,11 +507,10 @@ async function startStreamPool(session: NonNullable<typeof streamSession>) {
 async function startMongoStreams() {
   isCancelled = false;
   streamFailure = null;
-  const eng = await ensureEngine();
-  eng.clear();
+  const engine = await newEngine();
   terminateShardPool();
   epoch++;
-  streamSession = { epoch, sources: new Map(), queue: [], idle: [], poolStarted: false };
+  streamSession = { epoch, engine, sources: new Map(), queue: [], idle: [], poolStarted: false };
 }
 
 async function handleStreamMessage(msg: StreamMessage): Promise<void> {
@@ -570,7 +585,7 @@ async function handleStreamMessage(msg: StreamMessage): Promise<void> {
   if (msg.type === "STREAMS_FINISH") {
     const t0 = performance.now();
     currentFilters = msg.payload.filters;
-    const eng = await ensureEngine();
+    const eng = session.engine;
     const sources = [...session.sources.values()].sort((a, b) => {
       for (let i = 0; i < Math.min(a.order.length, b.order.length); i++) {
         if (a.order[i] !== b.order[i]) return a.order[i]! - b.order[i]!;
@@ -594,6 +609,7 @@ async function handleStreamMessage(msg: StreamMessage): Promise<void> {
     streamSession = null;
     terminateShardPool();
     if (isCancelled) return;
+    commitEngine(eng);
     const result = runReaggregate(eng, currentFilters);
     self.postMessage({ type: "RESULT", payload: result } satisfies MongoWorkerResponse);
     self.postMessage({
@@ -626,15 +642,27 @@ self.onmessage = async (e: MessageEvent<MongoWorkerMessage>) => {
       .catch((err: Error) => {
         if (streamSession) streamFailure = err.message;
         streamSession = null;
-        terminateShardPool();
-        self.postMessage({
-          type: "ERROR",
-          payload: { message: err instanceof Error ? err.message : String(err) },
-        } satisfies MongoWorkerResponse);
+        reportFailure(err);
       });
     return;
   }
 
+  try {
+    await handleMessage(msg);
+  } catch (err) {
+    reportFailure(err);
+  }
+};
+
+function reportFailure(err: unknown) {
+  terminateShardPool();
+  self.postMessage({
+    type: "ERROR",
+    payload: { message: err instanceof Error ? err.message : String(err) },
+  } satisfies MongoWorkerResponse);
+}
+
+async function handleMessage(msg: Exclude<MongoWorkerMessage, StreamMessage>): Promise<void> {
   if (msg.type === "CANCEL") {
     isCancelled = true;
     epoch++;
@@ -697,8 +725,7 @@ self.onmessage = async (e: MessageEvent<MongoWorkerMessage>) => {
   if (msg.type === "PARSE_FILE" || msg.type === "PARSE_FILES") {
     isCancelled = false;
     currentFilters = msg.payload.filters;
-    const eng = await ensureEngine();
-    eng.clear();
+    const eng = await newEngine();
 
     const t0 = performance.now();
     const files = msg.type === "PARSE_FILE" ? [msg.payload.file] : msg.payload.files;
@@ -714,6 +741,7 @@ self.onmessage = async (e: MessageEvent<MongoWorkerMessage>) => {
 
     if (isCancelled) return;
 
+    commitEngine(eng);
     const result = runReaggregate(eng, currentFilters);
 
     self.postMessage({ type: "RESULT", payload: result } satisfies MongoWorkerResponse);
@@ -749,4 +777,4 @@ self.onmessage = async (e: MessageEvent<MongoWorkerMessage>) => {
     } satisfies MongoWorkerResponse);
     return;
   }
-};
+}
