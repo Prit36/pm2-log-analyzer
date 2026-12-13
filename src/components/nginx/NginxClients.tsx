@@ -5,8 +5,10 @@ import RotateCcw from "@lucide/solid/icons/rotate-ccw";
 import { ipInfoState, retryIpLookup } from "../../nginx/ipLookup";
 import type { NginxResult } from "../../nginx/types";
 import { nginxStore } from "../../store/nginxStore";
+import { preferencesState } from "../../store/preferencesStore";
 import { cn } from "../../utils/cn";
 import { formatNum } from "../../utils/format";
+import { openPreferences } from "../shell/Preferences";
 import { DataTable, type Column } from "../ui/DataTable";
 import { Panel, Segmented } from "../ui/primitives";
 import { MODE_THEME } from "../ui/theme";
@@ -200,6 +202,18 @@ function LookupStatus(props: { result: NginxResult }) {
           </span>
         }
       >
+        <Match when={!preferencesState.ipLookup}>
+          <span class="flex items-center gap-2">
+            Location lookup is off
+            <button
+              type="button"
+              onClick={openPreferences}
+              class={cn("font-medium hover:underline", MODE_THEME.nginx.text)}
+            >
+              Preferences
+            </button>
+          </span>
+        </Match>
         <Match when={ipInfoState.error}>
           {(error) => (
             <span class="flex flex-wrap items-center gap-x-2 text-amber-700 dark:text-amber-400">

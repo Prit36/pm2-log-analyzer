@@ -25,10 +25,11 @@ import {
 } from "../../nginx/types";
 import { agentKindLabel, parseUserAgent, type AgentKind } from "../../nginx/userAgent";
 import { nginxState, type NginxSelection } from "../../store/nginxStore";
+import { preferencesState } from "../../store/preferencesStore";
 import { cn } from "../../utils/cn";
+import { formatMoment } from "../../utils/dateTime";
 import { formatBytes, formatDuration, formatNum } from "../../utils/format";
 import { share } from "../charts/kit";
-import { formatMoment } from "../charts/time";
 import { BarCell, createSortedRows, shared, type Column, type SortedRows } from "../ui/DataTable";
 import { EndpointLabel, StatusTag } from "./NginxTags";
 
@@ -250,7 +251,7 @@ export const errorColumns: Column<NginxErrorGroup>[] = [
   {
     id: "last",
     label: "Last seen",
-    width: "124px",
+    width: "140px",
     align: "right",
     sort: (row) => row.last,
     render: (row) => formatMoment(row.last),
@@ -339,7 +340,10 @@ const PLACES = { private: "Private network", invalid: "Not an address" };
 
 /** Where an address is, once it has been looked up. */
 export function placeName(info: IpInfo | undefined): string {
-  if (!info) return ipInfoState.loading > 0 ? "Looking up…" : "Unknown";
+  if (!info) {
+    if (!preferencesState.ipLookup) return "Lookup off";
+    return ipInfoState.loading > 0 ? "Looking up…" : "Unknown";
+  }
   if (info.kind !== "public") return PLACES[info.kind];
   return info.country ? countryName(info.country) : "Unknown";
 }

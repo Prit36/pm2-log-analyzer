@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { formatCompact, formatMs, formatNum } from "../../utils/format";
+import { formatCountAxisTick, formatMs, formatNum } from "../../utils/format";
 import { binLabel, binOf, LATENCY_BIN_COUNT, LATENCY_BIN_EDGES_MS } from "../../utils/latencyBins";
 import {
   CHART_MARGIN,
@@ -106,7 +106,7 @@ export function LatencyHistogram(props: {
       const k = binOf(m.ms) - first;
       return k >= 0 && k < rows.length ? Y_WIDTH + slots.center(k) : null;
     });
-    return { slots, ticks, y, bars, labels, lines };
+    return { slots, ticks, top, y, bars, labels, lines };
   });
 
   const tip = createMemo(() => {
@@ -173,7 +173,7 @@ export function LatencyHistogram(props: {
                         font-size="11"
                         fill={c().tick}
                       >
-                        {formatCompact(v)}
+                        {formatCountAxisTick(v, geometry().top)}
                       </text>
                     </>
                   )}

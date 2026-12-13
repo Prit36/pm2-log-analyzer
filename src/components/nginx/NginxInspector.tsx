@@ -22,11 +22,11 @@ import type {
 } from "../../nginx/types";
 import { nginxState, nginxStore, type NginxSelection } from "../../store/nginxStore";
 import { cn } from "../../utils/cn";
+import { formatClock, formatDay, formatMoment } from "../../utils/dateTime";
 import { formatBytes, formatNum } from "../../utils/format";
 import { copyText } from "../ApiTable";
 import { LatencyHistogram } from "../charts/Histogram";
 import { ChartEmpty, chartColors, ChartTabs, share } from "../charts/kit";
-import { formatClock, formatDay, formatMoment } from "../charts/time";
 import {
   BreakdownList,
   CopyButton,

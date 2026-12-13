@@ -7,6 +7,7 @@ import type {
 import type { NginxFilters, NginxQuery, NginxResult } from "../nginx/types";
 import type { NginxSelection, NginxSource } from "../store/nginxStore";
 import { nginxStore } from "../store/nginxStore";
+import { formatNum } from "../utils/format";
 import { isDesktop } from "../utils/platform";
 import { whenIdle } from "../utils/idle";
 import { createLatest } from "../utils/latest";
@@ -176,7 +177,7 @@ async function completeImport(
     endpointCount: result.endpointCount,
     reaggTimes: [],
   };
-  showToast(`Parsed ${result.summary.count.toLocaleString()} Nginx requests in ${ms}ms`);
+  showToast(`Parsed ${formatNum(result.summary.count)} Nginx requests in ${ms}ms`);
   if (JSON.stringify(filters) !== JSON.stringify(nginxStore.getState().filters))
     await reaggregateNginx();
 }

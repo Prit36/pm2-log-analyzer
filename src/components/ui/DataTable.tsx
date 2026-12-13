@@ -6,7 +6,7 @@ import type { AppMode } from "../../store/appModeStore";
 import { ariaBool } from "../../utils/aria";
 import { cn } from "../../utils/cn";
 import { EmptyNote } from "./primitives";
-import { MODE_THEME } from "./theme";
+import { MODE_THEME, rowPx } from "./theme";
 import { VirtualList, type VirtualListApi } from "./VirtualList";
 
 export type Column<T> = {
@@ -104,8 +104,9 @@ export function DataTable<T>(props: {
   testId?: string;
 }) {
   let list: VirtualListApi | undefined;
-  const rowHeight = () => props.rowHeight ?? 40;
-  const maxRows = () => props.maxRows ?? 14;
+  const rowHeight = () => rowPx(props.rowHeight ?? 40);
+  const maxHeight = () => (props.maxRows ?? 14) * (props.rowHeight ?? 40);
+  const height = () => props.rows.length * rowHeight();
   const grid = () => props.columns.map((column) => column.width).join(" ");
 
   const onKeyDown = (e: KeyboardEvent & { currentTarget: HTMLDivElement }) => {
@@ -141,7 +142,7 @@ export function DataTable<T>(props: {
             class={cn(
               "grid h-9 items-center gap-x-4 border-b border-slate-200 bg-slate-50 pr-4 pl-4 text-xs font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-950/50 dark:text-slate-400",
               // The width of the rows' scrollbar, so the columns line up.
-              props.rows.length > maxRows() && "pr-6",
+              height() > maxHeight() && "pr-6",
             )}
           >
             <For each={props.columns}>
@@ -157,7 +158,7 @@ export function DataTable<T>(props: {
           <VirtualList
             items={props.rows}
             rowHeight={rowHeight()}
-            height={Math.min(maxRows(), props.rows.length) * rowHeight()}
+            height={Math.min(maxHeight(), height())}
             api={(api) => {
               list = api;
             }}

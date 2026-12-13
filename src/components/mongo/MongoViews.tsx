@@ -3,10 +3,11 @@ import { filterMongo } from "../../hooks/useMongoParserWorker";
 import { clientLabel } from "../../mongo/describe";
 import type { MongoDriver, MongoOperation, MongoOrder } from "../../mongo/types";
 import { mongoState, mongoStore } from "../../store/mongoStore";
+import { formatMoment } from "../../utils/dateTime";
 import { formatCountAxisTick, formatDuration, formatNum } from "../../utils/format";
 import { ChartCard, ChartTabs, chartColors } from "../charts/kit";
 import { SyncedTimeline } from "../charts/SyncedTimeline";
-import { fillGaps, formatMoment, HOUR_MS } from "../charts/time";
+import { fillGaps, HOUR_MS } from "../charts/time";
 import { DataTable, type Column } from "../ui/DataTable";
 import { Panel, Segmented, StatGrid } from "../ui/primitives";
 import { MODE_THEME } from "../ui/theme";
@@ -151,7 +152,7 @@ const operationColumns: Column<MongoOperation>[] = [
     width: "minmax(0,1fr)",
     render: (row) => <QueryLine op={row.op} ns={row.ns} issues={row.issues} />,
   },
-  { id: "at", label: "Time", width: "120px", render: (row) => formatMoment(row.at) },
+  { id: "at", label: "Time", width: "140px", render: (row) => formatMoment(row.at) },
   {
     id: "duration",
     label: "Duration",

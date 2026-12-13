@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, isPending, Loading, Show } from "solid-js";
 import type { AggregatedEndpoint } from "../parser";
-import { formatDuration, formatMs, formatNum } from "../utils/format";
+import { formatDuration, formatMs, formatMsTick, formatNum } from "../utils/format";
 import { binOf, LATENCY_BIN_COUNT } from "../utils/latencyBins";
 import { cn } from "../utils/cn";
 import { copyText, errorRate, filteredApi, formatRate, sortedApi } from "./ApiTable";
@@ -19,10 +19,25 @@ import { pm2Days, Pm2Timeline } from "./Pm2Charts";
 
 /** Response-time bands on bin edges, so each share is exact rather than estimated. */
 const BANDS = [
-  { label: "Under 250ms", from: 0, to: binOf(250), class: "bg-emerald-500" },
-  { label: "250ms – 1s", from: binOf(250), to: binOf(1000), class: "bg-blue-500" },
-  { label: "1s – 5s", from: binOf(1000), to: binOf(5000), class: "bg-amber-500" },
-  { label: "5s and over", from: binOf(5000), to: LATENCY_BIN_COUNT, class: "bg-rose-500" },
+  { label: () => `Under ${formatMsTick(250)}`, from: 0, to: binOf(250), class: "bg-emerald-500" },
+  {
+    label: () => `${formatMsTick(250)} – ${formatMsTick(1000)}`,
+    from: binOf(250),
+    to: binOf(1000),
+    class: "bg-blue-500",
+  },
+  {
+    label: () => `${formatMsTick(1000)} – ${formatMsTick(5000)}`,
+    from: binOf(1000),
+    to: binOf(5000),
+    class: "bg-amber-500",
+  },
+  {
+    label: () => `${formatMsTick(5000)} and over`,
+    from: binOf(5000),
+    to: LATENCY_BIN_COUNT,
+    class: "bg-rose-500",
+  },
 ];
 
 /** 1-based rank of `value` among `rows` (largest first); ties share the better rank. */
@@ -298,7 +313,7 @@ export function EndpointInspector(props: {
                   )}
                 >
                   <span class={cn("size-2 shrink-0 rounded-sm", band.class)} aria-hidden="true" />
-                  <span class="flex-1 text-slate-600 dark:text-slate-300">{band.label}</span>
+                  <span class="flex-1 text-slate-600 dark:text-slate-300">{band.label()}</span>
                   <span class="font-mono-data text-slate-500 tabular-nums dark:text-slate-400">
                     {formatNum(band.count)}
                   </span>

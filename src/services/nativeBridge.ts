@@ -1,7 +1,7 @@
 import { ARCHIVE_EXTENSIONS } from "../utils/archiveFormats";
 import { invoke, listenProgress, onPathsDropped } from "./desktop";
 import { isDesktop } from "../utils/platform";
-import { unreadMessage } from "../utils/format";
+import { formatNum, unreadMessage } from "../utils/format";
 import { LATENCY_BIN_COUNT } from "../utils/latencyBins";
 import type { AggregatedResult, EndpointTimeline } from "../parser/types";
 import { analysisStore, workerParseOptions } from "../store/analysisStore";
@@ -200,7 +200,7 @@ export async function parseNginxTextNative(text: string): Promise<void> {
       reaggTimes: [],
     };
     showNginxToast(
-      `UI ready in ${sec(readyMs)} · ${(result?.summary.count ?? 0).toLocaleString()} Nginx requests`,
+      `UI ready in ${sec(readyMs)} · ${formatNum(result?.summary.count ?? 0)} Nginx requests`,
     );
   } catch (error) {
     if (seq !== nginxRequestSeq) return;
@@ -559,7 +559,7 @@ export async function handleNativePathsUpload(
     const nativeMs = res.parse_wall_ms;
     if (res.nginx && nginxResult && nginxSeq === nginxRequestSeq) {
       showNginxToast(
-        `UI ready in ${sec(readyMs)} · ${nginxResult.summary.count.toLocaleString()} Nginx requests (native ${sec(res.nginx.parse_wall_ms)})`,
+        `UI ready in ${sec(readyMs)} · ${formatNum(nginxResult.summary.count)} Nginx requests (native ${sec(res.nginx.parse_wall_ms)})`,
       );
     }
 
@@ -568,16 +568,16 @@ export async function handleNativePathsUpload(
     );
 
     if (res.pm2 && res.mongo) {
-      const msg = `UI ready in ${sec(readyMs)} · ${pm2Matched.toLocaleString()} requests + ${mongoTotalLines.toLocaleString()} MongoDB lines (both tabs populated)`;
+      const msg = `UI ready in ${sec(readyMs)} · ${formatNum(pm2Matched)} requests + ${formatNum(mongoTotalLines)} MongoDB lines (both tabs populated)`;
       showPm2Toast(msg);
       showMongoToast(msg);
     } else if (res.mongo) {
       showMongoToast(
-        `UI ready in ${sec(readyMs)} · ${mongoTotalLines.toLocaleString()} lines (${mongoSlowQueries.toLocaleString()} slow, native ${sec(mongoWallMs)})`,
+        `UI ready in ${sec(readyMs)} · ${formatNum(mongoTotalLines)} lines (${formatNum(mongoSlowQueries)} slow, native ${sec(mongoWallMs)})`,
       );
     } else if (res.pm2) {
       showPm2Toast(
-        `UI ready in ${sec(readyMs)} · ${pm2Matched.toLocaleString()} requests (native ${sec(pm2WallMs)})`,
+        `UI ready in ${sec(readyMs)} · ${formatNum(pm2Matched)} requests (native ${sec(pm2WallMs)})`,
       );
     }
     if (res.unread.length > 0) {

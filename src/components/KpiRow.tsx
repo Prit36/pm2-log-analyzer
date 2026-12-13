@@ -1,6 +1,6 @@
 import { For, Show } from "solid-js";
 import { EMPTY_HOURLY, analysisState } from "../store/analysisStore";
-import { formatMs, formatNum } from "../utils/format";
+import { decimal, formatMs, formatNum } from "../utils/format";
 import { cn } from "../utils/cn";
 import { Sparkline } from "./ui/primitives";
 
@@ -23,7 +23,7 @@ function errorTone(rate: number): string {
 function pct(n: number, total: number): string {
   if (total === 0) return "0%";
   const v = (n / total) * 100;
-  return `${v > 0 && v < 0.1 ? "<0.1" : v.toFixed(v >= 10 ? 0 : 1)}%`;
+  return `${decimal(v > 0 && v < 0.1 ? "<0.1" : v.toFixed(v >= 10 ? 0 : 1))}%`;
 }
 
 /** Headline numbers, each with the hour-of-day shape behind it. */

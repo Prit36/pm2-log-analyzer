@@ -3,7 +3,7 @@ import { filterMongo, resetMongoFilters } from "../../hooks/useMongoParserWorker
 import { clientLabel, collectionLabel, ISSUE_LABELS } from "../../mongo/describe";
 import { countActiveMongoFilters, MONGO_ISSUES, type MongoFilters } from "../../mongo/types";
 import { mongoState, mongoStore, MONGO_VIEWS } from "../../store/mongoStore";
-import { formatDate } from "../../utils/format";
+import { formatDate, formatMsTick } from "../../utils/format";
 import {
   filterBarClass,
   FilterSelect,
@@ -19,10 +19,10 @@ import { MONGO_VIEW_INFO } from "./views";
 const { setActiveView } = mongoStore.getState();
 
 const DURATIONS = [
-  { label: "Any", ms: 0 },
-  { label: "≥ 500ms", ms: 500 },
-  { label: "≥ 1s", ms: 1000 },
-  { label: "≥ 5s", ms: 5000 },
+  { label: () => "Any", ms: 0 },
+  { label: () => `≥ ${formatMsTick(500)}`, ms: 500 },
+  { label: () => `≥ ${formatMsTick(1000)}`, ms: 1000 },
+  { label: () => `≥ ${formatMsTick(5000)}`, ms: 5000 },
 ];
 
 export function MongoViewTabs() {
@@ -91,7 +91,7 @@ export function MongoFilterBar() {
           activeClass={MODE_THEME.mongo.segActive}
           options={DURATIONS.map(({ label, ms }) => ({
             value: String(ms),
-            label,
+            label: label(),
             testId: `mongo-filter-duration-${ms}`,
           }))}
         />

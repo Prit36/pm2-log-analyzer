@@ -2,6 +2,7 @@ import { createMemo, createRoot, createSignal, Match, Show, Switch } from "solid
 import type { JSX } from "@solidjs/web";
 import type { AggregatedEndpoint, DaySummary, HourlyBucket } from "../parser";
 import { EMPTY_DAILY, EMPTY_HOURLY, analysisState } from "../store/analysisStore";
+import { formatHour, formatWeekdayDay } from "../utils/dateTime";
 import {
   formatCountAxisTick,
   formatDuration,
@@ -23,7 +24,6 @@ import {
   DAY_MS,
   defaultGranularity,
   fillGaps,
-  formatWeekdayDay,
   HOUR_MS,
   MAX_HOURLY_SPAN,
   type Granularity,
@@ -209,11 +209,7 @@ export function Pm2Timeline(props: {
           data={data()}
           granularity={granularity()}
           multiDay={days().length > 1}
-          titleFor={
-            undated()
-              ? (t: number) => `${String(t / HOUR_MS).padStart(2, "0")}:00 (all days)`
-              : undefined
-          }
+          titleFor={undated() ? (t: number) => `${formatHour(t)} (all days)` : undefined}
           panels={panels()}
         />
       </Show>
@@ -392,7 +388,7 @@ export function Pm2Heatmap(props: { class?: string }) {
         details={(row, hour) => {
           const h = byDate().get(row.key)?.hourlyStats[hour];
           return {
-            title: `${row.label} · ${String(hour).padStart(2, "0")}:00`,
+            title: `${row.label} · ${formatHour(hour * HOUR_MS)}`,
             rows: h
               ? [
                   { name: "requests", value: formatNum(h.count) },

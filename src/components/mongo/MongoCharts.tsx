@@ -3,6 +3,7 @@ import { collectionLabel, formatReads } from "../../mongo/describe";
 import type { MongoMetrics, MongoShape, MongoTimeBucket } from "../../mongo/types";
 import { mongoState, mongoStore } from "../../store/mongoStore";
 import {
+  decimal,
   formatCompact,
   formatCountAxisTick,
   formatDuration,
@@ -25,7 +26,7 @@ import {
 } from "../charts/kit";
 import { LatencyHistogram } from "../charts/Histogram";
 import { SyncedTimeline, type TimelinePanel, type TimelinePoint } from "../charts/SyncedTimeline";
-import { createSize } from "../charts/svg";
+import { createSize, textWidth } from "../charts/svg";
 import {
   DAY_MS,
   defaultGranularity,
@@ -89,7 +90,7 @@ const durationUnit = (max: number) => DURATION_UNITS.find(({ ms }) => max >= ms)
 const durationTick = (value: number, _top: number, unit: number) =>
   value === 0
     ? "0"
-    : `${Number((value / unit).toFixed(2))}${DURATION_UNITS.find(({ ms }) => ms === unit)?.name ?? "ms"}`;
+    : `${decimal(Number((value / unit).toFixed(2)))}${DURATION_UNITS.find(({ ms }) => ms === unit)?.name ?? "ms"}`;
 
 type TimelineMetric = "queries" | "duration" | "total";
 
@@ -307,16 +308,8 @@ export function MongoShapeMap() {
       .slice(0, MAP_LIMIT),
   );
 
-  const plot = () => ({
-    left: MAP_Y_WIDTH,
-    top: MAP_MARGIN.top,
-    width: Math.max(0, size.width() - MAP_Y_WIDTH - MAP_MARGIN.right),
-    height: Math.max(0, size.height() - MAP_MARGIN.top - X_AXIS_HEIGHT - MAP_MARGIN.bottom),
-  });
-
-  const geometry = createMemo(() => {
+  const bounds = createMemo(() => {
     const ranked = top();
-    const box = plot();
     let minX = Infinity;
     let maxX = 0;
     let minY = Infinity;
@@ -329,6 +322,34 @@ export function MongoShapeMap() {
       maxY = Math.max(maxY, p.p50Ms);
       maxTotal = Math.max(maxTotal, p.totalMs);
     }
+    return {
+      ranked,
+      minX,
+      maxX,
+      minY,
+      maxY,
+      maxTotal,
+      xTickValues: ranked.length > 0 ? logTicks(minX, maxX) : [],
+      yTickValues: ranked.length > 0 ? logTicks(minY, maxY) : [],
+    };
+  });
+
+  const left = createMemo(() => {
+    let widest = 0;
+    for (const v of bounds().yTickValues) widest = Math.max(widest, textWidth(formatMsTick(v)));
+    return Math.max(MAP_Y_WIDTH, Math.ceil(widest) + 24);
+  });
+
+  const plot = () => ({
+    left: left(),
+    top: MAP_MARGIN.top,
+    width: Math.max(0, size.width() - left() - MAP_MARGIN.right),
+    height: Math.max(0, size.height() - MAP_MARGIN.top - X_AXIS_HEIGHT - MAP_MARGIN.bottom),
+  });
+
+  const geometry = createMemo(() => {
+    const { ranked, minX, maxX, minY, maxY, maxTotal, xTickValues, yTickValues } = bounds();
+    const box = plot();
     const scale = (min: number, max: number, from: number, span: number, flip: boolean) => {
       const lo = Math.log10(min / LOG_PAD);
       const hi = Math.log10(max * LOG_PAD);
@@ -348,8 +369,8 @@ export function MongoShapeMap() {
       r: Math.sqrt((40 + (maxTotal > 0 ? p.totalMs / maxTotal : 0) * 520) / Math.PI),
     }));
     return {
-      xTicks: ranked.length > 0 ? logTicks(minX, maxX).map((v) => ({ v, at: x(v) })) : [],
-      yTicks: ranked.length > 0 ? logTicks(minY, maxY).map((v) => ({ v, at: y(v) })) : [],
+      xTicks: xTickValues.map((v) => ({ v, at: x(v) })),
+      yTicks: yTickValues.map((v) => ({ v, at: y(v) })),
       // Largest first so small points stay on top and remain hoverable.
       points,
     };

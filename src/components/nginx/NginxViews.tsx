@@ -5,9 +5,10 @@ import { statusSelection } from "../../nginx/describe";
 import type { NginxErrorGroup, NginxResult, NginxTimeBucket } from "../../nginx/types";
 import { nginxState, nginxStore, type NginxSelection } from "../../store/nginxStore";
 import { cn } from "../../utils/cn";
+import { formatTimeRange, formatWeekdayDay } from "../../utils/dateTime";
 import { formatBytes, formatNum } from "../../utils/format";
 import { ChartCard, ChartTabs, share, TabbedCard } from "../charts/kit";
-import { DAY_MS, formatWeekdayDay, HOUR_MS } from "../charts/time";
+import { HOUR_MS } from "../charts/time";
 import { DataTable, type Column, type SortedRows } from "../ui/DataTable";
 import { EmptyNote, inputClass, Panel, Segmented, StatGrid, type Stat } from "../ui/primitives";
 import { MODE_THEME } from "../ui/theme";
@@ -244,9 +245,7 @@ export function ErrorsView(props: { result: NginxResult }) {
 // Traffic
 
 function hourName(t: number, withDay: boolean): string {
-  const hour = (t % DAY_MS) / HOUR_MS;
-  const clock = (value: number) => `${String(value).padStart(2, "0")}:00`;
-  const range = `${clock(hour)}–${clock((hour + 1) % 24)}`;
+  const range = formatTimeRange(t, HOUR_MS);
   return withDay ? `${formatWeekdayDay(t)}, ${range}` : range;
 }
 

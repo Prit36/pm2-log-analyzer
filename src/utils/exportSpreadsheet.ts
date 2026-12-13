@@ -13,7 +13,8 @@ import {
   type SortDirection,
 } from "../store/analysisStore";
 import { generateAllChartImages } from "./chartRenderer";
-import { formatBytes, formatDate, formatMs, formatNum } from "./format";
+import { formatHour, formatNow } from "./dateTime";
+import { decimal, formatBytes, formatDate, formatMs, formatNum } from "./format";
 import { latencyDistribution, p95Range } from "./latencyBins";
 import type { XlsxBook, XlsxCell, XlsxColumn, XlsxImage, XlsxRow, XlsxTable } from "./xlsx";
 
@@ -253,9 +254,9 @@ function buildApiFilterMeta(
   endpointCount?: number,
   sourceLabel?: string | null,
 ): string {
-  const parts: string[] = [`Generated: ${new Date().toLocaleString()}`];
+  const parts: string[] = [`Generated: ${formatNow()}`];
   pushIf(parts, !!sourceLabel, `Source: ${sourceLabel}`);
-  pushIf(parts, endpointCount !== undefined, `Endpoints: ${endpointCount}`);
+  pushIf(parts, endpointCount !== undefined, `Endpoints: ${formatNum(endpointCount ?? 0)}`);
   pushIf(parts, !!sortKey, `Sorted by: ${API_SORT_LABEL[sortKey!]} (${sortDir})`);
   pushIf(
     parts,
@@ -286,9 +287,9 @@ function buildCronFilterMeta(
   jobCount?: number,
   sourceLabel?: string | null,
 ): string {
-  const parts: string[] = [`Generated: ${new Date().toLocaleString()}`];
+  const parts: string[] = [`Generated: ${formatNow()}`];
   pushIf(parts, !!sourceLabel, `Source: ${sourceLabel}`);
-  pushIf(parts, jobCount !== undefined, `Jobs: ${jobCount}`);
+  pushIf(parts, jobCount !== undefined, `Jobs: ${formatNum(jobCount ?? 0)}`);
   pushIf(parts, !!sortKey, `Sorted by: ${CRON_SORT_LABEL[sortKey!]} (${sortDir})`);
   pushIf(parts, !!filters?.cronQuery?.trim(), `Search: "${filters!.cronQuery!.trim()}"`);
   pushIf(
@@ -356,9 +357,9 @@ async function buildDailySummarySheet(
   dailyStats: DaySummary[],
   sourceLabel?: string | null,
 ) {
-  const metaParts = [`Generated: ${new Date().toLocaleString()}`];
+  const metaParts = [`Generated: ${formatNow()}`];
   if (sourceLabel) metaParts.push(`Source: ${sourceLabel}`);
-  metaParts.push(`Days: ${dailyStats.length}`);
+  metaParts.push(`Days: ${formatNum(dailyStats.length)}`);
 
   const ms = book.style({ numFmt: MS_FMT });
   await addReportSheet(book, {
@@ -461,14 +462,20 @@ async function buildHourlyAndDistributionSheet(
   sourceLabel?: string | null,
 ) {
   if (!hourlyStats.length && !apiRows.length) return;
-  const metaParts = [`Generated: ${new Date().toLocaleString()}`];
+  const metaParts = [`Generated: ${formatNow()}`];
   if (sourceLabel) metaParts.push(`Source: ${sourceLabel}`);
   if (filters?.dateFilter && filters.dateFilter !== "all")
     metaParts.push(`Day: ${formatDate(filters.dateFilter)}`);
 
   const ms = book.style({ numFmt: MS_FMT });
   const hourlyColumns: ReportColumn<HourlyBucket>[] = [
-    { name: "Hour", width: 15, total: "label", kind: "text", value: (h) => h.label },
+    {
+      name: "Hour",
+      width: 15,
+      total: "label",
+      kind: "text",
+      value: (h) => formatHour(h.hour * 3_600_000),
+    },
     { name: "Total Requests", width: 15, total: "sum", kind: "number", value: (h) => h.count },
     { name: "Avg Latency", width: 15, kind: "number", style: ms, value: (h) => h.avgMs },
     { name: "P95 Latency", width: 15, kind: "number", style: ms, value: (h) => h.p95Ms },
@@ -568,7 +575,9 @@ function resolveVisualKpis(
   void hourlyStats;
   const isFiltered = isVisualFiltered(filters);
   const { totalCount, totalErrors } = resolveVisualCounts(apiRows, summary, isFiltered);
-  const errorRate = totalCount > 0 ? ((totalErrors / totalCount) * 100).toFixed(2) : "0.00";
+  const errorRate = decimal(
+    totalCount > 0 ? ((totalErrors / totalCount) * 100).toFixed(2) : "0.00",
+  );
   const { avgMs, p95 } = resolveVisualLatency(apiRows, summary, isFiltered, totalCount);
   return { totalCount, totalErrors, errorRate, avgMs, p95 };
 }
@@ -620,7 +629,7 @@ async function buildVisualAnalyticsSheet(
   filters?: Partial<AnalysisFilters>,
   sourceLabel?: string | null,
 ) {
-  const metaParts = [`Generated: ${new Date().toLocaleString()}`];
+  const metaParts = [`Generated: ${formatNow()}`];
   if (sourceLabel) metaParts.push(`Source: ${sourceLabel}`);
   if (filters?.dateFilter && filters.dateFilter !== "all")
     metaParts.push(`Day: ${formatDate(filters.dateFilter)}`);
@@ -634,7 +643,7 @@ async function buildVisualAnalyticsSheet(
     filters,
   );
   metaParts.push(`Total Requests: ${formatNum(totalCount)}`);
-  metaParts.push(`Endpoints: ${apiRows.length}`);
+  metaParts.push(`Endpoints: ${formatNum(apiRows.length)}`);
 
   const kpis: [string, string | number][] = [
     ["Total Requests", totalCount],

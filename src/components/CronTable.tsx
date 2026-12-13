@@ -11,7 +11,7 @@ import { buildCronTsv, sortCronJobs } from "../utils/exportSpreadsheet";
 import { cn } from "../utils/cn";
 import { EmptyNote, ghostButtonClass, MinMsField, SearchInput } from "./ui/primitives";
 import { VirtualList } from "./ui/VirtualList";
-import { MODE_THEME } from "./ui/theme";
+import { MODE_THEME, rowPx } from "./ui/theme";
 
 const GRID =
   "grid grid-cols-[minmax(0,1.2fr)_56px_56px_56px_64px_64px_64px_64px_64px] items-center gap-2 px-4";
@@ -158,7 +158,7 @@ async function copyCronTsv(rows: CronAggregated[]) {
 export function CronTable() {
   const rows = cronRows;
   const filters = () => analysisState.filters;
-  const bodyHeight = () => Math.min(ROW_HEIGHT * 10, rows().length * ROW_HEIGHT);
+  const bodyHeight = () => Math.min(ROW_HEIGHT * 10, rows().length * rowPx(ROW_HEIGHT));
 
   return (
     <section
@@ -228,7 +228,12 @@ export function CronTable() {
             >
               <For each={HEADERS}>{(h) => <CronSortHeader label={h.label} colKey={h.key} />}</For>
             </div>
-            <VirtualList items={rows()} rowHeight={ROW_HEIGHT} height={bodyHeight()} overscan={8}>
+            <VirtualList
+              items={rows()}
+              rowHeight={rowPx(ROW_HEIGHT)}
+              height={bodyHeight()}
+              overscan={8}
+            >
               {(row) => <CronRow row={row()} />}
             </VirtualList>
           </div>

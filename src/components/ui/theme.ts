@@ -3,10 +3,15 @@ import FileText from "@lucide/solid/icons/file-text";
 import Network from "@lucide/solid/icons/network";
 import type { LucideIcon } from "@lucide/solid";
 import type { AppMode } from "../../store/appModeStore";
+import { preferencesState } from "../../store/preferencesStore";
 
 /** The sliding pill behind the picked button of a segmented control. */
 export const TAB_PILL =
   "slide-highlight before:rounded-md before:bg-white before:shadow-xs dark:before:bg-slate-950";
+
+/** A table row's height; compact rows fit more in the same space. */
+export const rowPx = (height: number) =>
+  preferencesState.rows === "compact" ? Math.round(height * 0.84) : height;
 
 /** Literal class strings per mode so Tailwind can see them. */
 export type ModeTheme = {

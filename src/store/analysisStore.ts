@@ -78,8 +78,13 @@ const DEFAULT_FILTERS: AnalysisFilters = {
 
 export type Theme = "light" | "dark";
 
+const darkQuery = matchMedia("(prefers-color-scheme: dark)");
+const systemTheme = (): Theme => (darkQuery.matches ? "dark" : "light");
+
 type AnalysisState = {
   theme: Theme;
+  /** Whether `theme` follows the system's. */
+  systemTheme: boolean;
   sourceKind: SourceKind;
   fileName: string | null;
   fileNames: string[];
@@ -96,7 +101,7 @@ type AnalysisState = {
   pasteOpen: boolean;
 
   toggleTheme: () => void;
-  setTheme: (theme: Theme) => void;
+  setTheme: (theme: Theme | "system") => void;
   setWorkerReady: (ready: boolean) => void;
   setParsing: (parsing: boolean) => void;
   setProgress: (progress: ParseProgress | null) => void;
@@ -123,6 +128,7 @@ let toastTimer: ReturnType<typeof setTimeout> | null = null;
 export const analysisStore = createStore<AnalysisState>(
   (set, get) => ({
     theme: "light",
+    systemTheme: false,
     sourceKind: "none",
     fileName: null,
     fileNames: [],
@@ -138,17 +144,18 @@ export const analysisStore = createStore<AnalysisState>(
     toast: null,
     pasteOpen: false,
 
-    toggleTheme: () => {
-      const apply = () => get().setTheme(get().theme === "light" ? "dark" : "light");
+    toggleTheme: () => get().setTheme(get().theme === "light" ? "dark" : "light"),
+    setTheme: (picked) => {
+      const theme = picked === "system" ? systemTheme() : picked;
+      const apply = () => {
+        document.documentElement.classList.toggle("dark", theme === "dark");
+        set({ theme, systemTheme: picked === "system" });
+      };
       // Cross-fades the window (see index.css); older browsers switch at once.
       // Toggling again cuts the fade short, which rejects `ready`.
-      if ("startViewTransition" in document)
+      if (theme !== get().theme && "startViewTransition" in document)
         document.startViewTransition(apply).ready.catch(() => {});
       else apply();
-    },
-    setTheme: (theme) => {
-      document.documentElement.classList.toggle("dark", theme === "dark");
-      set({ theme });
     },
     setWorkerReady: (ready) => set({ isWorkerReady: ready }),
     setParsing: (parsing) => set({ isParsing: parsing }),
@@ -248,17 +255,27 @@ export const analysisStore = createStore<AnalysisState>(
   {
     name: "pm2-analyzer-filters",
     // Not the day: it would empty the next log. Older versions saved it.
-    partialize: (s) => ({ filters: { ...s.filters, dateFilter: "all" }, theme: s.theme }),
+    partialize: (s) => ({
+      filters: { ...s.filters, dateFilter: "all" },
+      theme: s.theme,
+      systemTheme: s.systemTheme,
+    }),
     merge: (saved, current) => {
       // SAFETY: localStorage holds what `partialize` wrote.
       const state = { ...current, ...(saved as Partial<AnalysisState>) };
       return {
         ...state,
+        theme: state.systemTheme ? systemTheme() : state.theme,
         filters: { ...current.filters, ...state.filters, dateFilter: "all" },
       };
     },
   },
 );
+
+darkQuery.addEventListener("change", () => {
+  const { systemTheme, setTheme } = analysisStore.getState();
+  if (systemTheme) setTheme("system");
+});
 
 export function workerParseOptions(filters: AnalysisFilters): ParseOptions {
   return {

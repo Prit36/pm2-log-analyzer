@@ -1,8 +1,9 @@
 import { createMemo, createRoot, createSignal, Show } from "solid-js";
 import type { MongoEvent } from "../../mongo/types";
 import { mongoState, mongoStore } from "../../store/mongoStore";
+import { formatMoment } from "../../utils/dateTime";
 import { formatNum } from "../../utils/format";
-import { formatMoment, HOUR_MS } from "../charts/time";
+import { HOUR_MS } from "../charts/time";
 import { DataTable, type Column } from "../ui/DataTable";
 import { Panel, Segmented, Sparkline } from "../ui/primitives";
 import { Tag, type TagTone } from "../ui/Tag";
@@ -108,7 +109,7 @@ const columns: Column<MongoEvent>[] = [
       />
     ),
   },
-  { id: "lastAt", label: "Last seen", width: "120px", render: (row) => formatMoment(row.lastAt) },
+  { id: "lastAt", label: "Last seen", width: "140px", render: (row) => formatMoment(row.lastAt) },
   {
     id: "count",
     label: "Times",

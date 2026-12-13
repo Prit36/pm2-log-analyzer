@@ -4,6 +4,7 @@ import { analysisState } from "../../store/analysisStore";
 import type { AppMode } from "../../store/appModeStore";
 import { ariaBool } from "../../utils/aria";
 import { cn } from "../../utils/cn";
+import { decimal } from "../../utils/format";
 import { MODE_THEME, TAB_PILL } from "../ui/theme";
 
 /**
@@ -257,6 +258,5 @@ export function ChartEmpty(props: { children: JSX.Element; height: number }) {
 export function share(part: number, total: number): string {
   if (total <= 0 || part <= 0) return "0%";
   const value = (part * 100) / total;
-  if (value < 0.1) return "<0.1%";
-  return `${value.toFixed(value >= 10 ? 0 : 1)}%`;
+  return `${decimal(value < 0.1 ? "<0.1" : value.toFixed(value >= 10 ? 0 : 1))}%`;
 }

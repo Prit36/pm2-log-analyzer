@@ -1,4 +1,5 @@
 import type { AggregatedEndpoint, DaySummary, HourlyBucket } from "../parser";
+import { formatHour } from "./dateTime";
 import { formatCountAxisTick, formatDate, formatMs, formatNum } from "./format";
 import { latencyDistribution } from "./latencyBins";
 import { PALETTE } from "./palette";
@@ -253,7 +254,7 @@ export function renderTimeVsLatencyChart(
     { top: 52, right: 24, bottom: 48, left: 68 },
     maxMs,
     formatMs,
-    hourlyStats.map((h) => h.label),
+    hourlyStats.map((h) => formatHour(h.hour * 3_600_000)),
     undefined,
     undefined,
     false,
@@ -341,7 +342,7 @@ export function renderHourlyVolumeChart(
     { top: 52, right: 65, bottom: 48, left: 65 },
     maxCount,
     countTick(maxCount),
-    hourlyStats.map((h) => h.label),
+    hourlyStats.map((h) => formatHour(h.hour * 3_600_000)),
     countTick(maxError),
     maxError,
     true,

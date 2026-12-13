@@ -1,5 +1,6 @@
 import { For, Show } from "solid-js";
 import { Dynamic } from "@solidjs/web";
+import Settings from "@lucide/solid/icons/settings";
 import Moon from "@lucide/solid/icons/moon";
 import Sun from "@lucide/solid/icons/sun";
 import X from "@lucide/solid/icons/x";
@@ -8,18 +9,18 @@ import { analysisState, analysisStore } from "../../store/analysisStore";
 import { mongoState, mongoStore, MONGO_VIEWS } from "../../store/mongoStore";
 import { nginxState, nginxStore, NGINX_VIEWS } from "../../store/nginxStore";
 import { cn } from "../../utils/cn";
+import { formatCompact } from "../../utils/format";
 import { MONGO_VIEW_INFO } from "../mongo/views";
 import { NGINX_VIEW_INFO } from "../nginx/views";
 import { Presence } from "../ui/Presence";
 import { MODE_THEME, MODES } from "../ui/theme";
 import { scrollToSection } from "./actions";
+import { openPreferences } from "./Preferences";
 
 const { setMode } = appModeStore.getState();
 const { toggleTheme } = analysisStore.getState();
 const { setActiveView: setMongoView } = mongoStore.getState();
 const { setActiveView: setNginxView } = nginxStore.getState();
-
-const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
 
 type NavItem = {
   key: string;
@@ -82,7 +83,7 @@ function statusLine(mode: AppMode): string {
   const s = STATE[mode];
   if (s.isParsing) return `Parsing… ${s.progress?.percent ?? 0}%`;
   if (!s.hasData) return "";
-  return `${compact.format(metric(mode))} ${mode === "mongo" ? "slow queries" : "requests"}`;
+  return `${formatCompact(metric(mode))} ${mode === "mongo" ? "slow queries" : "requests"}`;
 }
 
 function ModeNav(props: { mode: AppMode }) {
@@ -153,7 +154,7 @@ function ModeNav(props: { mode: AppMode }) {
                           <span class="truncate">{item.label}</span>
                           <Show when={count() != null}>
                             <span class="shrink-0 text-xs text-slate-500 tabular-nums dark:text-slate-500">
-                              {compact.format(count() ?? 0)}
+                              {formatCompact(count() ?? 0)}
                             </span>
                           </Show>
                         </button>
@@ -203,18 +204,34 @@ export function Brand() {
   );
 }
 
-function ThemeToggle() {
+const iconButton =
+  "rounded-md p-1.5 text-slate-500 transition hover:bg-slate-200 hover:text-slate-900 active:scale-[0.94] dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white";
+
+/** The theme toggle and preferences, at the right of the top row. */
+function AppControls() {
   const isDark = () => analysisState.theme === "dark";
   return (
-    <button
-      type="button"
-      onClick={toggleTheme}
-      aria-label={isDark() ? "Switch to light mode" : "Switch to dark mode"}
-      title={isDark() ? "Switch to light mode" : "Switch to dark mode"}
-      class="ml-auto rounded-md p-1.5 text-slate-500 transition hover:bg-slate-200 hover:text-slate-900 active:scale-[0.94] dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
-    >
-      <Dynamic component={isDark() ? Sun : Moon} class="size-4" aria-hidden="true" />
-    </button>
+    <div class="ml-auto flex items-center">
+      <button
+        type="button"
+        onClick={toggleTheme}
+        aria-label={isDark() ? "Switch to light mode" : "Switch to dark mode"}
+        title={isDark() ? "Switch to light mode" : "Switch to dark mode"}
+        class={iconButton}
+      >
+        <Dynamic component={isDark() ? Sun : Moon} class="size-4" aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        data-testid="open-preferences"
+        onClick={openPreferences}
+        aria-label="Preferences"
+        title="Preferences (Ctrl+,)"
+        class={iconButton}
+      >
+        <Settings class="size-4" aria-hidden="true" />
+      </button>
+    </div>
   );
 }
 
@@ -222,7 +239,7 @@ function ThemeToggle() {
 export function StartBar() {
   return (
     <header class="flex h-15 shrink-0 items-center px-5">
-      <ThemeToggle />
+      <AppControls />
     </header>
   );
 }
@@ -248,14 +265,16 @@ export function Sidebar(props: { open: boolean; onClose: () => void }) {
         onClick={(e) => {
           if (
             e.target instanceof Element &&
-            e.target.closest("[data-testid^=app-switcher], li li button")
+            e.target.closest(
+              "[data-testid^=app-switcher], [data-testid=open-preferences], li li button",
+            )
           )
             props.onClose();
         }}
       >
         <div class="flex h-15 shrink-0 items-center gap-2.5 pr-3 pl-5 lg:pr-1">
           <Brand />
-          <ThemeToggle />
+          <AppControls />
           <button
             type="button"
             onClick={() => props.onClose()}

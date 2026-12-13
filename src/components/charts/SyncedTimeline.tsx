@@ -59,6 +59,7 @@ export type TimelinePoint = { t: number } & { [key: string]: number | null };
 
 type Rect = { x: number; y: number; w: number; h: number };
 
+/** Minimum Y-axis gutter; widens automatically when formatted ticks need more room. */
 const Y_WIDTH = 52;
 const BAR_GAP = 0.12;
 const MAX_BAR = 24;
@@ -68,6 +69,59 @@ const seriesId = (panel: TimelinePanel, s: TimelineSeries) => `${panel.id}:${s.k
 
 /** Smallest value a log axis shows (ms): below it lines rest on the axis floor. */
 const LOG_FLOOR = 1;
+
+type PanelScale = {
+  series: TimelineSeries[];
+  ticks: number[];
+  top: number;
+  unit: number;
+  y: (v: number) => number;
+};
+
+function computePanelScale(
+  panel: TimelinePanel,
+  data: TimelinePoint[],
+  hidden: ReadonlySet<string>,
+): PanelScale {
+  const series = panel.series.filter((s) => !hidden.has(seriesId(panel, s)));
+  let max = 0;
+  for (const point of data) {
+    if (panel.kind === "stack") {
+      let sum = 0;
+      for (const s of series) sum += point[s.key] ?? 0;
+      if (sum > max) max = sum;
+    } else {
+      for (const s of series) {
+        const v = point[s.key];
+        if (v != null && v > max) max = v;
+      }
+    }
+  }
+  const h = panel.height - CHART_MARGIN.top - CHART_MARGIN.bottom;
+  const unit = panel.axisUnit?.(max) ?? 1;
+  let ticks: number[];
+  let y: (v: number) => number;
+  if (panel.scale === "log" && panel.kind !== "stack" && max > LOG_FLOOR) {
+    let min = max;
+    for (const point of data)
+      for (const s of series) {
+        const v = point[s.key];
+        if (v != null && v >= LOG_FLOOR && v < min) min = v;
+      }
+    const lo = 10 ** Math.floor(Math.log10(min));
+    const hi = Math.max(lo * 10, 10 ** Math.ceil(Math.log10(max)));
+    const span = Math.log10(hi) - Math.log10(lo);
+    ticks = logTicks(lo, hi);
+    y = (v: number) =>
+      CHART_MARGIN.top + h - ((Math.log10(Math.max(v, lo)) - Math.log10(lo)) / span) * h;
+  } else {
+    ticks = unit === 1 ? niceTicks(max, 4) : niceTicks(max / unit, 4, false).map((t) => t * unit);
+    const linearTop = ticks[ticks.length - 1]!;
+    y = (v: number) => CHART_MARGIN.top + h - (v / linearTop) * h;
+  }
+  const top = ticks[ticks.length - 1]!;
+  return { series, ticks, top, unit, y };
+}
 
 /** Log axis ticks: powers of ten, with 2 and 5 between them when it spans under 3 decades. */
 function logTicks(lo: number, hi: number): number[] {
@@ -109,7 +163,18 @@ export function SyncedTimeline(props: {
     shownIds[index] = id;
     return last !== undefined && last !== id;
   };
-  const plotWidth = () => Math.max(0, size.width() - Y_WIDTH - CHART_MARGIN.right);
+  const scales = createMemo(() =>
+    props.panels.map((panel) => computePanelScale(panel, props.data, hidden())),
+  );
+  const yWidth = createMemo(() => {
+    let widest = 0;
+    props.panels.forEach((panel, i) => {
+      const s = scales()[i]!;
+      for (const v of s.ticks) widest = Math.max(widest, textWidth(panel.tick(v, s.top, s.unit)));
+    });
+    return Math.max(Y_WIDTH, Math.ceil(widest) + 12);
+  });
+  const plotWidth = () => Math.max(0, size.width() - yWidth() - CHART_MARGIN.right);
   const slots = createMemo(() => band(props.data.length, plotWidth(), BAR_GAP, MAX_BAR));
   const title = () => {
     const i = hover();
@@ -168,7 +233,9 @@ export function SyncedTimeline(props: {
             last={index() === props.panels.length - 1}
             fade={isSwap(panel.id, untrack(index))}
             width={size.width()}
+            yWidth={yWidth()}
             plotWidth={plotWidth()}
+            scale={scales()[index()]!}
             slots={slots()}
             hover={hover()}
             title={title()}
@@ -191,7 +258,9 @@ function PanelView(props: {
   last: boolean;
   fade: boolean;
   width: number;
+  yWidth: number;
   plotWidth: number;
+  scale: PanelScale;
   slots: ReturnType<typeof band>;
   hover: number | null;
   title: string;
@@ -209,45 +278,9 @@ function PanelView(props: {
   const visible = (s: TimelineSeries) => !props.hidden.has(seriesId(props.panel, s));
 
   const geometry = createMemo(() => {
-    const { panel, data, slots } = props;
-    const series = panel.series.filter(visible);
-    let max = 0;
-    for (const point of data) {
-      if (panel.kind === "stack") {
-        let sum = 0;
-        for (const s of series) sum += point[s.key] ?? 0;
-        if (sum > max) max = sum;
-      } else {
-        for (const s of series) {
-          const v = point[s.key];
-          if (v != null && v > max) max = v;
-        }
-      }
-    }
-    const h = plotHeight();
-    const unit = panel.axisUnit?.(max) ?? 1;
-    let ticks: number[];
-    let y: (v: number) => number;
-    if (panel.scale === "log" && panel.kind !== "stack" && max > LOG_FLOOR) {
-      let min = max;
-      for (const point of data)
-        for (const s of series) {
-          const v = point[s.key];
-          if (v != null && v >= LOG_FLOOR && v < min) min = v;
-        }
-      const lo = 10 ** Math.floor(Math.log10(min));
-      const hi = Math.max(lo * 10, 10 ** Math.ceil(Math.log10(max)));
-      const span = Math.log10(hi) - Math.log10(lo);
-      ticks = logTicks(lo, hi);
-      y = (v: number) =>
-        CHART_MARGIN.top + h - ((Math.log10(Math.max(v, lo)) - Math.log10(lo)) / span) * h;
-    } else {
-      ticks = unit === 1 ? niceTicks(max, 4) : niceTicks(max / unit, 4, false).map((t) => t * unit);
-      const linearTop = ticks[ticks.length - 1]!;
-      y = (v: number) => CHART_MARGIN.top + h - (v / linearTop) * h;
-    }
-    const top = ticks[ticks.length - 1]!;
-    const xs = data.map((_, i) => Y_WIDTH + slots.center(i));
+    const { panel, data, slots, yWidth } = props;
+    const { series, ticks, top, unit, y } = props.scale;
+    const xs = data.map((_, i) => yWidth + slots.center(i));
     // Bars: one rect per series per column, the column's top segment rounded.
     const rects: (Rect | null)[][] = [];
     const topSeries: number[] = [];
@@ -273,7 +306,7 @@ function PanelView(props: {
             continue;
           }
           const yTop = y(y0 + v);
-          const rect = { x: Y_WIDTH + slots.x(i), y: yTop, w: slots.bar, h: y(y0) - yTop };
+          const rect = { x: yWidth + slots.x(i), y: yTop, w: slots.bar, h: y(y0) - yTop };
           row.push(rect);
           (topSeries[i] === k ? rounded : square).push(rect);
         }
@@ -369,7 +402,10 @@ function PanelView(props: {
       28,
       (i, every) => Math.round(data[i]!.t / unit) % every === 0,
     );
-    return indices.map((i) => ({ x: Y_WIDTH + props.slots.center(i), text: tick(data[i]!.t) }));
+    return indices.map((i) => ({
+      x: props.yWidth + props.slots.center(i),
+      text: tick(data[i]!.t),
+    }));
   });
 
   const move = (e: PointerEvent & { currentTarget: SVGRectElement }) => {
@@ -458,14 +494,14 @@ function PanelView(props: {
               {(v) => (
                 <>
                   <line
-                    x1={Y_WIDTH}
-                    x2={Y_WIDTH + props.plotWidth}
+                    x1={props.yWidth}
+                    x2={props.yWidth + props.plotWidth}
                     y1={geometry().y(v)}
                     y2={geometry().y(v)}
                     stroke={c().grid}
                   />
                   <text
-                    x={Y_WIDTH - 8}
+                    x={props.yWidth - 8}
                     y={geometry().y(v)}
                     dy="0.32em"
                     text-anchor="end"
@@ -557,8 +593,8 @@ function PanelView(props: {
             </Show>
             <Show when={props.last}>
               <line
-                x1={Y_WIDTH}
-                x2={Y_WIDTH + props.plotWidth}
+                x1={props.yWidth}
+                x2={props.yWidth + props.plotWidth}
                 y1={bottom()}
                 y2={bottom()}
                 stroke={c().axis}
@@ -579,7 +615,7 @@ function PanelView(props: {
               </For>
             </Show>
             <rect
-              x={Y_WIDTH}
+              x={props.yWidth}
               y={CHART_MARGIN.top}
               width={props.plotWidth}
               height={plotHeight()}

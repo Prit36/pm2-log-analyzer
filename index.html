@@ -11,7 +11,12 @@
           var store = localStorage.getItem("pm2-analyzer-filters");
           if (store) {
             var state = JSON.parse(store).state;
-            if (state && state.theme === "dark") {
+            var dark =
+              state &&
+              (state.systemTheme
+                ? matchMedia("(prefers-color-scheme: dark)").matches
+                : state.theme === "dark");
+            if (dark) {
               document.documentElement.classList.add("dark");
             }
           }

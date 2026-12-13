@@ -1,4 +1,5 @@
 /** Timeline helpers. Log times carry no zone, so every bucket is read and shown as UTC. */
+import { formatDay, formatHour, formatLongDay, formatTimeRange } from "../../utils/dateTime";
 
 export type Granularity = "hour" | "day";
 
@@ -15,64 +16,18 @@ export function bucketTime(label: string): number | null {
   return Date.UTC(y, m - 1, d, h);
 }
 
-const dayFormat = new Intl.DateTimeFormat(undefined, {
-  month: "short",
-  day: "numeric",
-  timeZone: "UTC",
-});
-const longDayFormat = new Intl.DateTimeFormat(undefined, {
-  weekday: "short",
-  month: "short",
-  day: "numeric",
-  year: "numeric",
-  timeZone: "UTC",
-});
-const hourFormat = new Intl.DateTimeFormat(undefined, {
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-  timeZone: "UTC",
-});
-const weekdayFormat = new Intl.DateTimeFormat(undefined, { weekday: "short", timeZone: "UTC" });
-
-export function formatDay(t: number): string {
-  return dayFormat.format(t);
-}
-
-export function formatWeekdayDay(t: number): string {
-  return `${weekdayFormat.format(t)} ${dayFormat.format(t)}`;
-}
-
-const clockFormat = new Intl.DateTimeFormat(undefined, {
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-  hourCycle: "h23",
-  timeZone: "UTC",
-});
-
-/** "14:33:20". */
-export function formatClock(t: number): string {
-  return clockFormat.format(t);
-}
-
-/** "Sep 7, 14:33:20"; a log line without a time reads "—". */
-export function formatMoment(t: number): string {
-  return t > 0 ? `${dayFormat.format(t)}, ${clockFormat.format(t)}` : "—";
-}
-
 /** Axis tick: days show the date; hours show the time, and the date at midnight. */
 export function timeTick(granularity: Granularity, multiDay: boolean) {
   return (t: number) => {
-    if (granularity === "day") return dayFormat.format(t);
-    if (multiDay && t % DAY_MS === 0) return dayFormat.format(t);
-    return hourFormat.format(t);
+    if (granularity === "day") return formatDay(t);
+    if (multiDay && t % DAY_MS === 0) return formatDay(t);
+    return formatHour(t);
   };
 }
 
 export function timeTitle(t: number, granularity: Granularity, step = HOUR_MS): string {
-  if (granularity === "day") return longDayFormat.format(t);
-  return `${longDayFormat.format(t)} · ${hourFormat.format(t)}–${hourFormat.format(t + step)}`;
+  if (granularity === "day") return formatLongDay(t);
+  return `${formatLongDay(t)} · ${formatTimeRange(t, step)}`;
 }
 
 /** Hourly views stay readable up to two weeks; past that only days are offered. */

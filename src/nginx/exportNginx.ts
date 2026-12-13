@@ -1,5 +1,7 @@
 import { nginxStore } from "../store/nginxStore";
 import { queryNginx } from "../hooks/useNginxParserWorker";
+import { formatNow } from "../utils/dateTime";
+import { formatNum } from "../utils/format";
 import { buildXlsx, downloadXlsx, type XlsxBook, type XlsxColumn } from "../utils/xlsx";
 import type {
   NginxBreakdown,
@@ -210,7 +212,7 @@ export async function exportNginxSpreadsheet(): Promise<void> {
       const request = s.requestTime.count > 0;
       const upstream = s.upstreamTime.count > 0;
       const timingLabel = filters.metric === "request" ? "Request" : "Upstream";
-      const meta = `Generated ${generated.toLocaleString()} · ${s.count.toLocaleString()} matching requests · Active filters listed in Summary`;
+      const meta = `Generated ${formatNow()} · ${formatNum(s.count)} matching requests · Active filters listed in Summary`;
       const diagnostics = result.diagnostics;
       const endpoints = result.endpoints.slice(0, MAX_TABLE_ROWS);
       exported = endpoints.length;
@@ -300,7 +302,7 @@ export async function exportNginxSpreadsheet(): Promise<void> {
         },
       );
       const coverage = (rows: NginxBreakdown[], distinct: number) =>
-        `${rows.length} of ${distinct} values · ${rows.reduce((sum, row) => sum + row.count, 0).toLocaleString()} of ${s.count.toLocaleString()} matching requests · Top 100 by requests`;
+        `${formatNum(rows.length)} of ${formatNum(distinct)} values · ${formatNum(rows.reduce((sum, row) => sum + row.count, 0))} of ${formatNum(s.count)} matching requests · Top 100 by requests`;
       // Locations already resolved on the Clients tab; export never starts new lookups.
       const { infos } = ipInfoStore.getState();
       const publicNetwork = (row: NginxBreakdown) => {
@@ -312,7 +314,7 @@ export async function exportNginxSpreadsheet(): Promise<void> {
       await addSheet(
         book,
         "Endpoints",
-        `${meta} · ${endpoints.length < result.endpointCount ? `First ${endpoints.length.toLocaleString()} (Excel's row limit) of` : "All"} ${result.endpointCount.toLocaleString()} groups; sorted by ${filters.sortKey} ${filters.sortDir}`,
+        `${meta} · ${endpoints.length < result.endpointCount ? `First ${formatNum(endpoints.length)} (Excel's row limit) of` : "All"} ${formatNum(result.endpointCount)} groups; sorted by ${filters.sortKey} ${filters.sortDir}`,
         [
           { header: "Method", text: (row) => row.method },
           { header: "Path", text: (row) => row.path },
@@ -327,7 +329,7 @@ export async function exportNginxSpreadsheet(): Promise<void> {
         await addSheet<NginxErrorGroup>(
           book,
           "Errors",
-          `${meta} · ${result.errors.length} of ${client + server} error statuses per endpoint; the most frequent 4xx and 5xx`,
+          `${meta} · ${formatNum(result.errors.length)} of ${formatNum(client + server)} error statuses per endpoint; the most frequent 4xx and 5xx`,
           [
             { header: "HTTP status", number: (row) => row.status },
             { header: "Method", text: (row) => row.method },
@@ -455,7 +457,7 @@ export async function exportNginxSpreadsheet(): Promise<void> {
         );
     });
     downloadXlsx(blob, `nginx-analysis-${generated.toISOString().slice(0, 10)}.xlsx`);
-    showToast(`Exported ${exported.toLocaleString()} Nginx endpoints`);
+    showToast(`Exported ${formatNum(exported)} Nginx endpoints`);
   } catch (error) {
     showToast(`Export failed: ${error instanceof Error ? error.message : String(error)}`);
   } finally {

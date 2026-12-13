@@ -1,6 +1,7 @@
 import type { MongoWorkerMessage, MongoWorkerResponse } from "../workers/mongoParserWorker";
 import MongoParserWorker from "../workers/mongoParserWorker.ts?worker";
 import { mongoStore } from "../store/mongoStore";
+import { formatNum } from "../utils/format";
 import { isDesktop } from "../utils/platform";
 import { whenIdle } from "../utils/idle";
 import { createLatest } from "../utils/latest";
@@ -170,7 +171,7 @@ export async function parseMongoFile(file: File): Promise<void> {
     ...counts,
   });
   showToast(
-    `Parsed ${counts.slowQueryCount.toLocaleString()} slow queries (${counts.collscanCount.toLocaleString()} COLLSCANs) in ${ms}ms`,
+    `Parsed ${formatNum(counts.slowQueryCount)} slow queries (${formatNum(counts.collscanCount)} COLLSCANs) in ${ms}ms`,
   );
 }
 
@@ -197,7 +198,7 @@ export async function parseMongoFiles(files: File[]): Promise<void> {
     ...counts,
   });
   showToast(
-    `Parsed ${counts.slowQueryCount.toLocaleString()} slow queries across ${files.length} files in ${ms}ms`,
+    `Parsed ${formatNum(counts.slowQueryCount)} slow queries across ${files.length} files in ${ms}ms`,
   );
 }
 
@@ -260,8 +261,8 @@ export async function finishMongoStreams(fileCount: number, fileBytes: number): 
   });
   showToast(
     fileCount > 1
-      ? `Parsed ${counts.slowQueryCount.toLocaleString()} slow queries across ${fileCount} files in ${ms}ms`
-      : `Parsed ${counts.slowQueryCount.toLocaleString()} slow queries in ${ms}ms`,
+      ? `Parsed ${formatNum(counts.slowQueryCount)} slow queries across ${fileCount} files in ${ms}ms`
+      : `Parsed ${formatNum(counts.slowQueryCount)} slow queries in ${ms}ms`,
   );
 }
 
@@ -283,7 +284,7 @@ export async function parseMongoText(text: string): Promise<void> {
     parseWallMs: ms,
     ...counts,
   });
-  showToast(`Parsed ${counts.slowQueryCount.toLocaleString()} slow queries in ${ms}ms`);
+  showToast(`Parsed ${formatNum(counts.slowQueryCount)} slow queries in ${ms}ms`);
 }
 
 export async function reaggregateMongo(): Promise<void> {

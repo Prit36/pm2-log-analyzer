@@ -8,11 +8,12 @@ import { VirtualList, type VirtualListApi } from "./ui/VirtualList";
 import type { AggregatedEndpoint } from "../parser";
 import { EMPTY_API, analysisState, analysisStore, type ApiSortKey } from "../store/analysisStore";
 import { shallowEqual } from "../store/reactive";
-import { formatMs, formatNum } from "../utils/format";
+import { decimal, formatMs, formatNum } from "../utils/format";
 import { buildApiTsv, filterApiEndpoints, sortApiEndpoints } from "../utils/exportSpreadsheet";
 import { ariaBool } from "../utils/aria";
 import { cn } from "../utils/cn";
 import { MethodBadge } from "./ui/Tag";
+import { rowPx } from "./ui/theme";
 
 const GRID =
   "grid grid-cols-[minmax(0,1fr)_76px_64px_68px_128px_68px_72px] items-center gap-x-2 px-4";
@@ -31,7 +32,7 @@ export function errorRate(row: AggregatedEndpoint): number {
 export function formatRate(rate: number): string {
   if (rate === 0) return "0%";
   const v = rate * 100;
-  return `${v < 0.1 ? "<0.1" : v.toFixed(v >= 10 ? 0 : 1)}%`;
+  return `${decimal(v < 0.1 ? "<0.1" : v.toFixed(v >= 10 ? 0 : 1))}%`;
 }
 
 export type FilteredApi = {
@@ -181,7 +182,7 @@ function ApiRow(props: {
             style={{ width: `${Math.max(3, (props.row.p95Ms / props.maxP95) * 100)}%` }}
           />
         </span>
-        <span class="w-14 text-right font-semibold tabular-nums text-slate-900 dark:text-white">
+        <span class="min-w-14 shrink-0 text-right font-semibold tabular-nums text-slate-900 dark:text-white">
           {formatMs(props.row.p95Ms)}
         </span>
       </span>
@@ -279,8 +280,8 @@ export function ApiTable(props: {
             </div>
             <VirtualList
               items={rows()}
-              rowHeight={ROW_HEIGHT}
-              height={Math.min(ROW_HEIGHT * 14, rows().length * ROW_HEIGHT)}
+              rowHeight={rowPx(ROW_HEIGHT)}
+              height={Math.min(ROW_HEIGHT * 14, rows().length * rowPx(ROW_HEIGHT))}
               api={(api) => {
                 list = api;
               }}

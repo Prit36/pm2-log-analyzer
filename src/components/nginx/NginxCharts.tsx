@@ -3,7 +3,9 @@ import { formatLatency } from "../../nginx/describe";
 import type { NginxMetric, NginxResult, NginxTimeBucket } from "../../nginx/types";
 import { nginxState } from "../../store/nginxStore";
 import { cn } from "../../utils/cn";
+import { formatHour, formatWeekdayDay } from "../../utils/dateTime";
 import {
+  decimal,
   formatBytes,
   formatCountAxisTick,
   formatMs,
@@ -14,14 +16,7 @@ import { Heatmap, type HeatmapRow } from "../charts/Heatmap";
 import { LatencyHistogram } from "../charts/Histogram";
 import { ChartCard, ChartEmpty, chartColors, ChartTabs, share } from "../charts/kit";
 import { SyncedTimeline, type TimelinePanel, type TimelinePoint } from "../charts/SyncedTimeline";
-import {
-  DAY_MS,
-  defaultGranularity,
-  fillGaps,
-  formatWeekdayDay,
-  HOUR_MS,
-  MAX_HOURLY_SPAN,
-} from "../charts/time";
+import { DAY_MS, defaultGranularity, fillGaps, HOUR_MS, MAX_HOURLY_SPAN } from "../charts/time";
 import { BreakdownList } from "../ui/Inspector";
 import { ghostButtonClass } from "../ui/primitives";
 import { MODE_THEME } from "../ui/theme";
@@ -42,7 +37,7 @@ function bytesAxisUnit(max: number): number {
 function bytesTick(bytes: number, _top: number, unit: number): string {
   if (bytes === 0) return "0";
   const name = BYTE_UNITS[Math.round(Math.log(unit) / Math.log(1024))] ?? "B";
-  return `${Number((bytes / unit).toFixed(2))} ${name}`;
+  return `${decimal(Number((bytes / unit).toFixed(2)))} ${name}`;
 }
 
 export const metricName = (metric: NginxMetric) =>
@@ -449,7 +444,7 @@ export function NginxHeatmap(props: { result: NginxResult; timed: boolean }) {
           const bucket = byDay().get(Number(row.key))?.[hour];
           const p95 = bucket ? chosenTime(bucket).p95Ms : null;
           return {
-            title: `${row.label} · ${String(hour).padStart(2, "0")}:00`,
+            title: `${row.label} · ${formatHour(hour * HOUR_MS)}`,
             rows: bucket
               ? [
                   { name: "requests", value: formatNum(bucket.count) },

@@ -10,7 +10,7 @@ import {
 } from "../store/analysisStore";
 import { reaggregate, resetPm2Filters } from "../hooks/useParserWorker";
 import type { NormalizeMode, StatusFamily } from "../parser";
-import { formatDate, formatNum } from "../utils/format";
+import { decimal, formatDate, formatNum } from "../utils/format";
 import { ariaBool } from "../utils/aria";
 import { cn } from "../utils/cn";
 import { MODE_THEME } from "./ui/theme";
@@ -247,8 +247,10 @@ export function FilterBar() {
                 {formatNum(filteredApi().matchedRequests)}
               </span>{" "}
               of {formatNum(totalRequests())} requests (
-              {share() > 0 && share() < 0.1 ? "<0.1" : share().toFixed(share() >= 10 ? 0 : 1)}%) in{" "}
-              {formatNum(filteredApi().matchedEndpoints)} endpoints
+              {decimal(
+                share() > 0 && share() < 0.1 ? "<0.1" : share().toFixed(share() >= 10 ? 0 : 1),
+              )}
+              %) in {formatNum(filteredApi().matchedEndpoints)} endpoints
             </p>
           </Show>
         </div>

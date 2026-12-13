@@ -1,5 +1,6 @@
 import { reactive } from "../store/reactive";
 import { createStore } from "../store/createStore";
+import { preferencesStore } from "../store/preferencesStore";
 
 /**
  * Client IP → country / network lookups through the free country.is API
@@ -138,7 +139,7 @@ export async function resolveIps(values: string[]): Promise<void> {
   }
   if (Object.keys(local).length > 0)
     ipInfoStore.setState((s) => ({ infos: { ...s.infos, ...local } }));
-  if (remote.length === 0) return;
+  if (remote.length === 0 || !preferencesStore.getState().ipLookup) return;
   for (const ip of remote) inFlight.add(ip);
   ipInfoStore.setState((s) => ({ loading: s.loading + remote.length, error: null }));
   for (let start = 0; start < remote.length; start += BATCH) {
@@ -171,6 +172,7 @@ export async function resolveIps(values: string[]): Promise<void> {
   }
 }
 
+/** Looks up what the Clients tab last asked for and is still unknown. */
 export function retryIpLookup(): void {
   void resolveIps(lastRequested);
 }

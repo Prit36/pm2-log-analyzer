@@ -11,6 +11,7 @@ import {
   PasteDialog,
   Toast,
 } from "./components/shell/Overlays";
+import { Preferences } from "./components/shell/Preferences";
 import { Pm2AppView } from "./components/Pm2AppView";
 import { MongoAppView } from "./components/mongo/MongoAppView";
 import { NginxAppView } from "./components/nginx/NginxAppView";
@@ -74,6 +75,7 @@ export function App() {
       </Presence>
       <FileInputs />
       <PasteDialog />
+      <Preferences />
       <Toast />
     </div>
   );

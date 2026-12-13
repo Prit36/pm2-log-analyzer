@@ -25,6 +25,7 @@ import type {
 } from "../../mongo/types";
 import { mongoState, mongoStore, type MongoSelection } from "../../store/mongoStore";
 import { cn } from "../../utils/cn";
+import { formatClock, formatDay, formatMoment } from "../../utils/dateTime";
 import {
   formatBytes,
   formatCompact,
@@ -37,7 +38,7 @@ import { copyText } from "../ApiTable";
 import { LatencyHistogram } from "../charts/Histogram";
 import { ChartEmpty, chartColors, share } from "../charts/kit";
 import { SyncedTimeline } from "../charts/SyncedTimeline";
-import { fillGaps, formatMoment, HOUR_MS } from "../charts/time";
+import { fillGaps, HOUR_MS } from "../charts/time";
 import {
   BreakdownList,
   CopyButton,
@@ -316,7 +317,9 @@ function PlanStages(props: { plan: string }) {
             </span>
             <span class="min-w-0 break-words text-slate-600 dark:text-slate-300">{stage.keys}</span>
             <Show when={stage.times > 1}>
-              <span class="shrink-0 text-slate-500 dark:text-slate-400">×{stage.times}</span>
+              <span class="shrink-0 text-slate-500 dark:text-slate-400">
+                ×{formatNum(stage.times)}
+              </span>
             </Show>
           </li>
         )}
@@ -337,7 +340,9 @@ export function RunsCard(props: { operations: MongoOperation[] }) {
                 onClick={() => drill({ kind: "operation", key: String(row.row), operation: row })}
                 class="flex w-full items-baseline gap-3 rounded-md px-1.5 py-1.5 text-left text-[13px] tabular-nums hover:bg-slate-50 dark:hover:bg-slate-800/60"
               >
-                <span class="text-slate-700 dark:text-slate-300">{formatMoment(row.at)}</span>
+                <span class="shrink-0 text-slate-700 dark:text-slate-300">
+                  {formatMoment(row.at)}
+                </span>
                 <span class="min-w-0 flex-1 truncate text-right text-[11px] text-slate-500 dark:text-slate-400">
                   {formatNum(row.docs)} read · {formatNum(row.returned)} returned
                 </span>
@@ -538,8 +543,8 @@ export function SuggestionBody(props: { suggestion: MongoSuggestion }) {
   );
 }
 
-const day = (t: number) => formatMoment(t).split(", ")[0];
-const clock = (t: number) => formatMoment(t).split(", ")[1] ?? "—";
+const day = (t: number) => (t > 0 ? formatDay(t) : "—");
+const clock = (t: number) => (t > 0 ? formatClock(t) : "—");
 
 function eventDetailMeta({ details, detailCount, detailsCut }: MongoEvent): string | undefined {
   if (detailCount < 2) return undefined;

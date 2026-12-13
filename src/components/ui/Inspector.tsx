@@ -231,13 +231,20 @@ export function PercentileStrip(props: {
         {(p) => {
           const on = () => p.label === props.highlight;
           return (
-            <div class={cn("px-3 py-2 sm:px-2 sm:text-center", on() && props.highlightClass.cell)}>
+            <div
+              class={cn(
+                "px-3 py-2 sm:text-center",
+                props.items.length > 5 ? "sm:px-1" : "sm:px-2",
+                on() && props.highlightClass.cell,
+              )}
+            >
               <dt class="font-mono-data text-[11px] text-slate-500 dark:text-slate-400">
                 {p.label}
               </dt>
               <dd
                 class={cn(
-                  "font-mono-data text-[13px] tabular-nums",
+                  "font-mono-data tabular-nums",
+                  props.items.length > 5 ? "text-xs" : "text-[13px]",
                   on()
                     ? cn("font-semibold", props.highlightClass.value)
                     : "text-slate-800 dark:text-slate-200",

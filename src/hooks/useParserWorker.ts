@@ -6,6 +6,7 @@ import type {
 } from "../workers/logParserWorker";
 import LogParserWorker from "../workers/logParserWorker.ts?worker";
 import { analysisStore, workerParseOptions } from "../store/analysisStore";
+import { formatNum } from "../utils/format";
 import { isDesktop } from "../utils/platform";
 import { whenIdle } from "../utils/idle";
 import { createLatest } from "../utils/latest";
@@ -279,8 +280,8 @@ export async function finishPm2Streams(
   const result = finalizeBench(ms);
   showToast(
     fileCount > 1
-      ? `Parsed ${result?.summary.matched.toLocaleString() ?? 0} requests across ${fileCount} files in ${ms}ms`
-      : `Parsed ${result?.summary.matched.toLocaleString() ?? 0} requests in ${ms}ms`,
+      ? `Parsed ${formatNum(result?.summary.matched ?? 0)} requests across ${fileCount} files in ${ms}ms`
+      : `Parsed ${formatNum(result?.summary.matched ?? 0)} requests in ${ms}ms`,
   );
 }
 
@@ -291,7 +292,7 @@ export async function parseFile(file: File): Promise<void> {
   await runParse({ type: "PARSE_FILE", payload: { file, options } });
   const ms = Math.round(performance.now() - t0);
   const result = finalizeBench(ms);
-  showToast(`Parsed ${result?.summary.matched.toLocaleString() ?? 0} requests in ${ms}ms`);
+  showToast(`Parsed ${formatNum(result?.summary.matched ?? 0)} requests in ${ms}ms`);
 }
 
 export async function parseFiles(files: File[]): Promise<void> {
@@ -305,7 +306,7 @@ export async function parseFiles(files: File[]): Promise<void> {
   const ms = Math.round(performance.now() - t0);
   const result = finalizeBench(ms);
   showToast(
-    `Parsed ${result?.summary.matched.toLocaleString() ?? 0} requests across ${files.length} files in ${ms}ms`,
+    `Parsed ${formatNum(result?.summary.matched ?? 0)} requests across ${files.length} files in ${ms}ms`,
   );
 }
 
@@ -316,7 +317,7 @@ export async function parseText(text: string): Promise<void> {
   await runParse({ type: "PARSE_TEXT", payload: { text, options } });
   const ms = Math.round(performance.now() - t0);
   const result = finalizeBench(ms);
-  showToast(`Parsed ${result?.summary.matched.toLocaleString() ?? 0} requests in ${ms}ms`);
+  showToast(`Parsed ${formatNum(result?.summary.matched ?? 0)} requests in ${ms}ms`);
 }
 
 export async function reaggregate(): Promise<void> {

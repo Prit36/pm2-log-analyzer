@@ -1,6 +1,8 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { cn } from "../../utils/cn";
+import { formatHour } from "../../utils/dateTime";
 import { FloatingTooltip, TooltipCard, type TooltipRow } from "./kit";
+import { HOUR_MS } from "./time";
 
 export type HeatmapRow = {
   key: string;
@@ -12,6 +14,8 @@ export type HeatmapRow = {
 type Hover = { row: number; hour: number; x: number; y: number; cell: number; width: number };
 
 const HOURS = Array.from({ length: 24 }, (_, hour) => hour);
+/** "15" or "3 PM". */
+const hourTick = (hour: number) => formatHour(hour * HOUR_MS).replace(":00", "");
 const STEPS = [0.06, 0.3, 0.55, 0.8, 1];
 
 /**
@@ -72,8 +76,8 @@ export function Heatmap(props: {
         <span />
         <For each={HOURS}>
           {(hour) => (
-            <span class="text-center text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
-              {hour % 3 === 0 ? String(hour).padStart(2, "0") : ""}
+            <span class="flex justify-center text-[11px] whitespace-nowrap text-slate-500 tabular-nums dark:text-slate-400">
+              {hour % 3 === 0 ? hourTick(hour) : ""}
             </span>
           )}
         </For>
@@ -89,7 +93,7 @@ export function Heatmap(props: {
                     data-cell
                     data-row={rowIndex()}
                     data-hour={hour()}
-                    aria-label={`${row.label} ${String(hour()).padStart(2, "0")}:00 ${
+                    aria-label={`${row.label} ${formatHour(hour() * HOUR_MS)} ${
                       value == null ? "no data" : props.format(value)
                     }`}
                     class={cn(
