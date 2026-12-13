@@ -43,15 +43,21 @@ const METHOD_TONES = new Map<string, TagTone>([
   ["DELETE", "rose"],
 ]);
 
+/** Shortened so the badge stays narrow; the tooltip has the full name. */
+const METHOD_LABELS = new Map([
+  ["DELETE", "DEL"],
+  ["OPTIONS", "OPT"],
+]);
+
 /** HTTP method; a fixed width keeps the paths beside it aligned. */
 export function MethodBadge(props: { method: string }) {
   return (
     <Tag
       tone={METHOD_TONES.get(props.method) ?? "slate"}
       title={props.method}
-      class="block w-15 truncate px-1 text-center font-mono-data text-[10.5px] font-semibold"
+      class="block w-9 truncate px-0 text-center font-mono-data text-[10.5px] font-semibold"
     >
-      {props.method}
+      {METHOD_LABELS.get(props.method) ?? props.method}
     </Tag>
   );
 }
