@@ -222,17 +222,17 @@ export function LatencyHistogram(props: {
                   y2={bottom()}
                   stroke={c().axis}
                 />
-                <For each={geometry().labels}>
+                <For each={geometry().labels} keyed={false}>
                   {(label) => (
                     <text
-                      x={label.x}
+                      x={label().x}
                       y={bottom() + 6}
                       dy="0.71em"
                       text-anchor="middle"
                       font-size="11"
                       fill={c().tick}
                     >
-                      {label.text}
+                      {label().text}
                     </text>
                   )}
                 </For>

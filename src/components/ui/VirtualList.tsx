@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, type Accessor } from "solid-js";
+import { createMemo, createSignal, For, untrack, type Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 export type VirtualListApi = {
@@ -60,7 +60,7 @@ export function VirtualList<T>(props: {
           {(index) => {
             // Keep the last item while a shrinking list removes this row.
             // SAFETY: rows exist only for indices below items.length when created.
-            let last = props.items[index] as T;
+            let last = untrack(() => props.items[index]) as T;
             const item = (): T => {
               if (index >= props.items.length) return last;
               // SAFETY: the bounds check above keeps the index inside the list.

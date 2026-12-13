@@ -511,12 +511,12 @@ function PanelView(props: {
                       stroke-linejoin="round"
                     />
                     <Show when={props.data.length <= 2}>
-                      <For each={props.data}>
+                      <For each={props.data} keyed={false}>
                         {(p, i) => (
-                          <Show when={p[s.key] != null}>
+                          <Show when={p()[s.key] != null}>
                             <circle
-                              cx={geometry().xs[i()]}
-                              cy={geometry().y(p[s.key] ?? 0)}
+                              cx={geometry().xs[i]}
+                              cy={geometry().y(p()[s.key] ?? 0)}
                               r="4"
                               fill={s.color}
                               stroke={c().surface}
@@ -530,7 +530,9 @@ function PanelView(props: {
                 )
               }
             </For>
-            <For each={hoverBars()}>{(bar) => <path d={bar.d} fill={bar.color} />}</For>
+            <For each={hoverBars()} keyed={false}>
+              {(bar) => <path d={bar().d} fill={bar().color} />}
+            </For>
             <Show when={!isBars() && point()}>
               {(p) => (
                 <For each={geometry().series}>
@@ -561,17 +563,17 @@ function PanelView(props: {
                 y2={bottom()}
                 stroke={c().axis}
               />
-              <For each={xLabels()}>
+              <For each={xLabels()} keyed={false}>
                 {(label) => (
                   <text
-                    x={label.x}
+                    x={label().x}
                     y={bottom() + 6}
                     dy="0.71em"
                     text-anchor="middle"
                     font-size="11"
                     fill={c().tick}
                   >
-                    {label.text}
+                    {label().text}
                   </text>
                 )}
               </For>

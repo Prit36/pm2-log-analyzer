@@ -66,20 +66,20 @@ export function TooltipCard(props: { title: JSX.Element; rows: TooltipRow[] }) {
     <div class="min-w-40 animate-fade rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs shadow-lg shadow-slate-900/10 dark:border-slate-700 dark:bg-slate-900 dark:shadow-black/40">
       <div class="mb-1 font-medium text-slate-500 dark:text-slate-400">{props.title}</div>
       <ul class="flex flex-col gap-0.5">
-        <For each={props.rows}>
+        <For each={props.rows} keyed={false}>
           {(row) => (
             <li class="flex items-center gap-2">
-              <Show when={row.color}>
+              <Show when={row().color}>
                 <span
                   aria-hidden="true"
-                  class={cn("shrink-0", row.kind === "line" ? "h-0.5 w-3" : "size-2 rounded-sm")}
-                  style={{ background: row.color }}
+                  class={cn("shrink-0", row().kind === "line" ? "h-0.5 w-3" : "size-2 rounded-sm")}
+                  style={{ background: row().color }}
                 />
               </Show>
               <span class="font-mono-data font-semibold text-slate-900 tabular-nums dark:text-slate-100">
-                {row.value}
+                {row().value}
               </span>
-              <span class="truncate text-slate-500 dark:text-slate-400">{row.name}</span>
+              <span class="truncate text-slate-500 dark:text-slate-400">{row().name}</span>
             </li>
           )}
         </For>
@@ -121,15 +121,15 @@ export type LegendItem = { label: string; color: string; kind?: "bar" | "line" }
 export function ChartLegend(props: { items: LegendItem[] }) {
   return (
     <ul class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
-      <For each={props.items}>
+      <For each={props.items} keyed={false}>
         {(item) => (
           <li class="flex items-center gap-1.5">
             <span
               aria-hidden="true"
-              class={cn(item.kind === "line" ? "h-0.5 w-3" : "size-2 rounded-sm")}
-              style={{ background: item.color }}
+              class={cn(item().kind === "line" ? "h-0.5 w-3" : "size-2 rounded-sm")}
+              style={{ background: item().color }}
             />
-            {item.label}
+            {item().label}
           </li>
         )}
       </For>
@@ -222,19 +222,19 @@ export function ChartTabs<T extends string>(props: {
         TAB_PILL,
       )}
     >
-      <For each={props.options}>
+      <For each={props.options} keyed={false}>
         {(option) => (
           <button
             type="button"
-            data-testid={option.testId}
-            aria-pressed={ariaBool(props.value === option.value)}
-            onClick={() => props.onChange(option.value)}
+            data-testid={option().testId}
+            aria-pressed={ariaBool(props.value === option().value)}
+            onClick={() => props.onChange(option().value)}
             class={cn(
               "whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-medium text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100",
-              props.value === option.value && MODE_THEME[props.mode].segActive,
+              props.value === option().value && MODE_THEME[props.mode].segActive,
             )}
           >
-            {option.label}
+            {option().label}
           </button>
         )}
       </For>

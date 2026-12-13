@@ -405,48 +405,48 @@ export function MongoShapeMap() {
                   if (point) select({ kind: "shape", key: point.p.id });
                 }}
               >
-                <For each={geometry().xTicks}>
+                <For each={geometry().xTicks} keyed={false}>
                   {(tick) => (
                     <>
                       <line
-                        x1={tick.at}
-                        x2={tick.at}
+                        x1={tick().at}
+                        x2={tick().at}
                         y1={plot().top}
                         y2={plot().top + plot().height}
                         stroke={c().grid}
                       />
                       <text
-                        x={tick.at}
+                        x={tick().at}
                         y={plot().top + plot().height + 6}
                         dy="0.71em"
                         text-anchor="middle"
                         font-size="11"
                         fill={c().tick}
                       >
-                        {formatCompact(tick.v)}
+                        {formatCompact(tick().v)}
                       </text>
                     </>
                   )}
                 </For>
-                <For each={geometry().yTicks}>
+                <For each={geometry().yTicks} keyed={false}>
                   {(tick) => (
                     <>
                       <line
                         x1={plot().left}
                         x2={plot().left + plot().width}
-                        y1={tick.at}
-                        y2={tick.at}
+                        y1={tick().at}
+                        y2={tick().at}
                         stroke={c().grid}
                       />
                       <text
                         x={plot().left - 8}
-                        y={tick.at}
+                        y={tick().at}
                         dy="0.32em"
                         text-anchor="end"
                         font-size="11"
                         fill={c().tick}
                       >
-                        {formatMsTick(tick.v)}
+                        {formatMsTick(tick().v)}
                       </text>
                     </>
                   )}
@@ -501,14 +501,14 @@ export function MongoShapeMap() {
                   stroke-width="1.5"
                   class="cursor-pointer"
                 >
-                  <For each={geometry().points}>
+                  <For each={geometry().points} keyed={false}>
                     {(point) => (
                       <circle
-                        data-i={point.i}
-                        cx={point.cx}
-                        cy={point.cy}
-                        r={point.r}
-                        fill={point.p.collscans > 0 ? c().collscan : c().accent.mongo}
+                        data-i={point().i}
+                        cx={point().cx}
+                        cy={point().cy}
+                        r={point().r}
+                        fill={point().p.collscans > 0 ? c().collscan : c().accent.mongo}
                       />
                     )}
                   </For>
