@@ -32,7 +32,7 @@ const CLASS: PCWSTR = w!("LogAnalyzer");
 const EMBEDDED_ORIGIN: &str = "http://tauri.localhost";
 const PROFILE: &str = "com.pm2loganalyzer.desktop";
 /// Debug builds show the Vite dev server (`pnpm desktop:dev`).
-const ORIGIN: &str = if cfg!(debug_assertions) {
+pub(crate) const ORIGIN: &str = if cfg!(debug_assertions) {
     "http://localhost:5173"
 } else {
     EMBEDDED_ORIGIN

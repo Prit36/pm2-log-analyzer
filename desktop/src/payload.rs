@@ -4,24 +4,31 @@
 //! which suits small messages only. Commands return a small [`crate::PayloadRef`]
 //! instead of a multi-megabyte result; the webview fetches the bytes from here.
 //!
-//! The listener is bound to an ephemeral 127.0.0.1 port with a per-process
-//! random path token, so only this process's own webview can read payloads.
+//! The listener is bound to an ephemeral 127.0.0.1 port, which every local process and
+//! every website can reach. Requests must carry the per-process random path token, and
+//! only the app's own origin may read responses.
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::shell::ORIGIN;
 
 /// How many of the most recent payloads stay fetchable. Extra headroom lets the
 /// webview retry or re-read a payload, while bounding retained memory.
 const KEEP_PAYLOADS: usize = 4;
 const MAX_REQUEST_BYTES: usize = 2048;
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct PayloadServer {
-    base: String,
-    payloads: Mutex<VecDeque<(u64, Vec<u8>)>>,
+    /// `http://127.0.0.1:<port>`
+    host: String,
+    /// `/p/<token>/`, which every request path starts with.
+    prefix: String,
+    payloads: Mutex<VecDeque<(u64, Arc<Vec<u8>>)>>,
     next: AtomicU64,
 }
 
@@ -34,14 +41,15 @@ impl PayloadServer {
             .expect("payload listener address")
             .port();
         let server = Arc::new(Self {
-            base: format!("http://127.0.0.1:{port}/p/{}", random_token()),
+            host: format!("http://127.0.0.1:{port}"),
+            prefix: format!("/p/{}/", random_token()),
             payloads: Mutex::new(VecDeque::new()),
             next: AtomicU64::new(1),
         });
         let serving = Arc::clone(&server);
         std::thread::Builder::new()
             .name("payload-server".into())
-            .spawn(move || serving.accept_loop(listener))
+            .spawn(move || serving.accept_loop(&listener))
             .expect("spawn payload server");
         server
     }
@@ -49,27 +57,30 @@ impl PayloadServer {
     /// Retain one payload and return the reference the webview fetches it with.
     pub fn publish(&self, bytes: Vec<u8>) -> (u64, String, usize) {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let url = format!("{}/{}", self.base, id);
+        let url = format!("{}{}{id}", self.host, self.prefix);
         let length = bytes.len();
         let mut payloads = self.payloads.lock().unwrap();
-        payloads.push_back((id, bytes));
+        payloads.push_back((id, Arc::new(bytes)));
         while payloads.len() > KEEP_PAYLOADS {
             payloads.pop_front();
         }
         (id, url, length)
     }
 
-    /// Serve requests one at a time; each connection carries exactly one.
-    fn accept_loop(&self, listener: TcpListener) {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else {
-                continue;
-            };
-            let _ = self.serve(&mut stream);
+    /// Each connection carries one request and gets its own thread, so an idle one
+    /// (a browser preconnect, a port scan) never holds up the next payload.
+    fn accept_loop(self: Arc<Self>, listener: &TcpListener) {
+        for mut stream in listener.incoming().flatten() {
+            let server = Arc::clone(&self);
+            let _ = std::thread::Builder::new()
+                .name("payload-request".into())
+                .spawn(move || server.serve(&mut stream));
         }
     }
 
     fn serve(&self, stream: &mut TcpStream) -> std::io::Result<()> {
+        stream.set_read_timeout(Some(IO_TIMEOUT))?;
+        stream.set_write_timeout(Some(IO_TIMEOUT))?;
         let mut request = [0u8; MAX_REQUEST_BYTES];
         let mut filled = 0;
         while filled < request.len() {
@@ -84,18 +95,18 @@ impl PayloadServer {
         }
         let head = String::from_utf8_lossy(&request[..filled]);
         let path = head.split_whitespace().nth(1).unwrap_or("");
-        let id = path.rsplit('/').next().and_then(|last| last.parse::<u64>().ok());
-
-        let payloads = self.payloads.lock().unwrap();
-        match id.and_then(|id| {
-            payloads
-                .iter()
-                .find(|(stored, _)| *stored == id)
-                .map(|(_, bytes)| bytes)
-        }) {
-            Some(bytes) => write_response(stream, "200 OK", "application/json", bytes),
+        match self.payload(path) {
+            Some(bytes) => write_response(stream, "200 OK", "application/json", &bytes),
             None => write_response(stream, "404 Not Found", "text/plain", b"not found"),
         }
+    }
+
+    /// The payload at `path`, if it carries this process's token.
+    fn payload(&self, path: &str) -> Option<Arc<Vec<u8>>> {
+        let id = path.strip_prefix(&self.prefix)?.parse::<u64>().ok()?;
+        let payloads = self.payloads.lock().unwrap();
+        let (_, bytes) = payloads.iter().find(|(stored, _)| *stored == id)?;
+        Some(Arc::clone(bytes))
     }
 }
 
@@ -109,7 +120,7 @@ fn write_response(
 ) -> std::io::Result<()> {
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\
-         Access-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+         Access-Control-Allow-Origin: {ORIGIN}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(head.as_bytes())?;
