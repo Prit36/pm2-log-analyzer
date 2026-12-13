@@ -26,14 +26,15 @@ export class BzipBlockDecoder {
         return ret >>> 0;
     }
     /**
-     * @param {Uint8Array} input
+     * @param {Uint8Array | number[]} input
      * @param {number} start_bit
      * @returns {number}
      */
     decode(input, start_bit) {
+        const val2 = +start_bit;
         const ptr0 = passArray8ToWasm0(input, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.bzipblockdecoder_decode(this.__wbg_ptr, ptr0, len0, start_bit);
+        const ret = wasm.bzipblockdecoder_decode(this.__wbg_ptr, ptr0, len0, val2);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -95,7 +96,7 @@ export class BzipScanner {
         return this;
     }
     /**
-     * @param {Uint8Array} bytes
+     * @param {Uint8Array | number[]} bytes
      */
     scan(bytes) {
         const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
@@ -128,14 +129,15 @@ export class FastDecompressor {
     /**
      * Decompress raw deflate bytes directly into linear memory.
      * Returns raw pointer in Wasm memory to avoid intermediate copies.
-     * @param {Uint8Array} compressed
+     * @param {Uint8Array | number[]} compressed
      * @param {number} uncompressed_size
      * @returns {number}
      */
     decompress_deflate(compressed, uncompressed_size) {
+        const val2 = +uncompressed_size;
         const ptr0 = passArray8ToWasm0(compressed, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.fastdecompressor_decompress_deflate(this.__wbg_ptr, ptr0, len0, uncompressed_size);
+        const ret = wasm.fastdecompressor_decompress_deflate(this.__wbg_ptr, ptr0, len0, val2);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -143,7 +145,7 @@ export class FastDecompressor {
     }
     /**
      * Decompress Gzip bytes directly into linear memory.
-     * @param {Uint8Array} gz_bytes
+     * @param {Uint8Array | number[]} gz_bytes
      * @returns {number}
      */
     decompress_gzip(gz_bytes) {
@@ -157,15 +159,17 @@ export class FastDecompressor {
     }
     /**
      * Decode a dictionary-reset LZMA2 range into a reusable worker output window.
-     * @param {Uint8Array} compressed
+     * @param {Uint8Array | number[]} compressed
      * @param {number} dict_size
      * @param {number} output_size
      * @returns {number}
      */
     decompress_lzma2(compressed, dict_size, output_size) {
+        const val2 = +dict_size;
+        const val3 = +output_size;
         const ptr0 = passArray8ToWasm0(compressed, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.fastdecompressor_decompress_lzma2(this.__wbg_ptr, ptr0, len0, dict_size, output_size);
+        const ret = wasm.fastdecompressor_decompress_lzma2(this.__wbg_ptr, ptr0, len0, val2, val3);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -300,7 +304,7 @@ export class TarStream {
         wasm.__wbg_tarstream_free(ptr, 0);
     }
     /**
-     * @param {Uint8Array} bytes
+     * @param {Uint8Array | number[]} bytes
      */
     feed(bytes) {
         const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
@@ -347,16 +351,19 @@ export class XzBlockDecoder {
         wasm.__wbg_xzblockdecoder_free(ptr, 0);
     }
     /**
-     * @param {Uint8Array} input
+     * @param {Uint8Array | number[]} input
      * @param {number} check
      * @param {number} unpadded
      * @param {number} size
      * @returns {number}
      */
     decode(input, check, unpadded, size) {
+        const val2 = +check;
+        const val3 = +unpadded;
+        const val4 = +size;
         const ptr0 = passArray8ToWasm0(input, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.xzblockdecoder_decode(this.__wbg_ptr, ptr0, len0, check, unpadded, size);
+        const ret = wasm.xzblockdecoder_decode(this.__wbg_ptr, ptr0, len0, val2, val3, val4);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -381,17 +388,24 @@ if (Symbol.dispose) XzBlockDecoder.prototype[Symbol.dispose] = XzBlockDecoder.pr
 /**
  * Fast classifier for standalone files or buffers
  * @param {string} name
- * @param {Uint8Array} sample
+ * @param {Uint8Array | number[]} sample
  * @returns {string}
  */
 export function classify_log_name_or_content(name, sample) {
     let deferred3_0;
     let deferred3_1;
     try {
-        const ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passArray8ToWasm0(sample, wasm.__wbindgen_malloc);
-        const len1 = WASM_VECTOR_LEN;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray8ToWasm0(sample, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
         const ret = wasm.classify_log_name_or_content(ptr0, len0, ptr1, len1);
         deferred3_0 = ret[0];
         deferred3_1 = ret[1];
@@ -403,14 +417,15 @@ export function classify_log_name_or_content(name, sample) {
 
 /**
  * CRC-32 of `bytes`, continuing from the CRC-32 of the bytes before them (0 at the start).
- * @param {Uint8Array} bytes
+ * @param {Uint8Array | number[]} bytes
  * @param {number} previous
  * @returns {number}
  */
 export function crc32(bytes, previous) {
+    const val2 = +previous;
     const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.crc32(ptr0, len0, previous);
+    const ret = wasm.crc32(ptr0, len0, val2);
     return ret >>> 0;
 }
 
@@ -426,9 +441,10 @@ export function crc32(bytes, previous) {
  * @returns {number}
  */
 export function extract_archive_stream(length, format, read, begin, chunk, commit, skipped, on_manifest) {
+    const val2 = +length;
     const ptr0 = passStringToWasm0(format, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.extract_archive_stream(length, ptr0, len0, read, begin, chunk, commit, skipped, on_manifest);
+    const ret = wasm.extract_archive_stream(val2, ptr0, len0, read, begin, chunk, commit, skipped, on_manifest);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -437,24 +453,33 @@ export function extract_archive_stream(length, format, read, begin, chunk, commi
 
 /**
  * Returns a metadata-only LZMA2 plan, or undefined when the general decoder is required.
- * @param {Uint8Array} signature
- * @param {Uint8Array} tail
+ * @param {Uint8Array | number[]} signature
+ * @param {Uint8Array | number[]} tail
  * @param {number} tail_offset
  * @param {number} length
  * @returns {string | undefined}
  */
 export function inspect_sevenz(signature, tail, tail_offset, length) {
-    const ptr0 = passArray8ToWasm0(signature, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArray8ToWasm0(tail, wasm.__wbindgen_malloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ret = wasm.inspect_sevenz(ptr0, len0, ptr1, len1, tail_offset, length);
-    let v3;
+    const val3 = +tail_offset;
+    const val4 = +length;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray8ToWasm0(signature, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray8ToWasm0(tail, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.inspect_sevenz(ptr0, len0, ptr1, len1, val3, val4);
+    let v5;
     if (ret[0] !== 0) {
-        v3 = getStringFromWasm0(ret[0], ret[1]).slice();
+        v5 = getStringFromWasm0(ret[0], ret[1]);
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
     }
-    return v3;
+    return v5;
 }
 
 /**
@@ -493,7 +518,7 @@ export function inspect_xz_blob(length, read) {
     }
     let v1;
     if (ret[0] !== 0) {
-        v1 = getStringFromWasm0(ret[0], ret[1]).slice();
+        v1 = getStringFromWasm0(ret[0], ret[1]);
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
     }
     return v1;
@@ -512,51 +537,50 @@ export function sevenz_crc_combine(left, right, right_length) {
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
-        __wbg___wbindgen_string_get_b0ca35b86a603356: function(arg0, arg1) {
+        __wbg___wbindgen_string_get_7ce8eee7fd327545: function(arg0, arg1) {
             const obj = arg1;
             const ret = typeof(obj) === 'string' ? obj : undefined;
             var ptr1 = isLikeNone(ret) ? 0 : passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             var len1 = WASM_VECTOR_LEN;
-            getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
-            getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
+            getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 1, len1, true);
+            getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, ptr1, true);
         },
-        __wbg___wbindgen_throw_344f42d3211c4765: function(arg0, arg1) {
+        __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
             throw new Error(getStringFromWasm0(arg0, arg1));
         },
-        __wbg_call_44b7209e1e252e6a: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4) {
+        __wbg_call_275b78b3b6520b92: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4) {
             const ret = arg0.call(arg1, arg2, arg3, arg4);
             return ret;
         }, arguments); },
-        __wbg_call_8a2dd23819f8a60a: function() { return handleError(function (arg0, arg1) {
+        __wbg_call_40b008ba32f73991: function() { return handleError(function (arg0, arg1) {
             const ret = arg0.call(arg1);
             return ret;
         }, arguments); },
-        __wbg_call_a6e5c5dce5018821: function() { return handleError(function (arg0, arg1, arg2) {
+        __wbg_call_a410eb4b59ed5965: function() { return handleError(function (arg0, arg1, arg2) {
             const ret = arg0.call(arg1, arg2);
             return ret;
         }, arguments); },
-        __wbg_call_e3b662382210db98: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+        __wbg_call_fc92fee6137d452d: function() { return handleError(function (arg0, arg1, arg2, arg3) {
             const ret = arg0.call(arg1, arg2, arg3);
             return ret;
         }, arguments); },
-        __wbindgen_cast_0000000000000001: function(arg0) {
+        __wbindgen_generic_0000000000000001: function(arg0) {
             // Cast intrinsic for `F64 -> Externref`.
             const ret = arg0;
             return ret;
         },
-        __wbindgen_cast_0000000000000002: function(arg0, arg1) {
+        __wbindgen_generic_0000000000000002: function(arg0, arg1) {
             // Cast intrinsic for `Ref(String) -> Externref`.
             const ret = getStringFromWasm0(arg0, arg1);
             return ret;
         },
         __wbindgen_init_externref_table: function() {
             const table = wasm.__wbindgen_externrefs;
-            const offset = table.grow(4);
             table.set(0, undefined);
-            table.set(offset + 0, undefined);
-            table.set(offset + 1, null);
-            table.set(offset + 2, true);
-            table.set(offset + 3, false);
+            table.set(1024, undefined);
+            table.set(1025, null);
+            table.set(1026, true);
+            table.set(1027, false);
         },
     };
     return {
@@ -599,7 +623,8 @@ function getDataViewMemory0() {
 }
 
 function getStringFromWasm0(ptr, len) {
-    return decodeText(ptr >>> 0, len);
+    ptr = ptr >>> 0;
+    return decodeText(getUint8ArrayMemory0().subarray(ptr, ptr + len));
 }
 
 let cachedUint8ArrayMemory0 = null;
@@ -673,18 +698,18 @@ function takeFromExternrefTable0(idx) {
     return value;
 }
 
-let cachedTextDecoder = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true });
+let cachedTextDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
 cachedTextDecoder.decode();
 const MAX_SAFARI_DECODE_BYTES = 2146435072;
 let numBytesDecoded = 0;
-function decodeText(ptr, len) {
-    numBytesDecoded += len;
+function decodeText(bytes) {
+    numBytesDecoded += bytes.length;
     if (numBytesDecoded >= MAX_SAFARI_DECODE_BYTES) {
-        cachedTextDecoder = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true });
+        cachedTextDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
         cachedTextDecoder.decode();
-        numBytesDecoded = len;
+        numBytesDecoded = bytes.length;
     }
-    return cachedTextDecoder.decode(getUint8ArrayMemory0().subarray(ptr, ptr + len));
+    return cachedTextDecoder.decode(bytes);
 }
 
 const cachedTextEncoder = new TextEncoder();
@@ -715,11 +740,15 @@ function __wbg_finalize_init(instance, module) {
 
 async function __wbg_load(module, imports) {
     if (typeof Response === 'function' && module instanceof Response) {
+        if (!module.ok) {
+            throw new Error(`failed to fetch Wasm: ${module.status} ${module.statusText} fetching '${module.url}'`);
+        }
+
         if (typeof WebAssembly.instantiateStreaming === 'function') {
             try {
                 return await WebAssembly.instantiateStreaming(module, imports);
             } catch (e) {
-                const validResponse = module.ok && expectedResponseType(module.type);
+                const validResponse = expectedResponseType(module.type);
 
                 if (validResponse && module.headers.get('Content-Type') !== 'application/wasm') {
                     console.warn("`WebAssembly.instantiateStreaming` failed because your server does not serve Wasm with `application/wasm` MIME type. Falling back to `WebAssembly.instantiate` which is slower. Original error:\n", e);
@@ -768,9 +797,17 @@ function initSync(module) {
     return __wbg_finalize_init(instance, module);
 }
 
+let __wbg_init_promise;
 async function __wbg_init(module_or_path) {
     if (wasm !== undefined) return wasm;
+    if (__wbg_init_promise === undefined) {
+        __wbg_init_promise = __wbg_init_once(module_or_path);
+        __wbg_init_promise.catch(() => { __wbg_init_promise = undefined; });
+    }
+    return __wbg_init_promise;
+}
 
+async function __wbg_init_once(module_or_path) {
 
     if (module_or_path !== undefined) {
         if (Object.getPrototypeOf(module_or_path) === Object.prototype) {

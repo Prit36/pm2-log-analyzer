@@ -22,9 +22,8 @@ fn compile_resources(out: &Path) {
     if let Some(linker) = cc::windows_registry::find_tool(&env::var("TARGET").unwrap(), "link.exe")
     {
         let path = linker
-            .env()
-            .iter()
-            .find(|(name, _)| name == "PATH")
+            .get_envs()
+            .find(|(name, _)| *name == "PATH")
             .map(|(_, path)| path);
         for dir in path.iter().flat_map(env::split_paths) {
             if dir.join("rc.exe").exists() {

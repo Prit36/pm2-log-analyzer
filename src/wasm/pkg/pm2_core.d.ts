@@ -30,7 +30,7 @@ export class Pm2Engine {
     /**
      * One endpoint's filtered hits by date and hour; see [`store::encode_timeline`].
      */
-    endpoint_timeline(normalize_mode: number, status_family: number, min_ms: number, date_filter: Uint8Array, method: number, path: Uint8Array): Uint8Array;
+    endpoint_timeline(normalize_mode: number, status_family: number, min_ms: number, date_filter: Uint8Array | number[], method: number, path: Uint8Array | number[]): Uint8Array;
     /**
      * Lazily build normalize map for one mode (0/1/2). Prefer this over finalize_paths.
      */
@@ -60,10 +60,10 @@ export class Pm2Engine {
     /**
      * One-shot parse (copies via wasm-bindgen) — tests / small text only.
      */
-    parse_shard(buf: Uint8Array, shard_start: number, shard_end: number, file_size: number): number;
+    parse_shard(buf: Uint8Array | number[], shard_start: number, shard_end: number, file_size: number): number;
     path_bytes(path_id: number): Uint8Array | undefined;
     path_count(): number;
-    reaggregate(normalize_mode: number, status_family: number, min_ms: number, date_filter: Uint8Array, need_summary: boolean): Uint8Array;
+    reaggregate(normalize_mode: number, status_family: number, min_ms: number, date_filter: Uint8Array | number[], need_summary: boolean): Uint8Array;
     /**
      * Prepare normalized paths and the summary for everything parsed so far.
      */
@@ -76,7 +76,7 @@ export class Pm2Engine {
 /**
  * Merge shard PM2P partials into browser API columns; see [`store::merge_pm2_columns`].
  */
-export function merge_pm2_columns(wires: Uint8Array, lengths: Uint32Array, method_count: number, get_index: number): Uint8Array;
+export function merge_pm2_columns(wires: Uint8Array | number[], lengths: Uint32Array | number[], method_count: number, get_index: number): Uint8Array;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
@@ -114,8 +114,8 @@ export interface InitOutput {
     readonly pm2engine_unmatched_sample_wire: (a: number) => [number, number];
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
-    readonly __externref_table_dealloc: (a: number) => void;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;
+    readonly __externref_table_dealloc: (a: number) => void;
     readonly __wbindgen_start: () => void;
 }
 

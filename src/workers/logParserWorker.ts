@@ -169,7 +169,6 @@ let shardPool: Worker[] = [];
 let wasmModule: WebAssembly.Module | null = null;
 let shardsReady = false;
 
-let hitCount = 0;
 let unmatchedCount = 0;
 let unmatchedSample: string[] = [];
 let cronEvents: CronEventCompact[] = [];
@@ -204,7 +203,6 @@ function shardCountFor(fileSize: number): number {
 }
 
 function resetMeta() {
-  hitCount = 0;
   unmatchedCount = 0;
   unmatchedSample = [];
   cronEvents = [];
@@ -387,7 +385,6 @@ function runShardEnsureMode(worker: Worker, epoch: number, mode: number): Promis
 }
 
 function absorbMeta(shards: ShardParsed[]) {
-  hitCount = 0;
   unmatchedCount = 0;
   unmatchedSample = [];
   cronEvents = [];
@@ -396,7 +393,6 @@ function absorbMeta(shards: ShardParsed[]) {
   const allDates: string[] = [];
   const dailyPartials = [];
   for (const s of shards) {
-    hitCount += s.hitCount;
     unmatchedCount += s.unmatchedCount;
     mask |= s.methodsMask;
     hourlyPartials.push(decodeHourlyWire(new Uint8Array(s.hourlyWire)));

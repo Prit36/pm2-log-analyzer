@@ -6,7 +6,7 @@ export class BzipBlockDecoder {
     [Symbol.dispose](): void;
     block_length(): number;
     crc(): number;
-    decode(input: Uint8Array, start_bit: number): number;
+    decode(input: Uint8Array | number[], start_bit: number): number;
     end_bit(): number;
     constructor();
     output_len(): number;
@@ -17,7 +17,7 @@ export class BzipScanner {
     [Symbol.dispose](): void;
     markers(): string;
     constructor();
-    scan(bytes: Uint8Array): void;
+    scan(bytes: Uint8Array | number[]): void;
 }
 
 /**
@@ -34,15 +34,15 @@ export class FastDecompressor {
      * Decompress raw deflate bytes directly into linear memory.
      * Returns raw pointer in Wasm memory to avoid intermediate copies.
      */
-    decompress_deflate(compressed: Uint8Array, uncompressed_size: number): number;
+    decompress_deflate(compressed: Uint8Array | number[], uncompressed_size: number): number;
     /**
      * Decompress Gzip bytes directly into linear memory.
      */
-    decompress_gzip(gz_bytes: Uint8Array): number;
+    decompress_gzip(gz_bytes: Uint8Array | number[]): number;
     /**
      * Decode a dictionary-reset LZMA2 range into a reusable worker output window.
      */
-    decompress_lzma2(compressed: Uint8Array, dict_size: number, output_size: number): number;
+    decompress_lzma2(compressed: Uint8Array | number[], dict_size: number, output_size: number): number;
     constructor();
     output_crc(offset: number, length: number): number;
     output_len(): number;
@@ -88,7 +88,7 @@ export class InflateStream {
 export class TarStream {
     free(): void;
     [Symbol.dispose](): void;
-    feed(bytes: Uint8Array): void;
+    feed(bytes: Uint8Array | number[]): void;
     finish(): number;
     constructor(begin: Function, chunk: Function, commit: Function, skipped: Function);
 }
@@ -96,7 +96,7 @@ export class TarStream {
 export class XzBlockDecoder {
     free(): void;
     [Symbol.dispose](): void;
-    decode(input: Uint8Array, check: number, unpadded: number, size: number): number;
+    decode(input: Uint8Array | number[], check: number, unpadded: number, size: number): number;
     constructor();
     output_len(): number;
 }
@@ -104,19 +104,19 @@ export class XzBlockDecoder {
 /**
  * Fast classifier for standalone files or buffers
  */
-export function classify_log_name_or_content(name: string, sample: Uint8Array): string;
+export function classify_log_name_or_content(name: string, sample: Uint8Array | number[]): string;
 
 /**
  * CRC-32 of `bytes`, continuing from the CRC-32 of the bytes before them (0 at the start).
  */
-export function crc32(bytes: Uint8Array, previous: number): number;
+export function crc32(bytes: Uint8Array | number[], previous: number): number;
 
 export function extract_archive_stream(length: number, format: string, read: Function, begin: Function, chunk: Function, commit: Function, skipped: Function, on_manifest: Function): number;
 
 /**
  * Returns a metadata-only LZMA2 plan, or undefined when the general decoder is required.
  */
-export function inspect_sevenz(signature: Uint8Array, tail: Uint8Array, tail_offset: number, length: number): string | undefined;
+export function inspect_sevenz(signature: Uint8Array | number[], tail: Uint8Array | number[], tail_offset: number, length: number): string | undefined;
 
 export function inspect_tar_blob(length: number, read: Function): string;
 
@@ -133,6 +133,7 @@ export interface InitOutput {
     readonly __wbg_fastdecompressor_free: (a: number, b: number) => void;
     readonly __wbg_inflatestream_free: (a: number, b: number) => void;
     readonly __wbg_tarstream_free: (a: number, b: number) => void;
+    readonly __wbg_xzblockdecoder_free: (a: number, b: number) => void;
     readonly bzipblockdecoder_block_length: (a: number) => number;
     readonly bzipblockdecoder_crc: (a: number) => number;
     readonly bzipblockdecoder_decode: (a: number, b: number, c: number, d: number) => [number, number, number];
@@ -163,21 +164,20 @@ export interface InitOutput {
     readonly inspect_sevenz: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly inspect_tar_blob: (a: number, b: any) => [number, number, number, number];
     readonly inspect_xz_blob: (a: number, b: any) => [number, number, number, number];
+    readonly sevenz_crc_combine: (a: number, b: number, c: number) => number;
     readonly tarstream_feed: (a: number, b: number, c: number) => [number, number];
     readonly tarstream_finish: (a: number) => [number, number, number];
     readonly tarstream_new: (a: any, b: any, c: any, d: any) => number;
     readonly xzblockdecoder_decode: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
-    readonly xzblockdecoder_output_len: (a: number) => number;
-    readonly __wbg_xzblockdecoder_free: (a: number, b: number) => void;
-    readonly sevenz_crc_combine: (a: number, b: number, c: number) => number;
     readonly xzblockdecoder_new: () => number;
+    readonly xzblockdecoder_output_len: (a: number) => number;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
+    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_exn_store: (a: number) => void;
     readonly __externref_table_alloc: () => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __externref_table_dealloc: (a: number) => void;
-    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_start: () => void;
 }
 

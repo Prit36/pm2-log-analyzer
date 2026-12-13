@@ -36,7 +36,7 @@ export class MongoEngine {
     /**
      * Merge shard byte array directly into this engine
      */
-    merge_shard_bytes(data: Uint8Array): void;
+    merge_shard_bytes(data: Uint8Array | number[]): void;
     constructor();
     /**
      * Parse shard directly from the ingest window without extra copying
