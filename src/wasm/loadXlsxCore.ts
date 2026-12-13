@@ -1,8 +1,9 @@
-import { XLSX_CORE_WASM_BASE64 } from "./xlsxCoreBytes";
+import xlsxCoreUrl from "./pkg_xlsx/xlsx_core_bg.wasm?url";
 
-export function xlsxCoreWasmBytes(): Uint8Array {
-  const bin = atob(XLSX_CORE_WASM_BASE64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
+let cachedModule: Promise<WebAssembly.Module> | undefined;
+
+/** Compiled once by the export worker. */
+export function compileXlsxCoreModule(): Promise<WebAssembly.Module> {
+  if (!cachedModule) cachedModule = WebAssembly.compileStreaming(fetch(xlsxCoreUrl));
+  return cachedModule;
 }

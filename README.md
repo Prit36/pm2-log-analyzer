@@ -241,7 +241,7 @@ The [subsequent RAR migration](docs/browser-rar-rust-migration.md) uses a differ
 
 RAR whole-import peak memory remained effectively unchanged. The final build's ZIP diagnostic averaged 1,160 ms versus 1,083 ms in the preceding pass (+7.2%); the measurements do not establish zero regression. See both reports for extraction timings, throughput, memory, output hashes, and every raw run. Desktop code was unchanged in these passes.
 
-The separate RAR Wasm asset is 657,168 bytes (214,035 bytes with gzip level 9). It is fetched only for RAR imports. The shared ZIP/archive Wasm is 548,096 bytes and remains embedded in the main JavaScript bundle.
+The separate RAR Wasm asset is 657,168 bytes (214,035 bytes with gzip level 9). It is fetched only for RAR imports. The other cores are separate `.wasm` assets too, fetched by the workers that use them.
 
 ---
 
@@ -333,10 +333,10 @@ npm run fmt:check
 
 ### 4. Rebuild WebAssembly Modules (Optional)
 
-Recompiles all six Rust cores and regenerates checked-in artifacts. PM2, MongoDB, Nginx, ZIP/archive, and XLSX cores embed optimized bytes in `src/wasm/*Bytes.ts`; RAR emits a separate `.wasm` asset under `src/wasm/pkg_rar/` for on-demand loading. Normal web builds use these checked-in artifacts without requiring Rust.
+Recompiles all six Rust cores and regenerates checked-in artifacts. Each core is a `.wasm` file under `src/wasm/pkg*/` that its worker compiles while it downloads (`src/wasm/load*Core.ts`). Normal web builds use these checked-in artifacts without requiring Rust.
 
 - Requires `wasm32-unknown-unknown` target.
-- Requires `wasm-bindgen-cli` (v0.2.126 matching `Cargo.toml`).
+- Requires `wasm-bindgen-cli` (v0.2.130 matching `Cargo.toml`).
 - Requires `wasm-opt` from [Binaryen](https://github.com/WebAssembly/binaryen/releases) on your `PATH`.
 
 ```bash
@@ -398,7 +398,7 @@ Benchmark histories and stage breakdowns are appended to `scripts/bench/*_histor
 │   ├── services/          # Desktop bridge (desktop.ts messages, nativeBridge.ts ingest)
 │   ├── store/             # Vanilla stores (createStore) + reactive() Solid views (analysisStore, mongoStore, appModeStore)
 │   ├── utils/             # Formatters, RelHist sketches, ZIP extractor (zipExtractor.ts), XLSX builder (xlsx.ts)
-│   ├── wasm/              # Embedded Wasm bytes, lazy RAR asset, wasm-bindgen glue
+│   ├── wasm/              # Wasm cores, their loaders and wasm-bindgen glue
 │   └── workers/           # Web Workers (logParserWorker, mongoParserWorker, zipExtractWorker, xlsxWorker)
 ├── desktop/               # Native desktop application (Rust + WebView2)
 │   ├── build.rs           # Embeds the icon, version info and compressed frontend

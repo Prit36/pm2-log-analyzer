@@ -1,5 +1,5 @@
-import { xlsxCoreWasmBytes } from "../wasm/loadXlsxCore";
-import { initSync, XlsxWriter } from "../wasm/pkg_xlsx/xlsx_core.js";
+import { compileXlsxCoreModule } from "../wasm/loadXlsxCore";
+import init, { XlsxWriter } from "../wasm/pkg_xlsx/xlsx_core.js";
 
 export type XlsxColumnSpec = { kind: "number" | "text"; style: number } | { kind: "choice" };
 
@@ -40,9 +40,9 @@ type ZipEntry = {
 
 const DRAIN_BYTES = 1 << 20;
 
-// SAFETY: The decoded bytes are ArrayBuffer-backed and satisfy BufferSource.
-const { memory } = initSync({ module: xlsxCoreWasmBytes() as BufferSource });
-const writer = new XlsxWriter();
+// Set by `start`, which every op waits for.
+let memory: WebAssembly.Memory;
+let writer: XlsxWriter;
 const encoder = new TextEncoder();
 const entries: ZipEntry[] = [];
 /** PNGs being encoded, off this thread, while rows are written. */
@@ -179,15 +179,19 @@ async function handle(op: XlsxOp) {
   if (current && writer.out_len() >= DRAIN_BYTES) drain(current);
 }
 
-let queue = Promise.resolve();
-self.onmessage = (event: MessageEvent<XlsxOp>) => {
-  queue = queue
-    .then(() => handle(event.data))
-    .catch((error) => {
-      const reply: XlsxReply = { error: error instanceof Error ? error.message : String(error) };
-      self.postMessage(reply);
-    });
-};
+async function start() {
+  ({ memory } = await init({ module_or_path: await compileXlsxCoreModule() }));
+  writer = new XlsxWriter();
+  const ready: XlsxReply = { ready: true };
+  self.postMessage(ready);
+}
 
-const ready: XlsxReply = { ready: true };
-self.postMessage(ready);
+function fail(error: unknown) {
+  const reply: XlsxReply = { error: error instanceof Error ? error.message : String(error) };
+  self.postMessage(reply);
+}
+
+let queue = start().catch(fail);
+self.onmessage = (event: MessageEvent<XlsxOp>) => {
+  queue = queue.then(() => handle(event.data)).catch(fail);
+};
