@@ -6,7 +6,7 @@ use super::{
 use crate::fingerprint::{MongoOp, Shape};
 use std::hash::Hash;
 
-const MAGIC: &[u8; 6] = b"MGSH\x03\0";
+const MAGIC: &[u8; 6] = b"MGSH\x04\0";
 const TRUNCATED: &str = "truncated MongoDB shard";
 
 /// A value that writes itself to the wire and reads itself back, in field order.
@@ -66,7 +66,7 @@ wire_struct! {
     }
     Shape { text, indexes, regex }
     ShapeEntry { shape, key, text_key, complete }
-    Context { user, host, driver }
+    Context { user, host, port, driver }
     Driver { name, version, platform, os, app }
     Host { opened, logins, failed_logins }
     User { db, logins, failed_logins }

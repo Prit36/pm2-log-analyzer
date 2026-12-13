@@ -60,16 +60,16 @@ pub(super) fn path_head16(path: &[u8]) -> u16 {
 pub struct PackedEntry {
     pub path_id: u32,
     pub duration: f32,
-    pub meta: u32, // status:16, method:3, hour:5, date_id:8
+    pub meta: u32, // status:10, method:3, hour:5, date_id:14
 }
 
 impl PackedEntry {
     #[inline(always)]
     pub fn new(path_id: u32, duration: f32, status: u16, method: u8, hour: u8, date_id: u16) -> Self {
-        let meta = (status as u32)
-            | ((method as u32) << 16)
-            | (((hour.min(31)) as u32) << 19)
-            | (((date_id & 0xFF) as u32) << 24);
+        let meta = (status.min(0x3FF) as u32)
+            | ((method as u32) << 10)
+            | (((hour.min(31)) as u32) << 13)
+            | (((date_id & 0x3FFF) as u32) << 18);
         Self {
             path_id,
             duration,
@@ -79,22 +79,22 @@ impl PackedEntry {
 
     #[inline(always)]
     pub fn status(self) -> u16 {
-        self.meta as u16
+        (self.meta & 0x3FF) as u16
     }
 
     #[inline(always)]
     pub fn method(self) -> u8 {
-        ((self.meta >> 16) & 0x7) as u8
+        ((self.meta >> 10) & 0x7) as u8
     }
 
     #[inline(always)]
     pub fn hour(self) -> u8 {
-        ((self.meta >> 19) & 0x1F) as u8
+        ((self.meta >> 13) & 0x1F) as u8
     }
 
     #[inline(always)]
     pub fn date_id(self) -> u16 {
-        ((self.meta >> 24) & 0xFF) as u16
+        ((self.meta >> 18) & 0x3FFF) as u16
     }
 }
 

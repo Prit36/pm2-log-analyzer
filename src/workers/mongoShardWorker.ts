@@ -79,14 +79,15 @@ const READ_AHEAD = 3;
 
 /**
  * Parse the lines `parse_shard` would own in `[start, end)`, reading the file in
- * pipelined chunks instead of one range-sized buffer: skip the partial first line
- * (owned by the previous shard), feed through `end`, then finish a line that crosses
+ * pipelined chunks instead of one range-sized buffer: skip to the first line that
+ * starts in the range (the byte before `start` tells whether one starts there), feed through `end`, then finish a line that crosses
  * `end` from the lookahead, dropping it when it runs past the lookahead before EOF.
  */
 async function parseFileRange(file: File, start: number, end: number, totalSize: number) {
   const readEnd = Math.min(totalSize, end + LINE_EXTEND);
   const reads: Promise<Uint8Array>[] = [];
-  let next = start;
+  const readStart = Math.max(0, start - 1);
+  let next = readStart;
   const fill = () => {
     while (reads.length < READ_AHEAD && next < readEnd) {
       const stop = Math.min(readEnd, next + READ_CHUNK);
@@ -100,7 +101,7 @@ async function parseFileRange(file: File, start: number, end: number, totalSize:
     }
   };
   fill();
-  let offset = start;
+  let offset = readStart;
   let skipping = start > 0;
   let lastFed = -1;
   while (reads.length > 0) {

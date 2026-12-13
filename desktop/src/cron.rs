@@ -1,5 +1,7 @@
 //! Cron event aggregation for the PM2 result.
 
+use std::borrow::Cow;
+
 use hashbrown::HashMap;
 use pm2_core::CronEv;
 
@@ -55,6 +57,15 @@ pub(crate) fn aggregate_cron(events: &[CronEv], options: &Pm2ParseOptions) -> Ve
         if !filter.accepts(event) {
             continue;
         }
+        if !is_in_date_window(event, &filter.date_filter) {
+            // A run that ends on the filtered day may have started before midnight.
+            if event.event == 0 {
+                start_map.insert(event.name.clone(), event.ts.clone());
+            } else {
+                start_map.remove(&event.name);
+            }
+            continue;
+        }
         let bucket = buckets
             .entry(event.name.clone())
             .or_insert_with(|| CronBucket::new(event));
@@ -98,11 +109,8 @@ impl CronFilter {
         }
     }
 
-    /// Whether the event is inside the filtered date window and name query.
+    /// Whether the event is inside the name query.
     fn accepts(&self, event: &CronEv) -> bool {
-        if !is_in_date_window(event, &self.date_filter) {
-            return false;
-        }
         self.query.is_empty()
             || String::from_utf8_lossy(&event.name)
                 .to_ascii_lowercase()
@@ -141,9 +149,11 @@ impl CronBucket {
     fn record_finish(&mut self, duration: Option<f64>, event: &CronEv) {
         if let Some(value) = duration {
             self.durations.push(value);
-            self.last_duration_ms = Some(value);
-            if let Some(timestamp) = &event.ts {
-                self.last_run_ts = Some(String::from_utf8_lossy(timestamp).into_owned());
+            let ended = event.ts.as_deref().map(String::from_utf8_lossy);
+            // Rotated logs may come newest first.
+            if ended.is_none() || ended.as_deref() >= self.last_run_ts.as_deref() {
+                self.last_duration_ms = Some(value);
+                self.last_run_ts = ended.map(Cow::into_owned).or(self.last_run_ts.take());
             }
         }
         if event.event == 2 {

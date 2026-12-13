@@ -6,6 +6,7 @@ import type {
 } from "../workers/archiveExtractWorker";
 import { contentKey, createContentClaims, fileCrc32, type LogContent } from "./contentClaims";
 import { archiveSuffix, isArchiveName, isMultiFormatArchive } from "./archiveFormats";
+import { unreadMessage } from "./format";
 import ZipWorkerCtor from "../workers/zipExtractWorker.ts?worker";
 import type {
   ExtractedArchiveResult,
@@ -50,6 +51,7 @@ const {
   setLoadedFiles: setPm2Files,
   setProgress: setPm2Progress,
   setParsing: setPm2Parsing,
+  setDateFilter,
   showToast: showPm2Toast,
 } = analysisStore.getState();
 
@@ -140,6 +142,8 @@ interface ZipCentralEntry {
   compressedSize: number;
   uncompressedSize: number;
   isDeflated: boolean;
+  /** False for an encrypted entry or a compression method other than Deflate. */
+  isReadable: boolean;
   isDir: boolean;
   category: "pm2" | "mongo" | "nginx" | "unknown" | "skip" | "archive";
 }
@@ -193,6 +197,19 @@ function classifyPrefix(bytes: Uint8Array): "pm2" | "mongo" | "nginx" | "unknown
   return "unknown";
 }
 
+/** A ZIP64 value; sizes past 2^53 do not occur. */
+function readUint64(view: DataView, offset: number): number {
+  return Number(view.getBigUint64(offset, true));
+}
+
+/** Where the entry's ZIP64 extra field starts in the central directory, if it has one. */
+function findZip64Extra(view: DataView, start: number, end: number): number | undefined {
+  for (let at = start; at + 4 <= end; at += 4 + view.getUint16(at + 2, true)) {
+    if (view.getUint16(at, true) === 1) return at + 4;
+  }
+  return undefined;
+}
+
 async function parseZipCentralDirectoryFromFile(
   file: Blob | ArrayBuffer,
 ): Promise<ZipCentralEntry[] | null> {
@@ -223,9 +240,21 @@ async function parseZipCentralDirectoryFromFile(
   if (eocdOffsetInTail < 0) return null;
 
   const tailView = new DataView(tailBuffer);
-  const numEntries = tailView.getUint16(eocdOffsetInTail + 10, true);
-  const cdSize = tailView.getUint32(eocdOffsetInTail + 12, true);
-  const cdOffset = tailView.getUint32(eocdOffsetInTail + 16, true);
+  let numEntries = tailView.getUint16(eocdOffsetInTail + 10, true);
+  let cdSize = tailView.getUint32(eocdOffsetInTail + 12, true);
+  let cdOffset = tailView.getUint32(eocdOffsetInTail + 16, true);
+
+  // An archive past the limits of these fields has a ZIP64 record with the real values.
+  const locator = eocdOffsetInTail - 20;
+  if (locator >= 0 && tailView.getUint32(locator, true) === 0x07064b50) {
+    const recordOffset = readUint64(tailView, locator + 8);
+    const record = new DataView(await read(recordOffset, recordOffset + 56));
+    if (record.byteLength === 56 && record.getUint32(0, true) === 0x06064b50) {
+      numEntries = readUint64(record, 32);
+      cdSize = readUint64(record, 40);
+      cdOffset = readUint64(record, 48);
+    }
+  }
 
   if (cdOffset + cdSize > fileSize) return null;
 
@@ -251,14 +280,30 @@ async function parseZipCentralDirectoryFromFile(
     const sig = cdView.getUint32(offset, true);
     if (sig !== 0x02014b50) break;
 
+    const encrypted = (cdView.getUint16(offset + 8, true) & 1) !== 0;
     const method = cdView.getUint16(offset + 10, true);
     const crc32 = cdView.getUint32(offset + 16, true);
-    const compSize = cdView.getUint32(offset + 20, true);
-    const uncompSize = cdView.getUint32(offset + 24, true);
+    let compSize = cdView.getUint32(offset + 20, true);
+    let uncompSize = cdView.getUint32(offset + 24, true);
     const nameLen = cdView.getUint16(offset + 28, true);
     const extraLen = cdView.getUint16(offset + 30, true);
     const commentLen = cdView.getUint16(offset + 32, true);
-    const localHeaderOffset = cdView.getUint32(offset + 42, true);
+    let localHeaderOffset = cdView.getUint32(offset + 42, true);
+
+    // The ZIP64 field holds only the values that do not fit above, in this order.
+    const extraStart = offset + 46 + nameLen;
+    let zip64 = findZip64Extra(cdView, extraStart, extraStart + extraLen);
+    if (zip64 !== undefined) {
+      if (uncompSize === 0xffffffff) {
+        uncompSize = readUint64(cdView, zip64);
+        zip64 += 8;
+      }
+      if (compSize === 0xffffffff) {
+        compSize = readUint64(cdView, zip64);
+        zip64 += 8;
+      }
+      if (localHeaderOffset === 0xffffffff) localHeaderOffset = readUint64(cdView, zip64);
+    }
 
     const nameBytes = cdBytes.subarray(offset + 46, offset + 46 + nameLen);
     const name = textDecoder.decode(nameBytes);
@@ -274,6 +319,7 @@ async function parseZipCentralDirectoryFromFile(
       compressedSize: compSize,
       uncompressedSize: uncompSize,
       isDeflated: method === 8,
+      isReadable: !encrypted && (method === 0 || method === 8),
       isDir,
       category:
         isMultiFormatArchive(name) || /\.zip$/i.test(name) ? "archive" : classifyByName(name),
@@ -631,6 +677,12 @@ async function importLogFiles(
     (file, rawIndex) => rawTargets[rawIndex] !== null && claims.claim(fileContent(file)),
   );
 
+  const replacePm2Files = (files: File[]) => {
+    // A day chosen in the previous log would empty this one.
+    if (nginxMode === "replace") setDateFilter("all");
+    return setPm2Files(files);
+  };
+
   if (archives.length === 0) {
     // Files of the same size are read before parsing starts, so show that it is busy.
     if (rawTargets.includes("pm2")) setPm2Parsing(true);
@@ -653,7 +705,7 @@ async function importLogFiles(
     }
 
     if (pm2Files.length > 0) {
-      const result = uploadMode === "append" ? appendPm2Files(pm2Files) : setPm2Files(pm2Files);
+      const result = uploadMode === "append" ? appendPm2Files(pm2Files) : replacePm2Files(pm2Files);
       if (result.length > 0) void parseFiles(result);
     }
     if (mongoFiles.length > 0) {
@@ -679,8 +731,9 @@ async function importLogFiles(
 
   let nextTaskId = 0;
   const initialTasks: BatchExtractTask[] = [];
-  const failedArchives: string[] = [];
   const skipped: string[] = [];
+  /** Archives and entries that could not be read, or only in part. */
+  const unread: string[] = [];
 
   // Parse central directories across all archives in parallel (< 3ms total)
   await Promise.all(
@@ -731,7 +784,7 @@ async function importLogFiles(
       try {
         const entries = await parseZipCentralDirectoryFromFile(archiveFile);
         if (!entries) {
-          failedArchives.push(archiveFile.name);
+          unread.push(archiveFile.name);
           return;
         }
         for (let entryIndex = 0; entryIndex < entries.length; entryIndex++) {
@@ -744,6 +797,8 @@ async function importLogFiles(
             entry.name.endsWith(".DS_Store")
           ) {
             skipped.push(entry.name);
+          } else if (!entry.isReadable) {
+            unread.push(entry.cleanName);
           } else {
             initialTasks.push({
               id: ++nextTaskId,
@@ -764,7 +819,7 @@ async function importLogFiles(
           }
         }
       } catch {
-        failedArchives.push(archiveFile.name);
+        unread.push(archiveFile.name);
       }
     }),
   );
@@ -1052,6 +1107,8 @@ async function importLogFiles(
                 entry.name.endsWith(".DS_Store")
               ) {
                 skipped.push(entry.name);
+              } else if (!entry.isReadable) {
+                unread.push(entry.cleanName);
               } else if (await claims.claim(zipEntryContent(entry))) {
                 enqueue({
                   id: ++nextTaskId,
@@ -1075,9 +1132,10 @@ async function importLogFiles(
             return;
           }
         } catch {
-          skipped.push(item.name);
-          return;
+          // Reported below, like an archive without a directory.
         }
+        unread.push(item.name);
+        return;
       }
     }
 
@@ -1251,10 +1309,8 @@ async function importLogFiles(
             { only },
           );
         }
-      } catch (error) {
-        failedArchives.push(
-          task.name + ": " + (error instanceof Error ? error.message : String(error)),
-        );
+      } catch {
+        unread.push(stripPath(task.name));
       } finally {
         // A failed decode closes its open streams with what was parsed so far.
         for (const entryId of routes.keys()) closeRoute(entryId, -1);
@@ -1329,7 +1385,7 @@ async function importLogFiles(
         } else if (res.type === "ERROR" && res.payload.id === task.id) {
           cleanup();
           runningTasks.delete(task.id);
-          skipped.push(task.name);
+          unread.push(task.cleanName);
           if (route?.kind === "pm2") closePm2Stream(route.id);
           else if (route?.kind === "mongo") closeMongoSource(route.id, -1);
           else if (route?.kind === "nginx") endNginx(route.id);
@@ -1340,7 +1396,7 @@ async function importLogFiles(
       const handleError = () => {
         cleanup();
         runningTasks.delete(task.id);
-        skipped.push(task.name);
+        unread.push(task.cleanName);
         resolve();
       };
 
@@ -1471,7 +1527,7 @@ async function importLogFiles(
     pm2FilesCount: pm2Count,
     mongoFilesCount: mongoCount,
     nginxFilesCount: nginxCount,
-    skippedFilesCount: skipped.length,
+    skippedFilesCount: skipped.length + unread.length,
     extractWallMs: Math.max(1, Math.round(performance.now() - importStartedAt)),
   };
 
@@ -1488,21 +1544,24 @@ async function importLogFiles(
       return file;
     });
   const totalSize = (logs: AcceptedLog[]) => logs.reduce((sum, log) => sum + log.size, 0);
+  const parses: Promise<void>[] = [];
 
   if (streaming) {
     if (mongoAccepted.length > 0) {
       setMongoFiles(placeholderFiles(mongoAccepted));
-      void finishMongoStreams(mongoAccepted.length, totalSize(mongoAccepted));
+      parses.push(finishMongoStreams(mongoAccepted.length, totalSize(mongoAccepted)));
     } else {
       setMongoParsing(false);
     }
     if (pm2Accepted.length > 0) {
       const files = placeholderFiles(pm2Accepted);
-      setPm2Files(files);
-      void finishPm2Streams(
-        files.length === 1 ? files[0]!.name : `${files.length} files`,
-        totalSize(pm2Accepted),
-        files.length,
+      replacePm2Files(files);
+      parses.push(
+        finishPm2Streams(
+          files.length === 1 ? files[0]!.name : `${files.length} files`,
+          totalSize(pm2Accepted),
+          files.length,
+        ),
       );
     } else {
       setPm2Parsing(false);
@@ -1513,7 +1572,7 @@ async function importLogFiles(
         createTextFile([item.buffer], item.name, item.lastModified),
       );
       const result = appendMongoFiles(files);
-      if (result.length > 0) void parseMongoFiles(result);
+      if (result.length > 0) parses.push(parseMongoFiles(result));
     } else {
       setMongoParsing(false);
     }
@@ -1530,35 +1589,29 @@ async function importLogFiles(
         createTextFile([item.buffer], item.name, item.lastModified),
       );
       const result = appendPm2Files(files);
-      if (result.length > 0) void parseFiles(result);
+      if (result.length > 0) parses.push(parseFiles(result));
     }
   }
 
   if (pm2Count === 0 && mongoCount === 0 && nginxCount === 0) {
     setPm2Parsing(false);
     setMongoParsing(false);
-    const skippedMessage =
-      failedArchives.length > 0 ? ` (${failedArchives.length} unreadable archive(s) skipped)` : "";
-    notify(`No valid API, MongoDB or Nginx logs found in the selected files${skippedMessage}`);
+    notify("No valid API, MongoDB or Nginx logs found in the selected files");
   } else if (nginxCount > 0 && nginxActive()) {
     if (!pm2Count && !mongoCount) setMode("nginx");
     notify(`Imported ${pm2Count} API, ${mongoCount} MongoDB and ${nginxCount} Nginx log(s).`);
     await Promise.all(nginxTasks.map((task) => task.catch(() => {})));
   } else if (pm2Count > 0 && mongoCount > 0) {
-    const skippedMessage =
-      failedArchives.length > 0 ? ` ${failedArchives.length} unreadable archive(s) skipped.` : "";
     notify(
-      `Imported ${pm2Count} API log(s) and ${mongoCount} MongoDB log(s). Both tabs populated.${skippedMessage}`,
+      `Imported ${pm2Count} API log(s) and ${mongoCount} MongoDB log(s). Both tabs populated.`,
     );
   } else if (mongoCount > 0) {
     setMode("mongo");
-    if (failedArchives.length > 0) {
-      notify(`Imported MongoDB logs; ${failedArchives.length} unreadable archive(s) skipped.`);
-    }
   } else if (pm2Count > 0) {
     setMode("pm2");
-    if (failedArchives.length > 0) {
-      notify(`Imported API logs; ${failedArchives.length} unreadable archive(s) skipped.`);
-    }
+  }
+  if (unread.length > 0) {
+    // Last, because every finished parse shows a message of its own.
+    void Promise.allSettled([...parses, ...nginxTasks]).then(() => notify(unreadMessage(unread)));
   }
 }

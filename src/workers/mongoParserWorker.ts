@@ -388,6 +388,7 @@ type StreamRange = {
   index: number;
   start: number;
   end: number;
+  readStart: number;
   readEnd: number;
   bytes: Uint8Array | null;
   filled: number;
@@ -477,6 +478,8 @@ function planStreamRanges(source: StreamSource) {
     index,
     start: r.start,
     end: r.end,
+    // The byte before tells whether a line starts exactly at `start`.
+    readStart: Math.max(0, r.start - 1),
     readEnd: Math.min(source.size, r.end + STREAM_LINE_EXTEND),
     bytes: null,
     filled: 0,
@@ -486,14 +489,14 @@ function planStreamRanges(source: StreamSource) {
 function addRangeBytes(source: StreamSource, offset: number, bytes: Uint8Array) {
   const chunkEnd = offset + bytes.length;
   for (const range of source.ranges) {
-    if (range.filled === range.readEnd - range.start && range.bytes === null) continue;
-    const from = Math.max(offset, range.start);
+    if (range.filled === range.readEnd - range.readStart && range.bytes === null) continue;
+    const from = Math.max(offset, range.readStart);
     const to = Math.min(chunkEnd, range.readEnd);
     if (from >= to) continue;
-    range.bytes ??= new Uint8Array(range.readEnd - range.start);
-    range.bytes.set(bytes.subarray(from - offset, to - offset), from - range.start);
+    range.bytes ??= new Uint8Array(range.readEnd - range.readStart);
+    range.bytes.set(bytes.subarray(from - offset, to - offset), from - range.readStart);
     range.filled += to - from;
-    if (range.filled === range.readEnd - range.start) dispatchRange(source, range);
+    if (range.filled === range.readEnd - range.readStart) dispatchRange(source, range);
   }
 }
 

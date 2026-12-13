@@ -1,6 +1,7 @@
 //! Merging decoded shards into the coordinator engine.
 
 use super::{Engine, EventGroup, Interner, MAX_EVENT_GROUPS, NONE, entry};
+use crate::parse::Address;
 
 impl Engine {
     /// Decodes a serialized shard and merges it into `self`.
@@ -52,10 +53,13 @@ impl Engine {
         }
         let mut contexts = Vec::with_capacity(other.contexts.names.len());
         for (name, info) in other.contexts.names.iter().zip(&other.context_info) {
-            let (id, known) = entry(&mut self.contexts, &mut self.context_info, name);
+            let (host, remote) = match hosts.get(info.host as usize) {
+                Some(&host) => (host, Address { host: other.hosts.name(info.host), port: info.port }),
+                None => (NONE, Address::default()),
+            };
+            let (id, known) = self.connection(name, host, remote);
             for (target, source, ids) in [
                 (&mut known.user, info.user, &users),
-                (&mut known.host, info.host, &hosts),
                 (&mut known.driver, info.driver, &drivers),
             ] {
                 if source != NONE {

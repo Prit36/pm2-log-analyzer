@@ -1,7 +1,7 @@
 //! In-memory store for MongoDB log data: one row per slow query plus interned names.
 
 use crate::fingerprint::{MongoOp, Shape};
-use crate::parse::flag;
+use crate::parse::{Address, flag};
 use hashbrown::HashMap;
 
 mod ingest;
@@ -70,6 +70,14 @@ impl Interner {
         self.last
     }
 
+    /// A new id for a known name, which the name stands for from now on.
+    fn renew(&mut self, name: &str) -> u32 {
+        self.last = self.names.len() as u32;
+        self.names.push(name.to_string());
+        self.table.insert(name.to_string(), self.last);
+        self.last
+    }
+
     pub fn find(&self, name: &str) -> Option<u32> {
         self.table.get(name).copied()
     }
@@ -97,6 +105,8 @@ pub struct ShapeEntry {
 pub struct Context {
     pub user: u32,
     pub host: u32,
+    /// The client's port, or 0 while it is unknown.
+    pub port: u16,
     pub driver: u32,
 }
 
@@ -105,6 +115,7 @@ impl Default for Context {
         Self {
             user: NONE,
             host: NONE,
+            port: 0,
             driver: NONE,
         }
     }
@@ -263,6 +274,24 @@ impl Engine {
 
     fn context(&mut self, name: &str) -> (u32, &mut Context) {
         entry(&mut self.contexts, &mut self.context_info, name)
+    }
+
+    /// The connection `name` from `remote`, whose host is `host`. Servers number their
+    /// connections from 1 after a restart, so a name seen from another address is another
+    /// connection.
+    fn connection(&mut self, name: &str, host: u32, remote: Address) -> (u32, &mut Context) {
+        let (mut id, known) = self.context(name);
+        let seen = known.port != 0 && remote.port != 0;
+        if seen && (known.host, known.port) != (host, remote.port) {
+            id = self.contexts.renew(name);
+            self.context_info.push(Context::default());
+        }
+        let context = &mut self.context_info[id as usize];
+        if !remote.host.is_empty() {
+            context.host = host;
+            context.port = remote.port;
+        }
+        (id, context)
     }
 
     fn host(&mut self, name: &str) -> (u32, &mut Host) {

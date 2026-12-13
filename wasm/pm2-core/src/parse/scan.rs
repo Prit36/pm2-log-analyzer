@@ -142,18 +142,18 @@ pub(super) fn parse_float(buf: &[u8], mut index: usize, end: usize) -> Option<(f
     if index < end && buf[index] == b'.' {
         index += 1;
         let fraction_start = index;
-        let (fraction, after_fraction) = consume_digits(buf, index, end);
-        let fraction_digits = after_fraction - fraction_start;
-        index = after_fraction;
+        // More digits than this overflow `u32` and are far below what `f32` keeps.
+        let kept_end = end.min(index + INV_POW10.len() - 1);
+        let (fraction, after_kept) = consume_digits(buf, index, kept_end);
+        let fraction_digits = after_kept - fraction_start;
+        index = after_kept;
+        while index < end && is_digit(buf[index]) {
+            index += 1;
+        }
         if index == start || (index == fraction_start && fraction_start == start + 1) {
             return None;
         }
-        let scale = if fraction_digits < INV_POW10.len() {
-            INV_POW10[fraction_digits]
-        } else {
-            10.0f32.powi(-(fraction_digits as i32))
-        };
-        return Some(((integer as f32) + (fraction as f32) * scale, index));
+        return Some(((integer as f32) + (fraction as f32) * INV_POW10[fraction_digits], index));
     }
     if index == start {
         return None;

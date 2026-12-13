@@ -59,7 +59,7 @@ fn classify_by_name(name: &str) -> Option<&'static str> {
         || file_name.starts_with("api.")
         || file_name.starts_with("api-")
         || file_name.contains("pm2")
-        || file_name.starts_with("out.log")
+        || file_name.contains("out.log")
     {
         return Some("pm2");
     }

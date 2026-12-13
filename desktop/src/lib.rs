@@ -140,6 +140,8 @@ pub struct NativeIngestResult {
     pub mongo: Option<MongoParseResult>,
     pub nginx: Option<nginx::ParseResult>,
     pub files: Vec<NativeFileInfo>,
+    /// Names of the files that could not be read, or only in part.
+    pub unread: Vec<String>,
     pub total_bytes: u64,
     pub parse_wall_ms: u64,
 }
@@ -276,6 +278,8 @@ struct SharedProgress<'a> {
     claims: Option<&'a ContentClaims>,
     /// Sources that failed to decode earlier in this import.
     broken: Option<&'a HashSet<String>>,
+    /// Names of the ZIP entries that failed to decode.
+    unread: Mutex<Vec<String>>,
 }
 
 impl<'a> SharedProgress<'a> {
@@ -288,6 +292,7 @@ impl<'a> SharedProgress<'a> {
             nginx: None,
             claims: None,
             broken: None,
+            unread: Mutex::new(Vec::new()),
         }
     }
 
@@ -343,6 +348,15 @@ impl<'a> SharedProgress<'a> {
 /// A ZIP entry worth decompressing, with the identity its directory row stores.
 type ZipLog = (archive::ZipEntryMeta, Arc<LogContent>);
 
+/// The last part of a path, as the file lists show it.
+fn file_name_of(path: &str) -> String {
+    path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
+}
+
+fn unread_error(unread: &[String]) -> String {
+    format!("Could not read {} (damaged, encrypted or unsupported)", unread.join(", "))
+}
+
 fn zip_logs(entries: Vec<archive::ZipEntryMeta>) -> impl Iterator<Item = ZipLog> {
     entries.into_iter().filter(is_extractable_entry).map(|entry| {
         let content = LogContent::known(entry.crc32, entry.uncompressed_size as u64);
@@ -358,12 +372,14 @@ struct PlannedSource {
 }
 
 /// Drop the top-level files and ZIP entries that are copies, keeping the first in
-/// input order, and return the rest with the bytes they will parse.
+/// input order, and return the rest with the bytes they will parse and the names of the
+/// ZIP files that could not be read.
 fn plan_sources(
     files: Vec<CandidateFile>,
     claims: &ContentClaims,
     broken: &HashSet<String>,
-) -> (Vec<PlannedSource>, u64) {
+) -> (Vec<PlannedSource>, u64, Vec<String>) {
+    let mut unread = Vec::new();
     let mut sources: Vec<PlannedSource> = files
         .into_iter()
         .filter(|file| !broken.contains(&file.path))
@@ -376,6 +392,7 @@ fn plan_sources(
             } else if data.starts_with(b"PK\x03\x04") {
                 let entries = archive::parse_zip_entries(data).unwrap_or_else(|error| {
                     eprintln!("Failed to parse ZIP archive '{}': {error}", file.path);
+                    unread.push(file.name.clone());
                     Vec::new()
                 });
                 zip = Some(
@@ -410,7 +427,7 @@ fn plan_sources(
             None => claim(&source.content),
         }
     });
-    (sources, total)
+    (sources, total, unread)
 }
 
 /// Recursively expands all paths (files, directories, zip, gzip) into classified [`LogSourceItem`]s.
@@ -498,6 +515,16 @@ fn open_candidate(path: &Path) -> Option<CandidateFile> {
         size: metadata.len(),
         category,
     })
+}
+
+/// `open_candidate` for an import of `paths`: a log of an unknown type is read as PM2 when
+/// it was picked itself, like a single file, and dropped when it only lies in a folder.
+fn open_chosen(path: &Path, paths: &[String]) -> Option<CandidateFile> {
+    let mut file = open_candidate(path)?;
+    if file.category == LogCategory::Unknown && paths.contains(&file.path) {
+        file.category = LogCategory::Pm2;
+    }
+    Some(file)
 }
 
 /// Expand one candidate into the log items it carries.
@@ -644,6 +671,12 @@ fn extract_zip_item(
     expand_archive_bytes(name, &path, content, depth)
 }
 
+/// What a shard parser needs to read the lines starting in `start..end`: the byte before
+/// `start`, which tells whether a line starts there, and up to `extend` bytes past `end`.
+fn shard_bytes(data: &[u8], start: usize, end: usize, extend: usize) -> &[u8] {
+    &data[start.saturating_sub(1)..(end + extend).min(data.len())]
+}
+
 /// One shard range inside an in-memory log buffer.
 struct ShardTaskRef<'a> {
     data: &'a [u8],
@@ -739,9 +772,8 @@ fn parse_pm2_mmap_shards(
         .par_iter()
         .map(|&(file_index, start, end, file_size)| {
             let mut engine = pm2_core::Pm2Engine::new();
-            let read_end = (end + LINE_EXTEND).min(file_size);
             engine.parse_shard(
-                &mmaps[file_index][start..read_end],
+                shard_bytes(&mmaps[file_index], start, end, LINE_EXTEND),
                 start as f64,
                 end as f64,
                 file_size as f64,
@@ -965,9 +997,8 @@ fn parse_mongo_mmap_shards(
         .par_iter()
         .map(|&(file_index, start, end, file_size)| {
             let mut engine = mongo_core::MongoEngine::new();
-            let read_end = (end + mongo_core::MONGO_LINE_EXTEND).min(file_size);
             engine.parse_shard(
-                &mmaps[file_index][start..read_end],
+                shard_bytes(&mmaps[file_index], start, end, mongo_core::MONGO_LINE_EXTEND),
                 start as f64,
                 end as f64,
                 file_size as f64,
@@ -1047,9 +1078,8 @@ fn parse_pm2_item_shards(
         .par_iter()
         .map(|task| {
             let mut engine = pm2_core::Pm2Engine::new();
-            let read_end = (task.end + LINE_EXTEND).min(task.file_size);
             engine.parse_shard(
-                &task.data[task.start..read_end],
+                shard_bytes(task.data, task.start, task.end, LINE_EXTEND),
                 task.start as f64,
                 task.end as f64,
                 task.file_size as f64,
@@ -1175,9 +1205,8 @@ fn parse_mongo_item_shards(
         .par_iter()
         .map(|task| {
             let mut engine = mongo_core::MongoEngine::new();
-            let read_end = (task.end + mongo_core::MONGO_LINE_EXTEND).min(task.file_size);
             engine.parse_shard(
-                &task.data[task.start..read_end],
+                shard_bytes(task.data, task.start, task.end, mongo_core::MONGO_LINE_EXTEND),
                 task.start as f64,
                 task.end as f64,
                 task.file_size as f64,
@@ -1205,7 +1234,7 @@ fn ingest_single_zip(
     loaded: &[LoadedContent],
 ) -> Result<Option<NativeIngestResult>, String> {
     let claims = ContentClaims::new(loaded);
-    let Some(ZipEntryGroups { pm2, mongo, nginx }) =
+    let Some(ZipEntryGroups { pm2, mongo, nginx, unread }) =
         classify_zip_entries(mmap, archive::parse_zip_entries(mmap)?, &claims)
     else {
         return Ok(None);
@@ -1213,6 +1242,9 @@ fn ingest_single_zip(
     if pm2.is_empty() && mongo.is_empty() && nginx.is_empty() {
         let shown = claims.into_shown();
         if shown.is_empty() {
+            if !unread.is_empty() {
+                return Err(unread_error(&unread));
+            }
             return Err("No valid log files found in ZIP archive".into());
         }
         return report_loaded(state, &shown, pm2_options, mongo_options, nginx_context, t0).map(Some);
@@ -1226,6 +1258,7 @@ fn ingest_single_zip(
         .sum();
     let mut progress = SharedProgress::new(app_handle, progress_bytes);
     progress.nginx = Some(nginx_context);
+    progress.unread = Mutex::new(unread);
 
     let ((pm2_outcome, mongo_outcome), nginx_outcome) = rayon::join(|| rayon::join(
         || {
@@ -1288,6 +1321,10 @@ fn ingest_single_zip(
     result.total_bytes += sum_file_sizes(&nginx_files);
     result.files.append(&mut nginx_files);
     result.nginx = nginx_result;
+    result.unread = progress.unread.into_inner().unwrap();
+    if result.files.is_empty() && !result.unread.is_empty() {
+        return Err(unread_error(&result.unread));
+    }
     Ok(Some(result))
 }
 
@@ -1327,6 +1364,7 @@ fn finish_zip_ingest(
         mongo,
         nginx: None,
         files,
+        unread: Vec::new(),
         total_bytes,
         parse_wall_ms: t0.elapsed().as_millis() as u64,
     })
@@ -1338,6 +1376,8 @@ struct ZipEntryGroups {
     pm2: Vec<ZipLog>,
     mongo: Vec<ZipLog>,
     nginx: Vec<ZipLog>,
+    /// Names of the entries that cannot be decompressed.
+    unread: Vec<String>,
 }
 
 /// Split a ZIP's logs by name, or by their first bytes when the name is inconclusive,
@@ -1350,6 +1390,10 @@ fn classify_zip_entries(
 ) -> Option<ZipEntryGroups> {
     let mut groups = ZipEntryGroups::default();
     for (entry, content) in zip_logs(entries) {
+        if !entry.is_readable() {
+            groups.unread.push(file_name_of(&entry.name));
+            continue;
+        }
         let head = archive::zip_entry_head(mmap, &entry);
         if extended_archive::is_archive_name(&entry.name)
             || matches!(
@@ -1409,7 +1453,10 @@ fn inflate_zip_entries(
     entries
         .into_par_iter()
         .filter_map(|(entry, content)| {
-            let cow = archive::extract_zip_entry(mmap, &entry).ok()?;
+            let Ok(cow) = archive::extract_zip_entry(mmap, &entry) else {
+                progress.unread.lock().unwrap().push(file_name_of(&entry.name));
+                return None;
+            };
             progress.add(entry.uncompressed_size as u64);
             Some((zip_entry_item(cow, &entry.name, zip_path, category), content))
         })
@@ -1537,6 +1584,8 @@ struct IngestPipelineOutcome {
     logs: Vec<ParsedLog>,
     /// Path and error of every source that failed.
     archive_errors: Vec<(String, String)>,
+    /// Names of the ZIP files that could not be read.
+    unread: Vec<String>,
 }
 
 impl IngestPipelineOutcome {
@@ -1556,9 +1605,8 @@ fn parse_pm2_slice(
     plan.par_iter()
         .map(|&(start, end)| {
             let mut engine = pm2_core::Pm2Engine::new();
-            let read_end = (end + LINE_EXTEND).min(data.len());
             engine.parse_shard(
-                &data[start..read_end],
+                shard_bytes(data, start, end, LINE_EXTEND),
                 start as f64,
                 end as f64,
                 data.len() as f64,
@@ -1585,9 +1633,8 @@ fn parse_mongo_slice(
     plan.par_iter()
         .map(|&(start, end)| {
             let mut engine = mongo_core::MongoEngine::new();
-            let read_end = (end + mongo_core::MONGO_LINE_EXTEND).min(data.len());
             engine.parse_shard(
-                &data[start..read_end],
+                shard_bytes(data, start, end, mongo_core::MONGO_LINE_EXTEND),
                 start as f64,
                 end as f64,
                 data.len() as f64,
@@ -1805,7 +1852,10 @@ fn pipeline_zip_bytes(
         Ok(entries) => entries,
         Err(error) => {
             eprintln!("Failed to parse ZIP archive '{archive_path}': {error}");
-            return IngestPipelineOutcome::default();
+            return IngestPipelineOutcome {
+                archive_errors: vec![(archive_path.into(), error)],
+                ..IngestPipelineOutcome::default()
+            };
         }
     };
     let logs = zip_logs(entries)
@@ -1919,12 +1969,12 @@ fn pipeline_paths(
     let mut archive_errors = Vec::new();
     loop {
         let files: Vec<CandidateFile> =
-            file_paths.par_iter().filter_map(|path| open_candidate(path)).collect();
+            file_paths.par_iter().filter_map(|path| open_chosen(path, paths)).collect();
         if files.is_empty() {
             return Err("No valid log files found in provided sources".into());
         }
         let claims = ContentClaims::new(loaded);
-        let (sources, total_bytes) = plan_sources(files, &claims, &broken);
+        let (sources, total_bytes, unread) = plan_sources(files, &claims, &broken);
 
         let mut progress = SharedProgress::new(app_handle, total_bytes);
         progress.nginx = Some(nginx_context);
@@ -1957,6 +2007,7 @@ fn pipeline_paths(
         let settled = ContentClaims::new(loaded);
         outcome.logs.retain(|log| settled.claim(&log.content));
         outcome.archive_errors = archive_errors;
+        outcome.unread = unread;
         let mut shown = claims.into_shown();
         shown.extend(settled.into_shown());
         return Ok((outcome, shown));
@@ -2009,6 +2060,7 @@ fn report_loaded(
         mongo,
         nginx,
         files: Vec::new(),
+        unread: Vec::new(),
         total_bytes: 0,
         parse_wall_ms: t0.elapsed().as_millis() as u64,
     })
@@ -2047,6 +2099,8 @@ pub fn ingest_native_internal(
     let pipeline_ms = t_pipeline.elapsed().as_millis();
 
     let errors = outcome.archive_errors.iter().map(|(_, error)| error.as_str()).collect::<Vec<_>>().join("\n");
+    let mut unread = outcome.unread;
+    unread.extend(outcome.archive_errors.iter().map(|(path, _)| file_name_of(path)));
     let mut files = Vec::with_capacity(outcome.logs.len());
     let mut shards = LogShards::default();
     let mut identities = LogIdentities::default();
@@ -2070,6 +2124,9 @@ pub fn ingest_native_internal(
         }
         if !shown.is_empty() {
             return report_loaded(state, &shown, pm2_options, mongo_options, &nginx_context, t0);
+        }
+        if !unread.is_empty() {
+            return Err(unread_error(&unread));
         }
         return Err("No valid log files found in provided sources".into());
     }
@@ -2104,7 +2161,7 @@ pub fn ingest_native_internal(
 
     let files_total_bytes: u64 = files.iter().map(|f| f.size).sum();
 
-    let res = finish_native_ingest(
+    let mut res = finish_native_ingest(
         state,
         pm2_outcome?,
         identities.pm2,
@@ -2117,9 +2174,10 @@ pub fn ingest_native_internal(
         &nginx_context,
         nginx_shards,
         identities.nginx,
-    );
+    )?;
+    res.unread = unread;
     eprintln!("[timing] pipeline: {pipeline_ms}ms, finalize: {final_ms}ms, total: {}ms", t0.elapsed().as_millis());
-    res
+    Ok(res)
 }
 
 /// The identities of the logs one import adds to each engine.
@@ -2180,6 +2238,7 @@ fn finish_native_ingest(
         mongo,
         nginx,
         files,
+        unread: Vec::new(),
         total_bytes,
         parse_wall_ms: t0.elapsed().as_millis() as u64,
     })
@@ -2298,6 +2357,7 @@ fn ingest_raw_file(
                 mongo: None,
                 nginx,
                 files: vec![NativeFileInfo { name: file_name, path: path.to_string(), size, category: "nginx".into() }],
+                unread: Vec::new(),
                 total_bytes: size,
                 parse_wall_ms: t0.elapsed().as_millis() as u64,
             }))
@@ -2420,6 +2480,7 @@ fn single_file_result(
             size,
             category,
         }],
+        unread: Vec::new(),
         total_bytes: size,
         parse_wall_ms: t0.elapsed().as_millis() as u64,
     }

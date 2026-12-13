@@ -205,6 +205,7 @@ export const analysisStore = createStore<AnalysisState>(
         fileNames: [],
         fileSize: null,
         loadedFiles: [],
+        filters: { ...get().filters, dateFilter: "all" },
       }),
     setFilters: (patch) => set({ filters: { ...get().filters, ...patch } }),
     setDateFilter: (dateFilter) => set({ filters: { ...get().filters, dateFilter } }),
@@ -246,7 +247,16 @@ export const analysisStore = createStore<AnalysisState>(
   }),
   {
     name: "pm2-analyzer-filters",
-    partialize: (s) => ({ filters: s.filters, theme: s.theme }),
+    // Not the day: it would empty the next log. Older versions saved it.
+    partialize: (s) => ({ filters: { ...s.filters, dateFilter: "all" }, theme: s.theme }),
+    merge: (saved, current) => {
+      // SAFETY: localStorage holds what `partialize` wrote.
+      const state = { ...current, ...(saved as Partial<AnalysisState>) };
+      return {
+        ...state,
+        filters: { ...current.filters, ...state.filters, dateFilter: "all" },
+      };
+    },
   },
 );
 

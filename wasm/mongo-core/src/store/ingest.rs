@@ -1,6 +1,6 @@
 //! Shard ingest: byte windows, carry handling, and line acceptance.
 
-use super::{Driver, Engine, EventGroup, INGEST_CAP, MAX_EVENT_GROUPS, NONE, Row, ShapeEntry};
+use super::{Driver, Engine, EventGroup, INGEST_CAP, MAX_EVENT_GROUPS, Row, ShapeEntry};
 
 use memchr::memchr;
 use rapidhash::v3::rapidhash_v3;
@@ -100,10 +100,10 @@ impl Engine {
         }
     }
 
-    /// High-performance multi-core shard ingestion: parses slice [shard_start..shard_end]
-    /// with lookahead into [shard_end..shard_end + MONGO_LINE_EXTEND].
-    /// Guarantees that each log line is parsed by exactly one shard without duplicate
-    /// or missed lines.
+    /// High-performance multi-core shard ingestion: parses the lines that start in
+    /// [shard_start..shard_end], with lookahead into [shard_end..shard_end + MONGO_LINE_EXTEND].
+    /// Past the start of the file, `slice` begins one byte before `shard_start`, which tells
+    /// whether a line starts exactly there, so each line is parsed by exactly one shard.
     pub fn parse_shard(
         &mut self,
         slice: &[u8],
@@ -112,6 +112,7 @@ impl Engine {
         file_size: usize,
     ) -> usize {
         let before = self.rows.len();
+        let slice_start = shard_start.saturating_sub(1);
         let mut cursor = 0usize;
 
         // If not the first shard, skip the partial line at the start (parsed by previous shard)
@@ -123,7 +124,7 @@ impl Engine {
         }
 
         while cursor < slice.len() {
-            let abs_line_start = shard_start + cursor;
+            let abs_line_start = slice_start + cursor;
             if abs_line_start >= shard_end {
                 // Line starts at or beyond this shard's boundary; next shard owns it
                 break;
@@ -131,7 +132,7 @@ impl Engine {
             let line_end = match memchr(b'\n', &slice[cursor..]) {
                 Some(position) => cursor + position,
                 None => {
-                    if shard_start + slice.len() >= file_size {
+                    if slice_start + slice.len() >= file_size {
                         slice.len()
                     } else {
                         break;
@@ -189,14 +190,11 @@ impl Engine {
     fn accept_slow_query(&mut self, query: SlowQuery, line: &[u8]) {
         let metrics = &query.metrics;
         let (op, shape) = self.resolve_shape(&query, line);
-        let host = self.host(metrics.remote).0;
+        let host = self.host(metrics.remote.host).0;
         let user = (!query.user.is_empty()).then(|| self.user(query.user).0);
-        let (ctx, context) = self.context(query.ctx);
+        let (ctx, context) = self.connection(query.ctx, host, metrics.remote);
         if let Some(user) = user {
             context.user = user;
-        }
-        if context.host == NONE && !metrics.remote.is_empty() {
-            context.host = host;
         }
         let row = Row {
             time_ms: query.epoch_ms,
@@ -292,7 +290,7 @@ impl Engine {
     }
 
     fn accept_login(&mut self, login: Login) {
-        let (host, host_info) = self.host(login.remote);
+        let (host, host_info) = self.host(login.remote.host);
         if login.succeeded {
             host_info.logins += 1;
         } else {
@@ -310,15 +308,14 @@ impl Engine {
         if user_info.db.is_empty() {
             user_info.db = login.db.to_string();
         }
-        let context = self.context(login.ctx).1;
-        context.host = host;
+        let context = self.connection(login.ctx, host, login.remote).1;
         if login.succeeded {
             context.user = user;
         }
     }
 
     fn accept_client_metadata(&mut self, metadata: ClientMetadata) {
-        let host = self.host(metadata.remote).0;
+        let host = self.host(metadata.remote.host).0;
         let driver = self.driver_id(Driver {
             name: metadata.driver,
             version: metadata.version,
@@ -326,8 +323,7 @@ impl Engine {
             os: metadata.os,
             app: metadata.app,
         });
-        let context = self.context(metadata.ctx).1;
-        context.host = host;
+        let context = self.connection(metadata.ctx, host, metadata.remote).1;
         context.driver = driver;
     }
 

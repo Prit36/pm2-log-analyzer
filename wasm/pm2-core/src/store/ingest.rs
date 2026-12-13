@@ -312,7 +312,8 @@ impl Engine {
         self.build_summary_and_meta();
     }
 
-    /// Test / small-buffer helper: copies through the ingest window.
+    /// Parse the lines that start in `[shard_start, shard_end)`. Past the start of the file,
+    /// `buf` begins one byte before `shard_start`, which tells whether a line starts there.
     pub fn parse_shard(
         &mut self,
         buf: &[u8],
@@ -321,9 +322,10 @@ impl Engine {
         file_size: usize,
     ) -> usize {
         self.begin_shard(shard_start as u64, shard_end as u64, file_size as u64);
+        let buf_start = shard_start.saturating_sub(1);
         let read_end = (shard_end + LINE_EXTEND).min(file_size);
-        let end = read_end.saturating_sub(shard_start).min(buf.len());
-        self.feed_slice(&buf[..end], shard_start as u64);
+        let end = read_end.saturating_sub(buf_start).min(buf.len());
+        self.feed_slice(&buf[..end], buf_start as u64);
         self.end_shard();
         self.entries.len()
     }

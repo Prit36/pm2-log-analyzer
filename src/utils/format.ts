@@ -68,3 +68,8 @@ export function formatDate(date?: string): string {
   const [y, m, d] = date.split("-");
   return y && m && d ? new Date(+y, +m - 1, +d.slice(0, 2)).toLocaleDateString() : date;
 }
+
+/** Files an import could not read, or only in part. */
+export function unreadMessage(names: string[]) {
+  return `Could not read ${names.join(", ")} (damaged, encrypted or unsupported)`;
+}

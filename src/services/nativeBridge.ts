@@ -1,6 +1,7 @@
 import { ARCHIVE_EXTENSIONS } from "../utils/archiveFormats";
 import { invoke, listenProgress, onPathsDropped } from "./desktop";
 import { isDesktop } from "../utils/platform";
+import { unreadMessage } from "../utils/format";
 import { LATENCY_BIN_COUNT } from "../utils/latencyBins";
 import type { AggregatedResult, EndpointTimeline } from "../parser/types";
 import { analysisStore, workerParseOptions } from "../store/analysisStore";
@@ -66,6 +67,8 @@ type NativeIngestResult = {
   mongo: MongoNativeResult | null;
   nginx: NginxNativeResult | null;
   files: NativeFileInfo[];
+  /** Names of the files that could not be read, or only in part. */
+  unread: string[];
   total_bytes: number;
   parse_wall_ms: number;
 };
@@ -353,7 +356,11 @@ export async function handleNativePathsUpload(
   uploadMode: "replace" | "append" = "replace",
 ): Promise<void> {
   const startedAt = performance.now();
-  const pm2Options = workerParseOptions(analysisStore.getState().filters);
+  const filters = analysisStore.getState().filters;
+  // A day chosen in the previous log would empty the one that replaces it.
+  const pm2Options = workerParseOptions(
+    uploadMode === "append" ? filters : { ...filters, dateFilter: "all" },
+  );
   const mongoOptions = mongoStore.getState().filters;
 
   const {
@@ -364,6 +371,7 @@ export async function handleNativePathsUpload(
     showToast: showPm2Toast,
     appendLoadedFiles: appendPm2Files,
     setLoadedFiles: setPm2Files,
+    setDateFilter,
   } = analysisStore.getState();
 
   const {
@@ -476,6 +484,7 @@ export async function handleNativePathsUpload(
       pm2Matched = result.summary.matched;
       pm2WallMs = res.pm2.parse_wall_ms;
       if (pm2Seq === pm2RequestSeq) {
+        if (uploadMode === "replace") setDateFilter("all");
         setPm2Result(result);
         if (uploadMode === "append") appendPm2Files(pm2Files);
         else setPm2Files(pm2Files);
@@ -570,6 +579,12 @@ export async function handleNativePathsUpload(
       showPm2Toast(
         `UI ready in ${sec(readyMs)} · ${pm2Matched.toLocaleString()} requests (native ${sec(pm2WallMs)})`,
       );
+    }
+    if (res.unread.length > 0) {
+      const message = unreadMessage(res.unread);
+      showPm2Toast(message);
+      showMongoToast(message);
+      showNginxToast(message);
     }
   } catch (err) {
     setPm2Parsing(false);

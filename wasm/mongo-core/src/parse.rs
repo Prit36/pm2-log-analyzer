@@ -34,7 +34,7 @@ pub struct Metrics<'a> {
     pub response_bytes: u32,
     pub flags: u16,
     pub plan: &'a str,
-    pub remote: &'a str,
+    pub remote: Address<'a>,
     pub shape_hash: &'a [u8],
     /// The server cut the command short to fit its log line limit.
     pub truncated: bool,
@@ -51,7 +51,7 @@ pub struct SlowQuery<'a> {
 /// A `client metadata` line.
 pub struct ClientMetadata<'a> {
     pub ctx: &'a str,
-    pub remote: &'a str,
+    pub remote: Address<'a>,
     pub app: String,
     pub driver: String,
     pub version: String,
@@ -64,7 +64,7 @@ pub struct Login<'a> {
     pub ctx: &'a str,
     pub user: &'a str,
     pub db: &'a str,
-    pub remote: &'a str,
+    pub remote: Address<'a>,
     pub succeeded: bool,
 }
 
@@ -146,11 +146,20 @@ fn find_number(haystack: &[u8], prefix: &[u8]) -> Option<u32> {
     Some(number(&haystack[start..]) as u32)
 }
 
-/// The host of a `host:port` address.
-fn host_part(address: &str) -> &str {
-    match address.rfind(':') {
-        Some(colon) => &address[..colon],
-        None => address,
+/// Where a client connected from.
+#[derive(Clone, Copy, Default)]
+pub struct Address<'a> {
+    pub host: &'a str,
+    /// 0 when the address has none.
+    pub port: u16,
+}
+
+/// Splits a `host:port` address.
+fn address_of(address: &str) -> Address<'_> {
+    let (host, port) = address.rsplit_once(':').unwrap_or((address, ""));
+    Address {
+        host,
+        port: port.parse().unwrap_or(0),
     }
 }
 
@@ -311,7 +320,7 @@ pub fn read_metrics(line: &[u8]) -> Metrics<'_> {
             b"keysExamined" => metrics.keys_examined = clamp(number(value)),
             b"nreturned" => metrics.returned = clamp(number(value)),
             b"reslen" => metrics.response_bytes = clamp(number(value)),
-            b"remote" => metrics.remote = host_part(as_str(string_value(value))),
+            b"remote" => metrics.remote = address_of(as_str(string_value(value))),
             b"queryShapeHash" => metrics.shape_hash = string_value(value),
             b"hasSortStage" if is_true => metrics.flags |= flag::SORT,
             b"usedDisk" if is_true => metrics.flags |= flag::DISK,
@@ -386,7 +395,7 @@ fn parse_client_metadata<'a>(header: &'a [u8], line: &'a [u8]) -> ClientMetadata
     let version = string(os, b"version");
     ClientMetadata {
         ctx: find_str(header, &CONTEXT).unwrap_or(""),
-        remote: host_part(find_rare(header, b"\"remote\":\"")),
+        remote: address_of(find_rare(header, b"\"remote\":\"")),
         app: string(member(document, b"application"), b"name"),
         driver: string(driver, b"name"),
         version: string(driver, b"version"),
@@ -406,7 +415,7 @@ fn parse_login<'a>(header: &'a [u8], line: &'a [u8], succeeded: bool) -> Login<'
             "" => find_rare(line, b"\"authenticationDatabase\":\""),
             db => db,
         },
-        remote: host_part(if client.is_empty() {
+        remote: address_of(if client.is_empty() {
             find_rare(line, b"\"remote\":\"")
         } else {
             client
@@ -494,7 +503,7 @@ pub fn parse_line(line: &[u8]) -> ParsedLine<'_> {
         },
         message @ ("Connection accepted" | "Connection ended") => ParsedLine::Connection {
             epoch_ms: epoch_of(line),
-            remote: host_part(find_rare(line, b"\"remote\":\"")),
+            remote: address_of(find_rare(line, b"\"remote\":\"")).host,
             opened: message == "Connection accepted",
             open_now: find_number(line, b"\"connectionCount\":"),
         },

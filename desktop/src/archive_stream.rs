@@ -262,18 +262,9 @@ fn parse_mongo_stream(
     let mut engine = mongo_core::MongoEngine::new();
     let mut shard_index = 0;
     let mut absolute = 0usize;
-    let mut skip_partial = false;
     for mut bytes in chunks {
         let mut cursor = 0;
         while cursor < bytes.len() && shard_index < plan.len() {
-            if skip_partial {
-                let Some(newline) = bytes[cursor..].iter().position(|byte| *byte == b'\n') else {
-                    break;
-                };
-                cursor += newline + 1;
-                skip_partial = false;
-                continue;
-            }
             let boundary = plan[shard_index].1.saturating_sub(absolute);
             if boundary < cursor {
                 engine.end_shard();
@@ -286,8 +277,7 @@ fn parse_mongo_stream(
                 engine.feed_slice(&bytes[cursor..]);
                 break;
             }
-            // The old slice parser assigns a straddling line to the preceding
-            // shard and skips the first partial line of the following shard.
+            // Like `parse_shard`, a line that straddles the boundary stays in this shard.
             let starts_line = boundary == cursor || boundary > 0 && bytes[boundary - 1] == b'\n';
             let end = if starts_line {
                 boundary
@@ -303,7 +293,6 @@ fn parse_mongo_stream(
             engine = mongo_core::MongoEngine::new();
             shard_index += 1;
             cursor = end;
-            skip_partial = starts_line && shard_index < plan.len();
         }
         absolute += bytes.len();
         bytes.clear();

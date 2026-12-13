@@ -68,7 +68,7 @@ pub fn classify_name(name: &str) -> LogCategory {
         || clean_name.starts_with("api.")
         || clean_name.starts_with("api-")
         || clean_name.contains("pm2")
-        || clean_name.starts_with("out.log")
+        || clean_name.contains("out.log")
     {
         return LogCategory::Pm2;
     }

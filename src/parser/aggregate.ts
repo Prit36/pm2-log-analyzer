@@ -37,12 +37,6 @@ type CronBucket = {
   lastDurationMs?: number;
 };
 
-function shouldSkipCronEvent(ev: CronEventCompact, dateFilter: string | null, q: string): boolean {
-  if (dateFilter && ev.ts && !ev.ts.startsWith(dateFilter)) return true;
-  if (q && !ev.name.toLowerCase().includes(q)) return true;
-  return false;
-}
-
 function getOrCreateCronBucket(map: Map<string, CronBucket>, name: string): CronBucket {
   let bucket = map.get(name);
   if (bucket) return bucket;
@@ -85,8 +79,11 @@ function handleCronCompletion(
   startMap.delete(ev.name);
   if (dur !== undefined) {
     bucket.durations.push(dur);
-    bucket.lastDurationMs = dur;
-    if (ev.ts) bucket.lastRunTs = ev.ts;
+    // Rotated logs may come newest first.
+    if (!ev.ts || !bucket.lastRunTs || ev.ts >= bucket.lastRunTs) {
+      bucket.lastDurationMs = dur;
+      if (ev.ts) bucket.lastRunTs = ev.ts;
+    }
   }
   if (ev.event === "fail") bucket.fails++;
 }
@@ -129,7 +126,13 @@ export function aggregateCron(events: CronEventCompact[], options: ParseOptions)
   const startMap = new Map<string, string | undefined>();
 
   for (const ev of events) {
-    if (shouldSkipCronEvent(ev, dateFilter, q)) continue;
+    if (q && !ev.name.toLowerCase().includes(q)) continue;
+    if (dateFilter && ev.ts && !ev.ts.startsWith(dateFilter)) {
+      // A run that ends on the filtered day may have started before midnight.
+      if (ev.event === "start") startMap.set(ev.name, ev.ts);
+      else startMap.delete(ev.name);
+      continue;
+    }
     const bucket = getOrCreateCronBucket(map, ev.name);
     if (ev.event === "start") handleCronStart(bucket, ev, startMap);
     else handleCronCompletion(bucket, ev, startMap, minMs);
