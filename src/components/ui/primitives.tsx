@@ -344,7 +344,7 @@ export function Menu(props: {
       </summary>
       <div
         class={cn(
-          "absolute top-full z-40 mt-1.5 min-w-52 animate-pop rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg shadow-slate-900/8 dark:border-slate-700 dark:bg-slate-900",
+          "absolute top-full z-40 mt-1.5 min-w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg shadow-slate-900/8 dark:border-slate-700 dark:bg-slate-900",
           props.align === "left" ? "left-0 origin-top-left" : "right-0 origin-top-right",
         )}
       >

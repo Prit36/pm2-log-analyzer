@@ -249,14 +249,29 @@
   }
 }
 @utility menu {
+  /* Transition the panel itself rather than ::details-content: animating opacity on the
+     pseudo-element creates a stacking context at z-index: auto, trapping the panel's z-40 under
+     the sticky filter bar (z-20) until the transition finishes. */
   &::details-content {
+    transition: content-visibility 100ms allow-discrete;
+  }
+  & > div {
     opacity: 0;
+    scale: 0.94;
     transition:
       opacity 100ms ease-out,
-      content-visibility 100ms allow-discrete;
+      scale 100ms ease-out;
   }
-  &[open]::details-content {
+  &[open] > div {
     opacity: 1;
+    scale: 1;
+    transition:
+      opacity 150ms var(--ease-swift),
+      scale 150ms var(--ease-swift);
+    @starting-style {
+      opacity: 0;
+      scale: 0.94;
+    }
   }
   &:not([open])::details-content {
     pointer-events: none;
