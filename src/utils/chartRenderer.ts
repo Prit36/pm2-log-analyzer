@@ -1,5 +1,6 @@
 import type { AggregatedEndpoint, DaySummary, HourlyBucket } from "../parser";
-import { formatDate, formatMs, formatNum } from "./format";
+import { formatCountAxisTick, formatDate, formatMs, formatNum } from "./format";
+import { latencyDistribution } from "./latencyBins";
 import { PALETTE } from "./palette";
 import { nextTask } from "./xlsx";
 
@@ -171,43 +172,7 @@ function drawRoundedBar(
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
-function latencyClassify(ms: number): number {
-  if (ms < 50) return 0;
-  if (ms < 100) return 1;
-  if (ms < 300) return 2;
-  if (ms < 500) return 3;
-  if (ms < 1000) return 4;
-  if (ms < 3000) return 5;
-  return 6;
-}
-
-function createLatencyBuckets() {
-  return [
-    { label: "<50ms", count: 0, fill: PALETTE.distribution[0] },
-    { label: "50-100ms", count: 0, fill: PALETTE.distribution[1] },
-    { label: "100-300ms", count: 0, fill: PALETTE.distribution[2] },
-    { label: "300-500ms", count: 0, fill: PALETTE.distribution[3] },
-    { label: "500ms-1s", count: 0, fill: PALETTE.distribution[4] },
-    { label: "1s-3s", count: 0, fill: PALETTE.distribution[5] },
-    { label: ">3s", count: 0, fill: PALETTE.distribution[6] },
-  ];
-}
-
-function fillLatencyBuckets(buckets: { count: number }[], rows: AggregatedEndpoint[]): void {
-  for (const r of rows) {
-    if (r.count <= 0) continue;
-    const c50 = Math.round(r.count * 0.5);
-    const c90 = Math.round(r.count * 0.4);
-    const c95 = Math.round(r.count * 0.05);
-    const c99 = Math.round(r.count * 0.04);
-    const cMax = Math.max(0, r.count - c50 - c90 - c95 - c99);
-    buckets[latencyClassify(r.p50Ms)]!.count += c50;
-    buckets[latencyClassify((r.p50Ms + r.p90Ms) / 2)]!.count += c90;
-    buckets[latencyClassify((r.p90Ms + r.p95Ms) / 2)]!.count += c95;
-    buckets[latencyClassify((r.p95Ms + r.p99Ms) / 2)]!.count += c99;
-    buckets[latencyClassify(r.maxMs)]!.count += cMax;
-  }
-}
+const countTick = (top: number) => (value: number) => formatCountAxisTick(value, top);
 
 function maxLatencyMs(stats: HourlyBucket[]): number {
   if (!stats.length) return 100;
@@ -375,9 +340,9 @@ export function renderHourlyVolumeChart(
     "Hourly Request Volume & Errors",
     { top: 52, right: 65, bottom: 48, left: 65 },
     maxCount,
-    formatNum,
+    countTick(maxCount),
     hourlyStats.map((h) => h.label),
-    formatNum,
+    countTick(maxError),
     maxError,
     true,
     theme,
@@ -463,7 +428,7 @@ export function renderDailyTrendChart(
     "Daily Trend: Requests & Latency",
     { top: 52, right: 65, bottom: 48, left: 65 },
     maxCount,
-    formatNum,
+    countTick(maxCount),
     dailyStats.map((d) => formatDate(d.date)),
     formatMs,
     maxP95,
@@ -512,8 +477,10 @@ export function renderDistributionChart(
   rows: AggregatedEndpoint[],
   theme: ChartTheme = "light",
 ): Promise<ImageBitmap> | undefined {
-  const buckets = createLatencyBuckets();
-  fillLatencyBuckets(buckets, rows);
+  const buckets = latencyDistribution(rows).map((range, i) => ({
+    ...range,
+    fill: PALETTE.distribution[i]!,
+  }));
   const maxCount = Math.ceil(Math.max(...buckets.map((b) => b.count)) * 1.15) || 10;
   const chart = initChart(
     600,
@@ -521,7 +488,7 @@ export function renderDistributionChart(
     "Latency Distribution Breakdown",
     { top: 52, right: 24, bottom: 48, left: 68 },
     maxCount,
-    formatNum,
+    countTick(maxCount),
     buckets.map((b) => b.label),
     undefined,
     undefined,

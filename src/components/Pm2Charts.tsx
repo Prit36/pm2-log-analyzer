@@ -9,7 +9,7 @@ import {
   formatMsTick,
   formatNum,
 } from "../utils/format";
-import { LATENCY_BIN_COUNT } from "../utils/latencyBins";
+import { sumLatencyBins } from "../utils/latencyBins";
 import { cn } from "../utils/cn";
 import { filteredApi } from "./ApiTable";
 import { MethodBadge } from "./ui/Tag";
@@ -224,14 +224,7 @@ export function Pm2Timeline(props: {
 /** Requests per response-time bucket, summed over every endpoint matching the filters. */
 export function Pm2LatencyDistribution(props: { class?: string }) {
   const c = chartColors;
-  const bins = createMemo(() => {
-    const sum = new Float64Array(LATENCY_BIN_COUNT);
-    for (const row of filteredApi().all) {
-      const b = row.latencyBins;
-      for (let i = 0; i < LATENCY_BIN_COUNT; i++) sum[i]! += b[i] ?? 0;
-    }
-    return sum;
-  });
+  const bins = createMemo(() => sumLatencyBins(filteredApi().all));
   const total = () => {
     let total = 0;
     for (const count of bins()) total += count;

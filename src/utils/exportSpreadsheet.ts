@@ -14,6 +14,7 @@ import {
 } from "../store/analysisStore";
 import { generateAllChartImages } from "./chartRenderer";
 import { formatBytes, formatDate, formatMs, formatNum } from "./format";
+import { latencyDistribution, p95Range } from "./latencyBins";
 import type { XlsxBook, XlsxCell, XlsxColumn, XlsxImage, XlsxRow, XlsxTable } from "./xlsx";
 
 export function sortApiEndpoints(
@@ -429,47 +430,6 @@ async function buildCronSheet(
 
 // ── Hourly & Distribution split ─────────────────────────────────────────────
 
-function classifyMs(ms: number): number {
-  if (ms < 50) return 0;
-  if (ms < 100) return 1;
-  if (ms < 300) return 2;
-  if (ms < 500) return 3;
-  if (ms < 1000) return 4;
-  if (ms < 3000) return 5;
-  return 6;
-}
-
-function createDistributionBuckets() {
-  return [
-    { label: "<50ms", count: 0 },
-    { label: "50-100ms", count: 0 },
-    { label: "100-300ms", count: 0 },
-    { label: "300-500ms", count: 0 },
-    { label: "500ms-1s", count: 0 },
-    { label: "1s-3s", count: 0 },
-    { label: ">3s", count: 0 },
-  ];
-}
-
-function fillDistributionBuckets(
-  buckets: { label: string; count: number }[],
-  apiRows: AggregatedEndpoint[],
-): void {
-  for (const r of apiRows) {
-    if (r.count <= 0) continue;
-    const c50 = Math.round(r.count * 0.5);
-    const c90 = Math.round(r.count * 0.4);
-    const c95 = Math.round(r.count * 0.05);
-    const c99 = Math.round(r.count * 0.04);
-    const cMax = Math.max(0, r.count - c50 - c90 - c95 - c99);
-    buckets[classifyMs(r.p50Ms)]!.count += c50;
-    buckets[classifyMs((r.p50Ms + r.p90Ms) / 2)]!.count += c90;
-    buckets[classifyMs((r.p90Ms + r.p95Ms) / 2)]!.count += c95;
-    buckets[classifyMs((r.p95Ms + r.p99Ms) / 2)]!.count += c99;
-    buckets[classifyMs(r.maxMs)]!.count += cMax;
-  }
-}
-
 /** Header, data and totals cells of a table small enough to sit beside another one. */
 function tableLines<Row>(
   tableName: string,
@@ -515,8 +475,7 @@ async function buildHourlyAndDistributionSheet(
     { name: "P99 Latency", width: 15, kind: "number", style: ms, value: (h) => h.p99Ms },
     { name: "Errors", width: 15, total: "sum", kind: "number", value: (h) => h.errorCount },
   ];
-  const buckets = createDistributionBuckets();
-  fillDistributionBuckets(buckets, apiRows);
+  const buckets = latencyDistribution(apiRows);
   const distributionColumns: ReportColumn<(typeof buckets)[number]>[] = [
     { name: "Latency Range", width: 18, total: "label", kind: "text", value: (b) => b.label },
     { name: "Request Count", width: 18, total: "sum", kind: "number", value: (b) => b.count },
@@ -596,10 +555,8 @@ function resolveVisualLatency(
       ? apiRows.reduce((s, r) => s + r.avgMs * r.count, 0) / totalCount
       : 0
     : (summary?.avg ?? 0);
-  const p95Ms = isFiltered
-    ? apiRows.reduce((max, r) => Math.max(max, r.p95Ms), 0)
-    : (summary?.p95Ms ?? 0);
-  return { avgMs, p95Ms };
+  const p95 = isFiltered ? p95Range(apiRows) : formatMs(summary?.p95Ms ?? 0);
+  return { avgMs, p95 };
 }
 
 function resolveVisualKpis(
@@ -612,8 +569,8 @@ function resolveVisualKpis(
   const isFiltered = isVisualFiltered(filters);
   const { totalCount, totalErrors } = resolveVisualCounts(apiRows, summary, isFiltered);
   const errorRate = totalCount > 0 ? ((totalErrors / totalCount) * 100).toFixed(2) : "0.00";
-  const { avgMs, p95Ms } = resolveVisualLatency(apiRows, summary, isFiltered, totalCount);
-  return { totalCount, totalErrors, errorRate, avgMs, p95Ms };
+  const { avgMs, p95 } = resolveVisualLatency(apiRows, summary, isFiltered, totalCount);
+  return { totalCount, totalErrors, errorRate, avgMs, p95 };
 }
 
 function kpiRows(book: XlsxBook, kpis: [string, string | number][]): XlsxRow[] {
@@ -670,7 +627,7 @@ async function buildVisualAnalyticsSheet(
   if (filters?.methods?.length) metaParts.push(`Methods: ${filters.methods.join(", ")}`);
   if (filters?.query?.trim()) metaParts.push(`Search: "${filters.query.trim()}"`);
 
-  const { totalCount, totalErrors, errorRate, avgMs, p95Ms } = resolveVisualKpis(
+  const { totalCount, totalErrors, errorRate, avgMs, p95 } = resolveVisualKpis(
     apiRows,
     hourlyStats,
     summary,
@@ -684,7 +641,7 @@ async function buildVisualAnalyticsSheet(
     ["Total Errors", totalErrors],
     ["Error Rate", `${errorRate}%`],
     ["Avg Latency", formatMs(avgMs)],
-    ["P95 Latency", formatMs(p95Ms)],
+    ["P95 Latency", p95],
     ["Unique Endpoints", apiRows.length],
   ];
 
