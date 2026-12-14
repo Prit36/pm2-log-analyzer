@@ -395,15 +395,15 @@ export function TimingTable(props: { summary: NginxResult["summary"] }) {
           class="grid gap-x-5 py-1.5 text-xs font-medium text-slate-500 dark:text-slate-400"
         >
           <span />
-          <For each={columns()}>
+          <For each={columns()} keyed={false}>
             {(column) => (
               <span class="flex items-baseline justify-between gap-2">
                 <span class="flex items-center gap-1.5">
-                  <span class={cn("size-2 rounded-sm", column.bar)} aria-hidden="true" />
-                  {column.label}
+                  <span class={cn("size-2 rounded-sm", column().bar)} aria-hidden="true" />
+                  {column().label}
                 </span>
                 <span class="font-normal">
-                  {share(column.time.count, props.summary.count)} timed
+                  {share(column().time.count, props.summary.count)} timed
                 </span>
               </span>
             )}
@@ -416,17 +416,17 @@ export function TimingTable(props: { summary: NginxResult["summary"] }) {
               class="grid items-center gap-x-5 border-t border-slate-100 py-[7px] dark:border-slate-800"
             >
               <span class="text-slate-500 dark:text-slate-400">{label}</span>
-              <For each={columns()}>
+              <For each={columns()} keyed={false}>
                 {(column) => (
                   <span class="flex items-center gap-3">
                     <span class="w-16 shrink-0 font-mono-data text-[12px] font-medium text-slate-900 dark:text-slate-100">
-                      {formatLatency(column.time[field])}
+                      {formatLatency(column().time[field])}
                     </span>
                     <span class="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
                       <span
-                        class={cn("block h-full rounded-full", column.bar)}
+                        class={cn("block h-full rounded-full", column().bar)}
                         style={{
-                          width: `${Math.min(100, ((column.time[field] ?? 0) * 100) / scale())}%`,
+                          width: `${Math.min(100, ((column().time[field] ?? 0) * 100) / scale())}%`,
                         }}
                       />
                     </span>

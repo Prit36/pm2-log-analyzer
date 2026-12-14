@@ -289,13 +289,13 @@ export function EndpointInspector(props: {
             class="mt-2.5 flex h-2.5 gap-px overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800"
             aria-hidden="true"
           >
-            <For each={bands().items}>
+            <For each={bands().items} keyed={false}>
               {(band) => (
-                <Show when={band.count > 0}>
+                <Show when={band().count > 0}>
                   <span
-                    class={band.class}
+                    class={band().class}
                     style={{
-                      width: `${(band.count / bands().total) * 100}%`,
+                      width: `${(band().count / bands().total) * 100}%`,
                       "min-width": "3px",
                     }}
                   />
@@ -304,21 +304,21 @@ export function EndpointInspector(props: {
             </For>
           </div>
           <ul class="mt-3 grid grid-cols-1 gap-x-6 gap-y-1.5 sm:grid-cols-2">
-            <For each={bands().items}>
+            <For each={bands().items} keyed={false}>
               {(band) => (
                 <li
                   class={cn(
                     "flex items-center gap-2 text-[12.5px]",
-                    band.count === 0 && "opacity-50",
+                    band().count === 0 && "opacity-50",
                   )}
                 >
-                  <span class={cn("size-2 shrink-0 rounded-sm", band.class)} aria-hidden="true" />
-                  <span class="flex-1 text-slate-600 dark:text-slate-300">{band.label()}</span>
+                  <span class={cn("size-2 shrink-0 rounded-sm", band().class)} aria-hidden="true" />
+                  <span class="flex-1 text-slate-600 dark:text-slate-300">{band().label()}</span>
                   <span class="font-mono-data text-slate-500 tabular-nums dark:text-slate-400">
-                    {formatNum(band.count)}
+                    {formatNum(band().count)}
                   </span>
                   <span class="w-12 text-right font-mono-data font-medium text-slate-900 tabular-nums dark:text-slate-100">
-                    {share(band.count, bands().total)}
+                    {share(band().count, bands().total)}
                   </span>
                 </li>
               )}

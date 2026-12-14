@@ -230,13 +230,13 @@ export function SyncedTimeline(props: {
           setHover(null);
       }}
     >
-      <For each={props.panels}>
+      <For each={props.panels} keyed={(panel) => panel.id}>
         {(panel, index) => (
           <PanelView
-            panel={panel}
+            panel={panel()}
             data={props.data}
             last={index() === props.panels.length - 1}
-            fade={isSwap(panel.id, untrack(index))}
+            fade={untrack(() => isSwap(panel().id, index()))}
             width={size.width()}
             yWidth={yWidth()}
             plotWidth={plotWidth()}
@@ -246,7 +246,7 @@ export function SyncedTimeline(props: {
             title={title()}
             hidden={hidden()}
             onHover={setHover}
-            onToggle={(s) => toggle(panel, s)}
+            onToggle={(s) => toggle(panel(), s)}
             granularity={props.granularity}
             step={props.step}
             multiDay={props.multiDay}
@@ -439,16 +439,17 @@ function PanelView(props: {
               ? []
               : props.panel.series
           }
+          keyed={(s) => s.key}
         >
           {(s, k) => {
-            const value = () => totals().values.get(s.key) ?? 0;
-            const shown = () => visible(s);
+            const value = () => totals().values.get(s().key) ?? 0;
+            const shown = () => visible(s());
             return (
               <button
                 type="button"
                 aria-pressed={ariaBool(shown())}
-                title={shown() ? `Hide ${s.label}` : `Show ${s.label}`}
-                onClick={() => props.onToggle(s)}
+                title={shown() ? `Hide ${s().label}` : `Show ${s().label}`}
+                onClick={() => props.onToggle(s())}
                 class={cn(
                   "flex items-center gap-1.5 rounded-md px-1 py-0.5 transition hover:bg-slate-100 dark:hover:bg-slate-800",
                   !shown() && "opacity-45",
@@ -463,15 +464,15 @@ function PanelView(props: {
                         x2="17"
                         y1="3"
                         y2="3"
-                        stroke={s.color}
+                        stroke={s().color}
                         stroke-width="2.5"
                         stroke-linecap="round"
-                        stroke-dasharray={s.dashed ? "4 3" : undefined}
+                        stroke-dasharray={s().dashed ? "4 3" : undefined}
                       />
                     </svg>
                   }
                 >
-                  <span class="size-2 shrink-0 rounded-sm" style={{ background: s.color }} />
+                  <span class="size-2 shrink-0 rounded-sm" style={{ background: s().color }} />
                 </Show>
                 <span
                   class={cn(
@@ -479,7 +480,7 @@ function PanelView(props: {
                     !shown() && "line-through decoration-slate-400",
                   )}
                 >
-                  {s.label}
+                  {s().label}
                 </span>
                 <Show when={isBars()}>
                   <span class="font-mono-data font-semibold text-slate-900 tabular-nums dark:text-slate-100">
@@ -538,66 +539,69 @@ function PanelView(props: {
                 style={{ transform: `translateX(${geometry().xs[props.hover!] ?? 0}px)` }}
               />
             </Show>
-            <For each={geometry().series}>
-              {(s, k) =>
-                isBars() ? (
+            <For each={geometry().series} keyed={(s) => s.key}>
+              {(s, k) => (
+                <Show
+                  when={isBars()}
+                  fallback={
+                    <>
+                      <Show when={props.panel.kind === "area"}>
+                        <path d={geometry().fills[k()]} fill={s().color} fill-opacity="0.1" />
+                      </Show>
+                      <path
+                        d={geometry().paths[k()]}
+                        fill="none"
+                        stroke={s().color}
+                        stroke-width="2"
+                        stroke-dasharray={s().dashed ? "6 4" : undefined}
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                      <Show when={props.data.length <= 2}>
+                        <For each={props.data} keyed={false}>
+                          {(p, i) => (
+                            <Show when={p()[s().key] != null}>
+                              <circle
+                                cx={geometry().xs[i]}
+                                cy={geometry().y(p()[s().key] ?? 0)}
+                                r="4"
+                                fill={s().color}
+                                stroke={c().surface}
+                                stroke-width="2"
+                              />
+                            </Show>
+                          )}
+                        </For>
+                      </Show>
+                    </>
+                  }
+                >
                   <path
                     d={geometry().paths[k()]}
-                    fill={s.color}
+                    fill={s().color}
                     opacity={props.hover == null ? 1 : 0.35}
                   />
-                ) : (
-                  <>
-                    <Show when={props.panel.kind === "area"}>
-                      <path d={geometry().fills[k()]} fill={s.color} fill-opacity="0.1" />
-                    </Show>
-                    <path
-                      d={geometry().paths[k()]}
-                      fill="none"
-                      stroke={s.color}
-                      stroke-width="2"
-                      stroke-dasharray={s.dashed ? "6 4" : undefined}
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    />
-                    <Show when={props.data.length <= 2}>
-                      <For each={props.data} keyed={false}>
-                        {(p, i) => (
-                          <Show when={p()[s.key] != null}>
-                            <circle
-                              cx={geometry().xs[i]}
-                              cy={geometry().y(p()[s.key] ?? 0)}
-                              r="4"
-                              fill={s.color}
-                              stroke={c().surface}
-                              stroke-width="2"
-                            />
-                          </Show>
-                        )}
-                      </For>
-                    </Show>
-                  </>
-                )
-              }
+                </Show>
+              )}
             </For>
             <For each={hoverBars()} keyed={false}>
               {(bar) => <path d={bar().d} fill={bar().color} />}
             </For>
             <Show when={!isBars() && point()}>
               {(p) => (
-                <For each={geometry().series}>
+                <For each={geometry().series} keyed={(s) => s.key}>
                   {(s) => (
-                    <Show when={p()[s.key] != null}>
+                    <Show when={p()[s().key] != null}>
                       <circle
                         cx={0}
                         cy={0}
                         r="4"
-                        fill={s.color}
+                        fill={s().color}
                         stroke={c().surface}
                         stroke-width="2"
                         class={HOVER_MOTION}
                         style={{
-                          transform: `translate(${geometry().xs[props.hover!] ?? 0}px, ${geometry().y(p()[s.key] ?? 0)}px)`,
+                          transform: `translate(${geometry().xs[props.hover!] ?? 0}px, ${geometry().y(p()[s().key] ?? 0)}px)`,
                         }}
                       />
                     </Show>

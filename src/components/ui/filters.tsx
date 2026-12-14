@@ -171,8 +171,8 @@ export function FilterSelect(props: {
         props.value !== props.idle && CHIP_ACTIVE[props.mode].select,
       )}
     >
-      <For each={props.options}>
-        {(option) => <option value={option.value}>{option.label}</option>}
+      <For each={props.options} keyed={(option) => option.value}>
+        {(option) => <option value={option().value}>{option().label}</option>}
       </For>
     </select>
   );

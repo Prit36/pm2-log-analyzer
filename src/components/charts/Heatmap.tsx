@@ -81,19 +81,19 @@ export function Heatmap(props: {
             </span>
           )}
         </For>
-        <For each={props.rows}>
+        <For each={props.rows} keyed={(row) => row.key}>
           {(row, rowIndex) => (
             <div class="contents">
               <span class="self-center truncate pr-1 text-[11px] leading-none text-slate-500 tabular-nums dark:text-slate-400">
-                {row.label}
+                {row().label}
               </span>
-              <For each={row.cells}>
+              <For each={row().cells}>
                 {(value, hour) => (
                   <span
                     data-cell
                     data-row={rowIndex()}
                     data-hour={hour()}
-                    aria-label={`${row.label} ${formatHour(hour() * HOUR_MS)} ${
+                    aria-label={`${row().label} ${formatHour(hour() * HOUR_MS)} ${
                       value == null ? "no data" : props.format(value)
                     }`}
                     class={cn(

@@ -96,7 +96,7 @@ function Tiles(props: { tiles: Tile[] }) {
         props.tiles.length === 5 ? "md:grid-cols-3 xl:grid-cols-5" : "md:grid-cols-4",
       )}
     >
-      <For each={props.tiles}>
+      <For each={props.tiles} keyed={false}>
         {(t) => (
           <div
             class={cn(
@@ -104,24 +104,27 @@ function Tiles(props: { tiles: Tile[] }) {
               props.tiles.length === 5 && "max-xl:last:col-span-2",
             )}
           >
-            <span class="text-xs font-medium text-slate-500 dark:text-slate-400">{t.label}</span>
+            <span class="text-xs font-medium text-slate-500 dark:text-slate-400">{t().label}</span>
             <span
               class={cn(
                 "mt-1 font-mono-data text-2xl font-semibold tracking-tight tabular-nums text-slate-900 dark:text-white",
-                t.tone,
+                t().tone,
               )}
             >
-              {t.value}
+              {t().value}
             </span>
             <span class="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
-              {t.detail}
+              {t().detail}
             </span>
             <div class="mt-auto pt-1">
-              <Show when={t.trend && t.trendStroke && t.trendFill} fallback={<div class="h-6" />}>
+              <Show
+                when={t().trend && t().trendStroke && t().trendFill}
+                fallback={<div class="h-6" />}
+              >
                 <Sparkline
-                  values={t.trend ?? []}
-                  strokeClass={t.trendStroke ?? ""}
-                  fillClass={t.trendFill ?? ""}
+                  values={t().trend ?? []}
+                  strokeClass={t().trendStroke ?? ""}
+                  fillClass={t().trendFill ?? ""}
                   class="h-6"
                 />
               </Show>

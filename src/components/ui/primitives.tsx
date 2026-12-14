@@ -103,21 +103,21 @@ export function Segmented<T extends string>(props: {
         TAB_PILL,
       )}
     >
-      <For each={props.options}>
+      <For each={props.options} keyed={(option) => option.value}>
         {(option) => (
           <button
             type="button"
-            title={option.title}
-            data-testid={option.testId}
-            aria-pressed={ariaBool(props.value === option.value)}
-            onClick={() => props.onChange(option.value)}
+            title={option().title}
+            data-testid={option().testId}
+            aria-pressed={ariaBool(props.value === option().value)}
+            onClick={() => props.onChange(option().value)}
             class={cn(
               "shrink-0 whitespace-nowrap rounded-md font-medium text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100",
               props.size === "sm" ? "px-2 py-0.5 text-xs" : "px-2.5 py-1 text-[13px]",
-              props.value === option.value && props.activeClass,
+              props.value === option().value && props.activeClass,
             )}
           >
-            {option.label}
+            {option().label}
           </button>
         )}
       </For>
@@ -218,25 +218,25 @@ export function StatGrid(props: { items: Stat[]; class?: string }) {
         props.class,
       )}
     >
-      <For each={props.items}>
+      <For each={props.items} keyed={false}>
         {(item) => (
           <div class="min-w-0 bg-white px-3.5 py-2.5 dark:bg-slate-900">
             <dt class="truncate text-xs font-medium text-slate-500 dark:text-slate-400">
-              {item.label}
+              {item().label}
             </dt>
             <dd class="mt-1 flex min-w-0 flex-wrap items-baseline gap-x-2">
               <span
                 class={cn(
                   "truncate font-mono-data text-lg font-semibold text-slate-900 dark:text-slate-100",
-                  item.tone,
+                  item().tone,
                 )}
-                title={item.value}
+                title={item().value}
               >
-                {item.value}
+                {item().value}
               </span>
-              <Show when={item.detail}>
+              <Show when={item().detail}>
                 <span class="text-xs text-slate-500 tabular-nums dark:text-slate-400">
-                  {item.detail}
+                  {item().detail}
                 </span>
               </Show>
             </dd>

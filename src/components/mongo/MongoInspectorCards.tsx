@@ -113,17 +113,17 @@ export function ShapeCard(props: { shape: MongoShape }) {
       </div>
       <Show when={shapeIssues(props.shape).length > 0}>
         <ul class="border-t border-slate-100 px-3.5 py-1.5 dark:border-slate-800">
-          <For each={shapeIssues(props.shape)}>
-            {({ issue, count }) => (
+          <For each={shapeIssues(props.shape)} keyed={(row) => row.issue}>
+            {(row) => (
               <li class="flex items-baseline gap-3 py-1 text-[13px]">
-                <IssueTags issues={[issue]} />
+                <IssueTags issues={[row().issue]} />
                 <span class="min-w-0 flex-1 font-mono-data text-[12px] leading-5 break-words text-slate-500 dark:text-slate-400">
-                  {issue === "regex" ? props.shape.regex : ""}
+                  {row().issue === "regex" ? props.shape.regex : ""}
                 </span>
                 <span class="shrink-0 text-slate-600 tabular-nums dark:text-slate-300">
-                  {count === props.shape.count
+                  {row().count === props.shape.count
                     ? "every run"
-                    : `${formatNum(count)} of ${formatNum(props.shape.count)} runs`}
+                    : `${formatNum(row().count)} of ${formatNum(props.shape.count)} runs`}
                 </span>
               </li>
             )}
@@ -305,20 +305,20 @@ export function PlansCard(props: { plans: MongoNamed[]; count: number; of: Mongo
       meta={several() ? topMeta(props.plans.length, props.count) : undefined}
     >
       <ul class="px-3.5 pb-2">
-        <For each={props.plans}>
+        <For each={props.plans} keyed={(plan) => plan.name}>
           {(plan) => (
             <li class="border-t border-slate-100 py-2 first:border-t-0 first:pt-1 dark:border-slate-800">
               <div class="flex items-start gap-3">
-                <PlanStages plan={plan.name} />
+                <PlanStages plan={plan().name} />
                 <Show when={several()}>
                   <span class={cn(valueClass, "w-16 leading-5")}>
-                    {share(plan.totalMs, props.of.totalMs)}
+                    {share(plan().totalMs, props.of.totalMs)}
                   </span>
                 </Show>
               </div>
               <Show when={several()}>
                 <p class="mt-1 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
-                  {`${formatRuns(plan.count)} · p95 ${formatMs(plan.p95Ms)} · ${formatReads(plan)} read per result`}
+                  {`${formatRuns(plan().count)} · p95 ${formatMs(plan().p95Ms)} · ${formatReads(plan())} read per result`}
                 </p>
               </Show>
             </li>
@@ -334,6 +334,7 @@ function PlanStages(props: { plan: string }) {
     <ul class="flex min-w-0 flex-1 flex-col gap-1">
       <For
         each={planStages(props.plan)}
+        keyed={false}
         fallback={<li class="text-[13px] text-slate-500 dark:text-slate-400">No plan logged</li>}
       >
         {(stage) => (
@@ -341,17 +342,19 @@ function PlanStages(props: { plan: string }) {
             <span
               class={cn(
                 "shrink-0 font-medium",
-                stage.name === "COLLSCAN"
+                stage().name === "COLLSCAN"
                   ? "text-amber-700 dark:text-amber-400"
                   : "text-slate-900 dark:text-slate-100",
               )}
             >
-              {stage.name}
+              {stage().name}
             </span>
-            <span class="min-w-0 break-words text-slate-600 dark:text-slate-300">{stage.keys}</span>
-            <Show when={stage.times > 1}>
+            <span class="min-w-0 break-words text-slate-600 dark:text-slate-300">
+              {stage().keys}
+            </span>
+            <Show when={stage().times > 1}>
               <span class="shrink-0 text-slate-500 dark:text-slate-400">
-                ×{formatNum(stage.times)}
+                ×{formatNum(stage().times)}
               </span>
             </Show>
           </li>
@@ -365,21 +368,23 @@ export function RunsCard(props: { operations: MongoOperation[] }) {
   return (
     <InspectorCard title="Slowest runs">
       <ul class="px-2 pb-2">
-        <For each={props.operations}>
+        <For each={props.operations} keyed={(row) => row.row}>
           {(row) => (
             <li>
               <button
                 type="button"
-                onClick={() => drill({ kind: "operation", key: String(row.row), operation: row })}
+                onClick={() =>
+                  drill({ kind: "operation", key: String(row().row), operation: row() })
+                }
                 class="flex w-full items-baseline gap-3 rounded-md px-1.5 py-1.5 text-left text-[13px] tabular-nums hover:bg-slate-50 dark:hover:bg-slate-800/60"
               >
                 <span class="shrink-0 text-slate-700 dark:text-slate-300">
-                  {formatMoment(row.at)}
+                  {formatMoment(row().at)}
                 </span>
                 <span class="min-w-0 flex-1 truncate text-right text-[11px] text-slate-500 dark:text-slate-400">
-                  {formatNum(row.docs)} read · {formatNum(row.returned)} returned
+                  {formatNum(row().docs)} read · {formatNum(row().returned)} returned
                 </span>
-                <span class={cn(valueClass, "w-16")}>{formatMs(row.durationMs)}</span>
+                <span class={cn(valueClass, "w-16")}>{formatMs(row().durationMs)}</span>
               </button>
             </li>
           )}
@@ -623,13 +628,13 @@ export function EventBody(props: { event: MongoEvent }) {
       <Show when={event().details.length > 0}>
         <InspectorCard title={event().code || "Details"} meta={eventDetailMeta(event())}>
           <ul class="max-h-80 overflow-y-auto px-3.5 pb-2">
-            <For each={event().details}>
+            <For each={event().details} keyed={false}>
               {(detail) => (
                 <li class="flex items-baseline gap-3 border-t border-slate-100 py-2 text-[13px] leading-5 first:border-t-0 first:pt-1 dark:border-slate-800">
                   <span class="min-w-0 flex-1 break-words text-slate-700 dark:text-slate-300">
-                    {detail.text}
+                    {detail().text}
                   </span>
-                  <span class={valueClass}>{formatNum(detail.count)}</span>
+                  <span class={valueClass}>{formatNum(detail().count)}</span>
                 </li>
               )}
             </For>

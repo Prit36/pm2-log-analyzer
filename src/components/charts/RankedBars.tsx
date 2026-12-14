@@ -31,14 +31,14 @@ export function RankedBars(props: {
       class="overflow-y-auto"
       style={props.height ? { "max-height": `${props.height}px` } : undefined}
     >
-      <For each={props.items}>
+      <For each={props.items} keyed={(item) => item.key}>
         {(item) => {
           const body = () => (
             <>
               <span class="flex items-center gap-3">
-                <span class="flex min-w-0 flex-1 items-center gap-2">{item.label}</span>
+                <span class="flex min-w-0 flex-1 items-center gap-2">{item().label}</span>
                 <span class="shrink-0 font-mono-data text-[12px] font-semibold text-slate-900 tabular-nums dark:text-slate-100">
-                  {item.display}
+                  {item().display}
                 </span>
               </span>
               <span class="flex items-center gap-3">
@@ -46,14 +46,14 @@ export function RankedBars(props: {
                   <span
                     class="absolute inset-y-0 left-0 rounded-full"
                     style={{
-                      width: `${Math.max(1, (item.value / max()) * 100)}%`,
+                      width: `${Math.max(1, (item().value / max()) * 100)}%`,
                       background: props.color,
                     }}
                   />
                 </span>
-                <Show when={item.detail}>
+                <Show when={item().detail}>
                   <span class="shrink-0 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
-                    {item.detail}
+                    {item().detail}
                   </span>
                 </Show>
               </span>
@@ -64,7 +64,7 @@ export function RankedBars(props: {
               <Show
                 when={props.onSelect}
                 fallback={
-                  <div title={item.title} class={ROW}>
+                  <div title={item().title} class={ROW}>
                     {body()}
                   </div>
                 }
@@ -72,8 +72,8 @@ export function RankedBars(props: {
                 {(select) => (
                   <button
                     type="button"
-                    title={item.title}
-                    onClick={() => select()(item.key)}
+                    title={item().title}
+                    onClick={() => select()(item().key)}
                     class={`${ROW} transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60`}
                   >
                     {body()}

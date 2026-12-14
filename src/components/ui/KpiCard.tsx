@@ -66,7 +66,7 @@ export function KpiCard(props: {
         />
       </div>
       <div class={cn("grid grid-cols-2 gap-px", layout()?.grid)}>
-        <For each={props.items}>
+        <For each={props.items} keyed={false}>
           {(item) => (
             <div
               class={cn(
@@ -75,21 +75,21 @@ export function KpiCard(props: {
               )}
             >
               <span class="truncate text-xs font-medium text-slate-500 dark:text-slate-400">
-                {item.label}
+                {item().label}
               </span>
               <span
                 class={cn(
                   "mt-1 truncate font-mono-data text-2xl font-semibold tracking-tight text-slate-900 tabular-nums dark:text-white",
-                  item.tone,
+                  item().tone,
                 )}
               >
-                {item.value}
+                {item().value}
               </span>
               <span
-                title={item.detail}
+                title={item().detail}
                 class="mt-0.5 truncate text-xs text-slate-500 tabular-nums dark:text-slate-400"
               >
-                {item.detail}
+                {item().detail}
               </span>
             </div>
           )}

@@ -543,14 +543,14 @@ function VariantsCard(props: { detail: NginxResult }) {
   return (
     <InspectorCard title="Variants" meta={topMeta(rows().length, props.detail.userAgentCount)}>
       <ul class="px-3.5 pb-2">
-        <For each={rows()}>
+        <For each={rows()} keyed={(row) => row.value}>
           {(row) => (
             <li class="flex items-start gap-3 border-t border-slate-100 py-2 first:border-t-0 first:pt-1 dark:border-slate-800">
               <span class="min-w-0 flex-1 font-mono-data text-[12px] leading-5 break-words text-slate-700 dark:text-slate-300">
-                {row.value === "-" ? "Not logged" : row.value}
+                {row().value === "-" ? "Not logged" : row().value}
               </span>
               <span class="shrink-0 font-mono-data text-[12px] leading-5 font-medium text-slate-900 tabular-nums dark:text-slate-100">
-                {formatNum(row.count)}
+                {formatNum(row().count)}
               </span>
             </li>
           )}
@@ -591,8 +591,8 @@ function RequestsCard(props: {
       }
     >
       <ul class="px-2 pb-2">
-        <For each={props.requests}>
-          {(row) => <RequestRow row={row} withMethod={props.withMethod} />}
+        <For each={props.requests} keyed={(row) => Object.values(row).join()}>
+          {(row) => <RequestRow row={row()} withMethod={props.withMethod} />}
         </For>
       </ul>
     </InspectorCard>
@@ -651,11 +651,11 @@ function RequestRow(props: { row: NginxRequest; withMethod: boolean }) {
             />
           </div>
           <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-xs leading-5">
-            <For each={facts()}>
-              {([label, value]) => (
+            <For each={facts()} keyed={false}>
+              {(fact) => (
                 <>
-                  <dt class="text-slate-500 dark:text-slate-400">{label}</dt>
-                  <dd class="break-words text-slate-800 dark:text-slate-200">{value}</dd>
+                  <dt class="text-slate-500 dark:text-slate-400">{fact()[0]}</dt>
+                  <dd class="break-words text-slate-800 dark:text-slate-200">{fact()[1]}</dd>
                 </>
               )}
             </For>

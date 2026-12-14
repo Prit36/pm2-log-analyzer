@@ -237,9 +237,9 @@ export function PercentileStrip(props: {
       )}
       style={{ "--columns": `repeat(${props.items.length}, minmax(0, 1fr))` }}
     >
-      <For each={props.items}>
+      <For each={props.items} keyed={false}>
         {(p) => {
-          const on = () => p.label === props.highlight;
+          const on = () => p().label === props.highlight;
           return (
             <div
               class={cn(
@@ -249,7 +249,7 @@ export function PercentileStrip(props: {
               )}
             >
               <dt class="font-mono-data text-[11px] text-slate-500 dark:text-slate-400">
-                {p.label}
+                {p().label}
               </dt>
               <dd
                 class={cn(
@@ -260,7 +260,7 @@ export function PercentileStrip(props: {
                     : "text-slate-800 dark:text-slate-200",
                 )}
               >
-                {p.value}
+                {p().value}
               </dd>
             </div>
           );
@@ -290,24 +290,24 @@ export function BreakdownList(props: {
 }) {
   return (
     <ul class="px-2 pb-2">
-      <For each={props.rows}>
+      <For each={props.rows} keyed={(row) => row.key}>
         {(row) => {
           const body = () => (
             <>
               <span class="flex items-baseline gap-3">
                 <span class="flex min-w-0 flex-1 items-center gap-2 truncate text-[13px] text-slate-800 dark:text-slate-200">
-                  {row.label}
+                  {row().label}
                 </span>
-                <Show when={row.detail}>
+                <Show when={row().detail}>
                   <span class="shrink-0 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
-                    {row.detail}
+                    {row().detail}
                   </span>
                 </Show>
                 <span class="w-16 shrink-0 text-right font-mono-data text-[12px] font-medium text-slate-900 tabular-nums dark:text-slate-100">
-                  {row.value}
+                  {row().value}
                 </span>
               </span>
-              <Meter value={row.share} class={row.barClass ?? props.barClass} />
+              <Meter value={row().share} class={row().barClass ?? props.barClass} />
             </>
           );
           return (
@@ -315,7 +315,7 @@ export function BreakdownList(props: {
               <Show
                 when={props.onSelect}
                 fallback={
-                  <div title={row.title} class="flex flex-col gap-1.5 px-1.5 py-1.5">
+                  <div title={row().title} class="flex flex-col gap-1.5 px-1.5 py-1.5">
                     {body()}
                   </div>
                 }
@@ -323,8 +323,8 @@ export function BreakdownList(props: {
                 {(select) => (
                   <button
                     type="button"
-                    title={row.title}
-                    onClick={() => select()(row.key)}
+                    title={row().title}
+                    onClick={() => select()(row().key)}
                     class="flex w-full flex-col gap-1.5 rounded-md px-1.5 py-1.5 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60"
                   >
                     {body()}
