@@ -1,4 +1,4 @@
-import { children, createEffect, For, Show } from "solid-js";
+import { children, createEffect, For, onCleanup, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import ArrowLeft from "@lucide/solid/icons/arrow-left";
 import ChevronDown from "@lucide/solid/icons/chevron-down";
@@ -40,6 +40,16 @@ export function Inspector(props: {
   children: JSX.Element;
 }) {
   const lower = () => props.noun.toLowerCase();
+  let drawer: HTMLElement | undefined;
+  // On the window, because focus stays on the clicked row. A drawer in a hidden mode keeps its
+  // selection, and an open dropdown, or a dialog or menu on top (they have a scrim), closes first.
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== "Escape" || !drawer?.checkVisibility()) return;
+    if (e.target instanceof HTMLOptionElement || document.querySelector(".panel-scrim")) return;
+    props.onClose();
+  };
+  window.addEventListener("keydown", onKeyDown);
+  onCleanup(() => window.removeEventListener("keydown", onKeyDown));
   let body: HTMLDivElement | undefined;
   createEffect(
     () => props.page,
@@ -49,10 +59,10 @@ export function Inspector(props: {
   );
   return (
     <aside
-      aria-label={`Selected ${lower()}`}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") props.onClose();
+      ref={(el) => {
+        drawer = el;
       }}
+      aria-label={`Selected ${lower()}`}
       class="panel-drawer fixed inset-y-0 right-0 z-30 flex w-full flex-col border-l border-slate-200 bg-slate-50 shadow-xl shadow-slate-900/10 sm:w-[34rem] 2xl:w-[38rem] dark:border-slate-800 dark:bg-slate-950 dark:shadow-black/50"
     >
       <header class="border-b border-slate-200 bg-white px-4 pt-2.5 pb-3.5 dark:border-slate-800 dark:bg-slate-900">

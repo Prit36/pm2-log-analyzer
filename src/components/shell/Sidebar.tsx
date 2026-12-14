@@ -1,4 +1,4 @@
-import { For, Show } from "solid-js";
+import { For, onCleanup, Show } from "solid-js";
 import { Dynamic } from "@solidjs/web";
 import Settings from "@lucide/solid/icons/settings";
 import Moon from "@lucide/solid/icons/moon";
@@ -245,6 +245,11 @@ export function StartBar() {
 }
 
 export function Sidebar(props: { open: boolean; onClose: () => void }) {
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === "Escape") props.onClose();
+  };
+  window.addEventListener("keydown", onKeyDown);
+  onCleanup(() => window.removeEventListener("keydown", onKeyDown));
   return (
     <>
       <Presence when={props.open}>

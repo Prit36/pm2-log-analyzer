@@ -205,12 +205,8 @@ export function ApiTable(props: {
   const topN = () => analysisState.filters.topN;
   let list: VirtualListApi | undefined;
 
-  // Arrow keys move the selection; the focused row follows so Enter and Escape keep working.
+  // Arrow keys move the selection; the focused row follows so Enter keeps working.
   const onKeyDown = (e: KeyboardEvent & { currentTarget: HTMLDivElement }) => {
-    if (e.key === "Escape" && props.selectedKey) {
-      props.onSelect(null);
-      return;
-    }
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
     const all = rows();
