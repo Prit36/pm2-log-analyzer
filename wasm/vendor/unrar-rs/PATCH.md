@@ -27,7 +27,7 @@ for other platforms was removed.
 - `archive.rs`, `rar4.rs`, `rar5.rs`, `types.rs`, `error.rs`, `limits.rs`: the
   same formats, limits and error messages in one place each.
 - `hash.rs`: checksums run while the data is written. CRC-32 comes from
-  `crc32fast`; BLAKE2sp runs on its own thread for members of 8 MiB or more.
+  `wasm/simd-core`, which is about 5x faster than `crc32fast` in Wasm; BLAKE2sp runs on its own thread for members of 8 MiB or more.
 - `blake2sp.rs`: replaces `blake2s_simd`, whose only browser path is scalar.
 
 ## Removed

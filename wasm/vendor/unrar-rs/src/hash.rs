@@ -18,7 +18,7 @@ const WORKER_CHUNKS_IN_FLIGHT: usize = 4;
 pub struct HashingWriter<'a, W: Write + ?Sized> {
     inner: &'a mut W,
     expected: Option<Checksum>,
-    crc32: crc32fast::Hasher,
+    crc32: u32,
     rar14: u16,
     blake2sp: Option<Blake2spStream>,
 }
@@ -28,7 +28,7 @@ impl<'a, W: Write + ?Sized> HashingWriter<'a, W> {
         Self {
             inner,
             expected: member.checksum,
-            crc32: crc32fast::Hasher::new(),
+            crc32: 0,
             rar14: 0,
             blake2sp: member
                 .blake2sp
@@ -40,7 +40,7 @@ impl<'a, W: Write + ?Sized> HashingWriter<'a, W> {
     pub fn verify(self, member: &FileHeader) -> RarResult<()> {
         self.inner.flush()?;
         let sums = match self.expected {
-            Some(Checksum::Crc32(expected)) => Some((expected, self.crc32.finalize())),
+            Some(Checksum::Crc32(expected)) => Some((expected, self.crc32)),
             Some(Checksum::Rar14(expected)) => Some((expected.into(), self.rar14.into())),
             None => None,
         };
@@ -67,7 +67,7 @@ impl<W: Write + ?Sized> Write for HashingWriter<'_, W> {
         let written = self.inner.write(buf)?;
         let bytes = &buf[..written];
         match self.expected {
-            Some(Checksum::Crc32(_)) => self.crc32.update(bytes),
+            Some(Checksum::Crc32(_)) => self.crc32 = simd_core::crc32(bytes, self.crc32),
             Some(Checksum::Rar14(_)) => {
                 self.rar14 = crate::rar4::checksum14_update(self.rar14, bytes);
             }

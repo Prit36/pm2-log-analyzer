@@ -107,6 +107,148 @@ export class BzipScanner {
 if (Symbol.dispose) BzipScanner.prototype[Symbol.dispose] = BzipScanner.prototype.free;
 
 /**
+ * Decodes chunks from the middle of a raw deflate stream. Per chunk, JS writes the
+ * compressed bytes to `input_ptr`, calls `speculate`, writes the 32 KiB before the chunk
+ * to `window_ptr`, calls `decode` if the chunk did not start where the one before it
+ * ended, hands `next_window` to the next chunk's worker, and copies the output that
+ * `resolve` leaves at `head_ptr` and `tail_ptr`.
+ */
+export class ChunkInflater {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        ChunkInflaterFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_chunkinflater_free(ptr, 0);
+    }
+    /**
+     * CRC-32 of the resolved output.
+     * @returns {number}
+     */
+    crc32() {
+        const ret = wasm.chunkinflater_crc32(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Decode from bit `from` with the window known, or with none at the stream's start.
+     * Fails on invalid data, also when a block continues past the input or the output
+     * passes `limit`.
+     * @param {boolean} first
+     * @param {number} from
+     * @param {number} stop
+     * @param {number} hint
+     * @param {number} limit
+     * @returns {boolean}
+     */
+    decode(first, from, stop, hint, limit) {
+        const ret = wasm.chunkinflater_decode(this.__wbg_ptr, first, from, stop, hint, limit);
+        return ret !== 0;
+    }
+    /**
+     * Bit after the decoded blocks.
+     * @returns {number}
+     */
+    end() {
+        const ret = wasm.chunkinflater_end(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    head_len() {
+        const ret = wasm.chunkinflater_head_len(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    head_ptr() {
+        const ret = wasm.chunkinflater_head_ptr(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @param {number} len
+     * @returns {number}
+     */
+    input_ptr(len) {
+        const ret = wasm.chunkinflater_input_ptr(this.__wbg_ptr, len);
+        return ret >>> 0;
+    }
+    /**
+     * Whether the stream's final block was decoded.
+     * @returns {boolean}
+     */
+    last() {
+        const ret = wasm.chunkinflater_last(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    constructor() {
+        const ret = wasm.chunkinflater_new();
+        this.__wbg_ptr = ret;
+        ChunkInflaterFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * Replace the window by the one after this chunk and return its pointer.
+     * @returns {number}
+     */
+    next_window() {
+        const ret = wasm.chunkinflater_next_window(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    output_len() {
+        const ret = wasm.chunkinflater_output_len(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Replace the markers by the window's bytes. Call after `next_window`.
+     */
+    resolve() {
+        wasm.chunkinflater_resolve(this.__wbg_ptr);
+    }
+    /**
+     * Decode from the first plausible block start before bit `stop`, up to the first
+     * block at or after it, without knowing the window. `hint` is the expected output.
+     * @param {number} stop
+     * @param {number} hint
+     * @returns {boolean}
+     */
+    speculate(stop, hint) {
+        const ret = wasm.chunkinflater_speculate(this.__wbg_ptr, stop, hint);
+        return ret !== 0;
+    }
+    /**
+     * Bit where the decoded blocks start.
+     * @returns {number}
+     */
+    start() {
+        const ret = wasm.chunkinflater_start(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    tail_ptr() {
+        const ret = wasm.chunkinflater_tail_ptr(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    window_ptr() {
+        const ret = wasm.chunkinflater_window_ptr(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+}
+if (Symbol.dispose) ChunkInflater.prototype[Symbol.dispose] = ChunkInflater.prototype.free;
+
+/**
  * Zero-copy fast streaming decompressor for worker threads
  */
 export class FastDecompressor {
@@ -595,6 +737,9 @@ const BzipBlockDecoderFinalization = (typeof FinalizationRegistry === 'undefined
 const BzipScannerFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_bzipscanner_free(ptr, 1));
+const ChunkInflaterFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_chunkinflater_free(ptr, 1));
 const FastDecompressorFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_fastdecompressor_free(ptr, 1));

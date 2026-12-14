@@ -130,6 +130,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "simd-core"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+]
+
+[[package]]
 name = "syn"
 version = "3.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -155,6 +162,7 @@ dependencies = [
  "memchr",
  "ppmd-turbo",
  "rayon",
+ "simd-core",
 ]
 
 [[package]]

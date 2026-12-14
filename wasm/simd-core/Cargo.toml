@@ -4,3 +4,6 @@ version = "0.1.0"
 edition = "2024"
 description = "Byte scanning shared by the log cores: AVX2 or SSE2 natively, SIMD128 in Wasm"
 license = "MIT"
+
+[dependencies]
+crc32fast = "1.5.6"

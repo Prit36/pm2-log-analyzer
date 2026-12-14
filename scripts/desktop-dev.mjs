@@ -51,6 +51,7 @@ for (const dir of [
   "wasm/mongo-core/src",
   "wasm/nginx-core/src",
   "wasm/simd-core/src",
+  "wasm/inflate-core/src",
 ]) {
   watch(dir, { recursive: true }, () => {
     clearTimeout(timer);

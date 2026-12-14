@@ -56,6 +56,7 @@ export type {
   ParseOptions,
   StatusFamily,
 } from "../parser";
+import { freeChunk } from "../utils/wasmFeed";
 
 /** Parse pipeline stages (max across parallel shards where noted). */
 export type ParsePerfStages = {
@@ -784,7 +785,8 @@ async function startStreams() {
     const listener = (e: MessageEvent<ShardStreamEnded | ShardChunkDone | ShardError>) => {
       if (e.data.type === "STREAM_CHUNK_DONE") {
         const recycle = streamSession?.streams.get(e.data.streamId)?.recycle;
-        if (e.data.epoch === ep) recycle?.postMessage(e.data.buf, [e.data.buf]);
+        if (e.data.epoch === ep && recycle) recycle.postMessage(e.data.buf, [e.data.buf]);
+        else freeChunk(new Uint8Array(e.data.buf));
         return;
       }
       if (e.data.type !== "STREAM_ENDED" || e.data.epoch !== ep) return;

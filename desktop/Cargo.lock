@@ -16,6 +16,7 @@ dependencies = [
  "crc32fast",
  "flate2",
  "hashbrown",
+ "inflate-core",
  "libdeflater",
  "liblzma",
  "memchr",
@@ -198,6 +199,10 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
  "foldhash",
 ]
+
+[[package]]
+name = "inflate-core"
+version = "0.1.0"
 
 [[package]]
 name = "itoa"
@@ -526,6 +531,9 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 [[package]]
 name = "simd-core"
 version = "0.1.0"
+dependencies = [
+ "crc32fast",
+]
 
 [[package]]
 name = "slab"
@@ -600,6 +608,7 @@ dependencies = [
  "memchr",
  "ppmd-turbo",
  "rayon",
+ "simd-core",
 ]
 
 [[package]]

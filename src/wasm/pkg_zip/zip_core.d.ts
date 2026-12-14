@@ -21,6 +21,60 @@ export class BzipScanner {
 }
 
 /**
+ * Decodes chunks from the middle of a raw deflate stream. Per chunk, JS writes the
+ * compressed bytes to `input_ptr`, calls `speculate`, writes the 32 KiB before the chunk
+ * to `window_ptr`, calls `decode` if the chunk did not start where the one before it
+ * ended, hands `next_window` to the next chunk's worker, and copies the output that
+ * `resolve` leaves at `head_ptr` and `tail_ptr`.
+ */
+export class ChunkInflater {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * CRC-32 of the resolved output.
+     */
+    crc32(): number;
+    /**
+     * Decode from bit `from` with the window known, or with none at the stream's start.
+     * Fails on invalid data, also when a block continues past the input or the output
+     * passes `limit`.
+     */
+    decode(first: boolean, from: number, stop: number, hint: number, limit: number): boolean;
+    /**
+     * Bit after the decoded blocks.
+     */
+    end(): number;
+    head_len(): number;
+    head_ptr(): number;
+    input_ptr(len: number): number;
+    /**
+     * Whether the stream's final block was decoded.
+     */
+    last(): boolean;
+    constructor();
+    /**
+     * Replace the window by the one after this chunk and return its pointer.
+     */
+    next_window(): number;
+    output_len(): number;
+    /**
+     * Replace the markers by the window's bytes. Call after `next_window`.
+     */
+    resolve(): void;
+    /**
+     * Decode from the first plausible block start before bit `stop`, up to the first
+     * block at or after it, without knowing the window. `hint` is the expected output.
+     */
+    speculate(stop: number, hint: number): boolean;
+    /**
+     * Bit where the decoded blocks start.
+     */
+    start(): number;
+    tail_ptr(): number;
+    window_ptr(): number;
+}
+
+/**
  * Zero-copy fast streaming decompressor for worker threads
  */
 export class FastDecompressor {
@@ -130,6 +184,7 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_bzipblockdecoder_free: (a: number, b: number) => void;
     readonly __wbg_bzipscanner_free: (a: number, b: number) => void;
+    readonly __wbg_chunkinflater_free: (a: number, b: number) => void;
     readonly __wbg_fastdecompressor_free: (a: number, b: number) => void;
     readonly __wbg_inflatestream_free: (a: number, b: number) => void;
     readonly __wbg_tarstream_free: (a: number, b: number) => void;
@@ -143,6 +198,21 @@ export interface InitOutput {
     readonly bzipscanner_markers: (a: number) => [number, number];
     readonly bzipscanner_new: () => number;
     readonly bzipscanner_scan: (a: number, b: number, c: number) => void;
+    readonly chunkinflater_crc32: (a: number) => number;
+    readonly chunkinflater_decode: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
+    readonly chunkinflater_end: (a: number) => number;
+    readonly chunkinflater_head_len: (a: number) => number;
+    readonly chunkinflater_head_ptr: (a: number) => number;
+    readonly chunkinflater_input_ptr: (a: number, b: number) => number;
+    readonly chunkinflater_last: (a: number) => number;
+    readonly chunkinflater_new: () => number;
+    readonly chunkinflater_next_window: (a: number) => number;
+    readonly chunkinflater_output_len: (a: number) => number;
+    readonly chunkinflater_resolve: (a: number) => void;
+    readonly chunkinflater_speculate: (a: number, b: number, c: number) => number;
+    readonly chunkinflater_start: (a: number) => number;
+    readonly chunkinflater_tail_ptr: (a: number) => number;
+    readonly chunkinflater_window_ptr: (a: number) => number;
     readonly classify_log_name_or_content: (a: number, b: number, c: number, d: number) => [number, number];
     readonly crc32: (a: number, b: number, c: number) => number;
     readonly extract_archive_stream: (a: number, b: number, c: number, d: any, e: any, f: any, g: any, h: any, i: any) => [number, number, number];

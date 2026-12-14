@@ -2,6 +2,8 @@ use wasm_bindgen::prelude::*;
 #[cfg(target_arch = "wasm32")]
 mod browser_archive;
 mod bzip_parallel;
+mod chunk_inflate;
+pub use chunk_inflate::ChunkInflater;
 #[cfg(target_arch = "wasm32")]
 mod bzip_reader;
 pub use bzip_parallel::{BzipBlockDecoder, BzipScanner};
@@ -256,7 +258,7 @@ impl FastDecompressor {
             .checked_add(length)
             .and_then(|end| self.output.get(offset..end))
             .ok_or_else(|| JsValue::from_str("Invalid checksum range"))?;
-        Ok(crc32fast::hash(bytes))
+        Ok(simd_core::crc32(bytes, 0))
     }
 
     /// Release linear memory allocated for output buffer immediately.
@@ -273,9 +275,7 @@ const INFLATE_HISTORY: usize = 32 * 1024;
 /// CRC-32 of `bytes`, continuing from the CRC-32 of the bytes before them (0 at the start).
 #[wasm_bindgen]
 pub fn crc32(bytes: &[u8], previous: u32) -> u32 {
-    let mut hasher = crc32fast::Hasher::new_with_initial(previous);
-    hasher.update(bytes);
-    hasher.finalize()
+    simd_core::crc32(bytes, previous)
 }
 
 /// Resumable raw-deflate or gzip inflater with bounded Wasm memory: JS writes compressed

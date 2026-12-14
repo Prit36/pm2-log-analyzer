@@ -158,6 +158,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "inflate-core"
+version = "0.1.0"
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -340,6 +344,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
+name = "simd-core"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+]
+
+[[package]]
 name = "sirocco"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -458,12 +469,14 @@ version = "0.1.0"
 dependencies = [
  "crc32fast",
  "flate2",
+ "inflate-core",
  "js-sys",
  "lzma-rust2",
  "pbz2-core",
  "serde",
  "serde_json",
  "sevenz-rust2",
+ "simd-core",
  "sirocco",
  "tar",
  "wasm-bindgen",

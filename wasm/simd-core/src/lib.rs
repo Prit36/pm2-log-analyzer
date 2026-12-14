@@ -420,3 +420,64 @@ impl Iterator for Positions<'_> {
         Some(index)
     }
 }
+
+/// CRC-32 of `bytes`, continuing from the CRC-32 of the bytes before them (0 at the start).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn crc32(bytes: &[u8], previous: u32) -> u32 {
+    let mut hasher = crc32fast::Hasher::new_with_initial(previous);
+    hasher.update(bytes);
+    hasher.finalize()
+}
+
+/// CRC-32 of `bytes`, continuing from the CRC-32 of the bytes before them (0 at the start).
+///
+/// Wasm has no carry-less multiply, which leaves `crc32fast` with table lookups. This one
+/// only needs XOR: modulo the CRC-32 polynomial `x^300 = x^155 + x^117 + x^89 + 1`, and
+/// squaring that seven times gives the same relation between 16-byte blocks. So each block
+/// can be added to the ones 145, 183, 211 and 300 places later, until only the last 300
+/// are left for the tables. About 5x faster.
+#[cfg(target_arch = "wasm32")]
+pub fn crc32(bytes: &[u8], previous: u32) -> u32 {
+    use core::arch::wasm32::*;
+    const LAG: usize = 300;
+    const STEP: usize = 1024;
+
+    let (blocks, _) = bytes.as_chunks::<16>();
+    let folded = blocks.len().saturating_sub(LAG) / STEP * STEP;
+    if folded == 0 {
+        let mut hasher = crc32fast::Hasher::new_with_initial(previous);
+        hasher.update(bytes);
+        return hasher.finalize();
+    }
+    // SAFETY: a block is 16 readable bytes, and unaligned loads are allowed.
+    let load = |block: &[u8; 16]| unsafe { v128_load(block.as_ptr().cast()) };
+    // The last `LAG` folded blocks, then the ones being folded.
+    let mut lane = [u64x2_splat(0); LAG + STEP];
+    let mut state = u32x4(!previous, 0, 0, 0);
+    for group in blocks[..folded].as_chunks::<STEP>().0 {
+        for i in 0..STEP {
+            let near = v128_xor(lane[i + 117], lane[i + 155]);
+            let far = v128_xor(lane[i], lane[i + 89]);
+            let data = v128_xor(load(&group[i]), state);
+            lane[i + LAG] = v128_xor(data, v128_xor(near, far));
+            state = u64x2_splat(0);
+        }
+        lane.copy_within(STEP.., 0);
+    }
+    let mut tail = [0u8; LAG * 16];
+    for (i, out) in tail.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+        let mut block = load(&blocks[folded + i]);
+        for back in [0, 89, 117, 155] {
+            if i + back < LAG {
+                block = v128_xor(block, lane[i + back]);
+            }
+        }
+        // SAFETY: `out` is 16 writable bytes.
+        unsafe { v128_store(out.as_mut_ptr().cast(), block) };
+    }
+    // The register is already folded in, so the tables start from an empty one.
+    let mut hasher = crc32fast::Hasher::new_with_initial(!0);
+    hasher.update(&tail);
+    hasher.update(&bytes[(folded + LAG) * 16..]);
+    hasher.finalize()
+}

@@ -55,6 +55,8 @@ declare const self: {
           /** RAR member indices a sibling decoder extracts, from a SPLIT. */
           members?: number[];
           pass?: ArchivePass | undefined;
+          /** Prepares the decoders instead of extracting; no file is set. */
+          warmUp?: boolean;
         }>,
       ) => Promise<void>)
     | null;
@@ -311,7 +313,35 @@ function rarDecodeGroups(entries: RarManifestEntry[], wanted: number[], cap: num
   return best.map((group) => group.toSorted((a, b) => nested(a) - nested(b) || a - b));
 }
 
-self.onmessage = async ({ data: { file, decoderWorkers, stream = false, members, pass } }) => {
+let uploadArrived = false;
+
+/** Compiles the decoders and runs the RAR one, so the next archive starts at full speed. */
+async function warmUp(): Promise<void> {
+  const [{ compileRarCoreModule }, { default: initRar, RarExtractor }, { warmUpRar }] =
+    await Promise.all([
+      import("../wasm/loadRarCore"),
+      import("../wasm/pkg_rar/rar_core.js"),
+      import("./rarWarmUp"),
+      compileZipCoreModule().then((module) => init({ module_or_path: module })),
+    ]);
+  const rar = await initRar({ module_or_path: await compileRarCoreModule() });
+  if (uploadArrived) return;
+  await warmUpRar(
+    RarExtractor,
+    rar.memory,
+    (bytes) => crc32(bytes, 0),
+    () => uploadArrived,
+  );
+}
+
+self.onmessage = async ({ data }) => {
+  if (data.warmUp) {
+    // An upload that needs a decoder which failed to load reports it.
+    await warmUp().catch(() => {});
+    return;
+  }
+  uploadArrived = true;
+  const { file, decoderWorkers, stream = false, members, pass } = data;
   const t0 = performance.now();
   onlyIds = pass?.only && new Set(pass.only);
   checksums = pass?.checksums ? [] : undefined;

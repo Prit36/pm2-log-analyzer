@@ -34,6 +34,7 @@ windows = { version = "0.62", features = [
 pm2-core = { path = "../wasm/pm2-core" }
 mongo-core = { path = "../wasm/mongo-core" }
 nginx-core = { path = "../wasm/nginx-core" }
+inflate-core = { path = "../wasm/inflate-core" }
 memmap2 = "0.9"
 rayon = "1.12"
 hashbrown = { version = "0.17", default-features = false, features = [

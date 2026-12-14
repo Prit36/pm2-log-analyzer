@@ -7,6 +7,9 @@ import type {
 import { contentKey, createContentClaims, fileCrc32, type LogContent } from "./contentClaims";
 import { archiveSuffix, isArchiveName, isMultiFormatArchive } from "./archiveFormats";
 import { unreadMessage } from "./format";
+import { whenIdle } from "./idle";
+import { inflateParallel, splitsWell } from "./parallelInflate";
+import { isDesktop } from "./platform";
 import ZipWorkerCtor from "../workers/zipExtractWorker.ts?worker";
 import type {
   ExtractedArchiveResult,
@@ -116,6 +119,17 @@ function getWorker(index: number): Worker {
 for (let i = 0; i < Math.min(POOL_CAP, 2); i++) {
   getWorker(i);
 }
+
+/** A decoder that already compiled and ran its code, for the next RAR, 7z or TAR. */
+let warmArchiveWorker: Worker | undefined;
+
+async function warmUpArchiveWorker(): Promise<void> {
+  const { default: ArchiveWorker } = await import("../workers/archiveExtractWorker.ts?worker");
+  if (warmArchiveWorker) return;
+  warmArchiveWorker = new ArchiveWorker();
+  warmArchiveWorker.postMessage({ warmUp: true });
+}
+if (!isDesktop()) whenIdle(() => void warmUpArchiveWorker());
 
 export function isArchiveFile(file: File): boolean {
   return (
@@ -371,7 +385,8 @@ async function extractMultiFormat(
     // A non-solid RAR splits its members over sibling decoders (SPLIT); the first one
     // reports the manifest and skipped entries, and every one streams its own entries.
     const start = (members?: number[]) => {
-      const worker = new ArchiveWorker();
+      const worker = warmArchiveWorker ?? new ArchiveWorker();
+      warmArchiveWorker = undefined;
       const slot = workers.push(worker) - 1;
       running++;
       worker.onmessage = ({ data }: MessageEvent<ArchiveWorkerResponse>) => {
@@ -980,7 +995,10 @@ async function importLogFiles(
     getWorker(i);
   }
   // Archives hand back nested entries while they decode; keep the prewarmed decoders for those.
-  const keptWorkers = initialTasks.some((task) => task.kind === "archive_file")
+  const keptWorkers = initialTasks.some(
+    (task) =>
+      task.kind === "archive_file" || splitsWell(task.compressedSize, task.uncompressedSize),
+  )
     ? Math.max(concurrency, 2)
     : concurrency;
   while (workerPool.length > keptWorkers) {
@@ -1177,7 +1195,29 @@ async function importLogFiles(
     }
   };
 
-  const executeTask = async (worker: Worker, task: BatchExtractTask): Promise<void> => {
+  /**
+   * How many of the free decoders share a task, by its part of the compressed bytes still
+   * queued. Every queued task keeps one.
+   */
+  const decodersFor = (task: BatchExtractTask, free: number): number => {
+    // An import with a MongoDB log waits for that log's parsers: splitting it only costs
+    // memory, and splitting another log takes processor time from them.
+    const pending = [task, ...queue, ...runningTasks.values()];
+    if (pending.some((other) => other.category === "mongo")) return 1;
+    // Logs in nested archives already decode side by side.
+    if (task.buffer && pending.length > 1) return 1;
+    const deflated = task.kind === "zip_entry" ? task.isDeflated : task.kind !== "archive_file";
+    if (!streaming || !deflated || isArchiveName(task.cleanName)) return 1;
+    if (!splitsWell(task.compressedSize, task.uncompressedSize)) return 1;
+    const queued = queue.reduce((sum, other) => sum + other.compressedSize, 0);
+    const share = Math.round((free * task.compressedSize) / (task.compressedSize + queued));
+    const count = Math.min(share, free - queue.length);
+    // Chunks cost about twice the work of a stream, so two decoders would gain nothing.
+    return count >= 3 ? count : 1;
+  };
+
+  const executeTask = async (workers: Worker[], task: BatchExtractTask): Promise<void> => {
+    const worker = workers[0]!;
     if (task.kind === "archive_file" && task.file) {
       runningTasks.set(task.id, task);
       const routes = new Map<number, { kind: "pm2" | "mongo" | "nginx"; id: number }>();
@@ -1346,14 +1386,14 @@ async function importLogFiles(
             route = { kind: p.category, id, log };
             const spread = p.size >= PM2_SPREAD_BYTES;
             // The Nginx parser keeps no window pool, so its route returns no buffers.
-            if (p.category === "nginx") p.recycle.close();
+            if (p.category === "nginx") p.recycle?.close();
             else if (p.category === "mongo")
               openMongoSource(id, order, p.size, exactSize, p.recycle);
             else if (exactSize) {
               openPm2Stream(id, order, 0, p.size, p.size, p.size, spread, p.recycle);
             } else openPm2Stream(id, order, 0, UNBOUNDED, UNBOUNDED, p.size, spread, p.recycle);
           }
-          if (route === undefined) p.recycle.close();
+          if (route === undefined) p.recycle?.close();
         } else if (res.type === "ENTRY_END" && res.payload.id === task.id) {
           cleanup();
           runningTasks.delete(task.id);
@@ -1414,6 +1454,27 @@ async function importLogFiles(
         stream: streaming,
         expectedSize: task.uncompressedSize,
       };
+      if (workers.length > 1) {
+        cleanup();
+        const bytes = task.file ?? new Blob([task.buffer!]);
+        const entry = task.entry;
+        void inflateParallel(
+          workers,
+          {
+            id: task.id,
+            source: entry ? bytes.slice(entry.localHeaderOffset) : bytes,
+            format: entry ? "zip" : "gzip",
+            compressedSize: task.compressedSize,
+            expectedSize: task.uncompressedSize,
+            name: entry ? entry.name : stripPathAndGz(task.name),
+            cleanName: entry ? entry.cleanName : stripPathAndGz(task.name),
+          },
+          (data) => void handleMessage({ data } as MessageEvent<ZipWorkerResponse>),
+        ).then((started) => {
+          if (!started) void executeTask([worker], task).then(resolve);
+        }, handleError);
+        return;
+      }
       if (task.kind === "zip_entry" && (task.file || task.buffer) && task.entry) {
         const source = task.file ?? task.buffer!;
         const sliceEnd = Math.min(
@@ -1482,12 +1543,14 @@ async function importLogFiles(
         if (idleWorkers.length === 0 && workerPool.length < POOL_CAP) {
           idleWorkers.push(getWorker(workerPool.length));
         }
-        const worker = idleWorkers.pop();
-        if (!worker) break;
+        if (idleWorkers.length === 0) break;
         const task = queue.shift()!;
-        void executeTask(worker, task).then(() => {
+        const count = decodersFor(task, idleWorkers.length + POOL_CAP - workerPool.length);
+        while (idleWorkers.length < count) idleWorkers.push(getWorker(workerPool.length));
+        const workers = idleWorkers.splice(-count);
+        void executeTask(workers, task).then(() => {
           // Streamed decoding keeps decoder heaps small, so workers are reused.
-          idleWorkers.push(worker);
+          idleWorkers.push(...workers);
           completedCount++;
           const percent = Math.min(
             99,
