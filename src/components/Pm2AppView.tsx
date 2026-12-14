@@ -7,6 +7,10 @@ import { Welcome } from "./ui/Welcome";
 // screen; it is fetched at idle, well before a parse can finish.
 const Pm2Dashboard = lazy(() => import("./Pm2Dashboard"));
 whenIdle(() => void Pm2Dashboard.preload());
+// The dashboard's number font: loading it on first use would lay the page out twice.
+whenIdle(() => {
+  for (const weight of [400, 500, 600]) void document.fonts.load(`${weight} 1em "IBM Plex Mono"`);
+});
 
 export function Pm2AppView() {
   return (

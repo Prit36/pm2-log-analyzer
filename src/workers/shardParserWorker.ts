@@ -196,7 +196,24 @@ async function ensureInit(module: WebAssembly.Module) {
   ready = true;
 }
 
-async function parseFileRange(file: File, start: number, end: number): Promise<ShardTiming> {
+const turns: (() => void)[] = [];
+const turnChannel = new MessageChannel();
+turnChannel.port1.onmessage = () => turns.shift()?.();
+
+/** Resolves in a later task. File reads only progress between tasks. */
+function nextTurn(): Promise<void> {
+  return new Promise((resolve) => {
+    turns.push(resolve);
+    turnChannel.port2.postMessage(null);
+  });
+}
+
+async function parseFileRange(
+  file: File,
+  start: number,
+  end: number,
+  modeCode: number,
+): Promise<ShardTiming> {
   let readMs = 0;
   let copyIngestMs = 0;
   let feedMs = 0;
@@ -252,8 +269,11 @@ async function parseFileRange(file: File, start: number, end: number): Promise<S
       engine!.feed(n, chunkOff + at);
       copyIngestMs += tFeed - tCopy;
       feedMs += performance.now() - tFeed;
+      await nextTurn();
     }
     freeChunk(chunk);
+    // Normalize new paths while the next chunk is still being read.
+    engine!.ensure_mode(modeCode);
 
     if (chunkOff >= end + LINE_EXTEND) break;
   }
@@ -343,8 +363,8 @@ self.onmessage = async (e: MessageEvent<ShardRequest>) => {
     if (msg.type === "PARSE_SHARD") {
       const { file, start, end, shardIndex, epoch, normalizeMode } = msg;
       engine.clear();
-      const timing = await parseFileRange(file, start, end);
       const modeCode = normalizeModeCode(normalizeMode ?? "collapseIds");
+      const timing = await parseFileRange(file, start, end, modeCode);
       engine.ensure_mode(modeCode);
       const partialWireU8 = engine.reaggregate(modeCode, 0, 0, new Uint8Array(), true);
       const partialWire = transferableBuffer(partialWireU8);

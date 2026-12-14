@@ -168,6 +168,10 @@ let epoch = 0;
 let shardPool: Worker[] = [];
 let wasmModule: WebAssembly.Module | null = null;
 let shardsReady = false;
+/** Whether an import used the whole pool, whose workers keep the Wasm memory it grew. */
+let poolGrown = false;
+/** Settles once the latest pool start has. */
+let poolStart: Promise<unknown> = Promise.resolve();
 
 let unmatchedCount = 0;
 let unmatchedSample: string[] = [];
@@ -228,9 +232,16 @@ function waitReady(worker: Worker): Promise<void> {
   });
 }
 
-async function ensureShardPool(
-  n: number,
-): Promise<{ wasmCompileMs: number; shardPoolInitMs: number }> {
+type PoolStart = { wasmCompileMs: number; shardPoolInitMs: number };
+
+/** One start at a time: a file can be dropped while the start at idle is still running. */
+function ensureShardPool(n: number): Promise<PoolStart> {
+  const started = poolStart.then(() => startShardPool(n));
+  poolStart = started.catch(() => {});
+  return started;
+}
+
+async function startShardPool(n: number): Promise<PoolStart> {
   let wasmCompileMs = 0;
   let shardPoolInitMs = 0;
 
@@ -241,7 +252,8 @@ async function ensureShardPool(
     await initPm2Core({ module_or_path: wasmModule });
     wasmCompileMs = performance.now() - t0;
   }
-  if (shardPool.length === n && shardsReady) {
+  // A small log runs on part of an unused pool; after a large import, a new worker frees memory.
+  if (shardsReady && (shardPool.length === n || (shardPool.length > n && !poolGrown))) {
     return { wasmCompileMs, shardPoolInitMs: 0 };
   }
 
@@ -249,6 +261,7 @@ async function ensureShardPool(
   for (const w of shardPool) w.terminate();
   shardPool = [];
   shardsReady = false;
+  poolGrown = false;
 
   const workers: Worker[] = [];
   for (let i = 0; i < n; i++) workers.push(new ShardWorkerCtor());
@@ -574,6 +587,7 @@ async function parseFilesSharded(input: File | File[], normalizeMode: NormalizeM
   parseWallOrigin = performance.now();
   const n = shardCountFor(compositeFile.size);
   const { wasmCompileMs, shardPoolInitMs } = await ensureShardPool(n);
+  poolGrown ||= n > 1;
   clearShards(ep);
 
   const total = compositeFile.size || 1;
@@ -623,6 +637,7 @@ async function parseFilesSharded(input: File | File[], normalizeMode: NormalizeM
       cronQuery: "",
       cronMinMs: 0,
       cronShowFailedOnly: false,
+      dateFilter: null,
     };
     const prekickedTasks: Promise<ShardPartial>[] = Array.from({ length: ranges.length });
     prekickedPartials = { epoch: ep, options: defaultOptions, tasks: prekickedTasks };
@@ -763,6 +778,7 @@ async function startStreams() {
   prekickedPartials = null;
   const n = poolSize();
   const { wasmCompileMs, shardPoolInitMs } = await ensureShardPool(n);
+  poolGrown = true;
   const pending = new Map<number, (ended: ShardStreamEnded) => void>();
   const listeners = shardPool.map((worker) => {
     const listener = (e: MessageEvent<ShardStreamEnded | ShardChunkDone | ShardError>) => {
@@ -1075,7 +1091,8 @@ type StreamMessage = Extract<
 
 async function handleStreamMessage(msg: StreamMessage): Promise<void> {
   if (msg.type === "STREAMS_PREWARM") {
-    if (!streamSession) await ensureShardPool(poolSize());
+    // The import that needs the pool reports a failure.
+    if (!streamSession) await ensureShardPool(poolSize()).catch(() => {});
     return;
   }
   if (msg.type === "STREAMS_START") {

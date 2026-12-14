@@ -215,7 +215,7 @@ export function runReagg(message: WorkerMessage): Promise<void> {
   });
 }
 
-/** Spin up the shard pool while archives are still being read. */
+/** Spin up the shard pool before an import needs it. */
 export function prewarmPm2Streams(): void {
   getOrCreateWorker().postMessage({ type: "STREAMS_PREWARM" } satisfies WorkerMessage);
 }
@@ -376,6 +376,6 @@ export function clear(): void {
   clearAnalysis();
 }
 
-// Prewarm after first paint so the worker script fetch and Wasm compile stay off the load
-// path. The desktop app parses natively, so its workers are created only if a browser path needs them.
-if (!isDesktop()) whenIdle(() => getOrCreateWorker());
+// Prewarm after first paint so the worker scripts and Wasm compile stay off the load path. The
+// desktop app parses natively, so its workers are created only if a browser path needs them.
+if (!isDesktop()) whenIdle(() => prewarmPm2Streams());
