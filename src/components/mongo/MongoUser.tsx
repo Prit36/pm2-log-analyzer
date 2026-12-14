@@ -27,7 +27,7 @@ import {
   formatTime,
   formatWeekdayDay,
 } from "../../utils/dateTime";
-import { formatCompact, formatDuration, formatMs, formatNum } from "../../utils/format";
+import { formatCompact, formatDuration, formatMs, formatNum, plural } from "../../utils/format";
 import { share } from "../charts/kit";
 import { DAY_MS } from "../charts/time";
 import { ToggleChip } from "../ui/filters";
@@ -212,10 +212,6 @@ function Targets(props: { names: string[]; count: number; class: string }) {
       </Show>
     </span>
   );
-}
-
-function plural(count: number, one: string, many = `${one}s`): string {
-  return `${formatNum(count)} ${count === 1 ? one : many}`;
 }
 
 function Overview(props: { name: string; detail: MongoDetail; activity: MongoUserActivity }) {

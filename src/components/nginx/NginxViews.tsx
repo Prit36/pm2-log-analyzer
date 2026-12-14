@@ -1,31 +1,36 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { filterNginx } from "../../hooks/useNginxParserWorker";
 import { endpointKey, formatLatency, splitReferrer, valueSelection } from "../../nginx/describe";
 import { statusSelection } from "../../nginx/describe";
-import type { NginxErrorGroup, NginxResult, NginxTimeBucket } from "../../nginx/types";
+import type {
+  NginxBreakdown,
+  NginxErrorGroup,
+  NginxResult,
+  NginxTimeBucket,
+} from "../../nginx/types";
 import { nginxState, nginxStore, type NginxSelection } from "../../store/nginxStore";
 import { cn } from "../../utils/cn";
 import { formatTimeRange, formatWeekdayDay } from "../../utils/dateTime";
-import { formatBytes, formatNum } from "../../utils/format";
+import { formatBytes, formatNum, plural } from "../../utils/format";
 import { ChartCard, ChartTabs, share, TabbedCard } from "../charts/kit";
 import { HOUR_MS } from "../charts/time";
 import { DataTable, type Column, type SortedRows } from "../ui/DataTable";
-import { EmptyNote, inputClass, Panel, Segmented, StatGrid, type Stat } from "../ui/primitives";
+import { EmptyNote, inputClass, Panel, StatGrid, type Stat } from "../ui/primitives";
 import { MODE_THEME } from "../ui/theme";
 import {
   LatencyDistribution,
   NginxHeatmap,
   NginxTimeline,
+  NginxTimelines,
   StatusList,
   TimingTable,
   type TimelineMetric,
 } from "./NginxCharts";
-import { KindTag } from "./NginxTags";
+import { KindIcon, SourceName } from "./NginxTags";
 import {
-  agentGroup,
   agentRows,
   chosenTime,
-  countColumns,
   coverage,
   endpointColumns,
   endpointSort,
@@ -33,15 +38,10 @@ import {
   errorSelection,
   errorTables,
   isTimed,
-  membersColumn,
-  nameColumn,
-  referrerGroup,
   referrerRows,
   rowKey,
-  setAgentGroup,
-  setReferrerGroup,
+  sourceColumns,
   sourceSort,
-  strong,
   type AgentRow,
   type SourceRow,
 } from "./tables";
@@ -53,9 +53,9 @@ export const NO_REQUESTS = "No requests match these filters.";
 const CHART_GRID = "grid min-w-0 items-start gap-3 lg:grid-cols-2 2xl:grid-cols-1";
 
 /** The open row of a view's own table. */
-export function selectedKey(...kinds: NginxSelection["kind"][]): string | undefined {
+export function selectedKey(kind: NginxSelection["kind"]): string | undefined {
   const root = nginxState.drawer[0];
-  return root && kinds.includes(root.kind) ? root.key : undefined;
+  return root?.kind === kind ? root.key : undefined;
 }
 
 const openStatus = (status: number) => select(statusSelection(status));
@@ -149,6 +149,8 @@ function StatusPanel(props: {
   result: NginxResult;
   /** Only these statuses. */
   from?: number;
+  /** Rows listed before "Show all". */
+  rows?: number;
 }) {
   const counts = () =>
     props.result.statusCounts.filter(({ status }) => status >= (props.from ?? 0));
@@ -156,7 +158,7 @@ function StatusPanel(props: {
     <ChartCard testId="nginx-status-card" title="Status codes" meta={formatNum(counts().length)}>
       {/* The list brings its own padding. */}
       <div class="-mx-2 -mb-2">
-        <StatusList counts={counts()} onSelect={openStatus} />
+        <StatusList counts={counts()} onSelect={openStatus} limit={props.rows} />
       </div>
     </ChartCard>
   );
@@ -234,7 +236,9 @@ export function ErrorsView(props: { result: NginxResult }) {
           />
         </div>
         <div class={CHART_GRID}>
-          <NginxTimeline buckets={props.result} metrics={metrics()} />
+          <div class="flex min-w-0 flex-col gap-3">
+            <NginxTimelines buckets={props.result} metrics={metrics()} height={200} />
+          </div>
           <StatusPanel result={props.result} from={400} />
         </div>
       </div>
@@ -318,19 +322,19 @@ export function TrafficView(props: { result: NginxResult }) {
         <StatGrid items={peaks()} class={STAT_COLUMNS.get(peaks().length) ?? ""} />
       </Show>
       <div class="grid items-start gap-3 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-        <NginxTimeline
-          testId="nginx-timeline"
-          buckets={props.result}
-          metrics={trafficMetrics()}
-          height={300}
-        />
-        <StatusPanel result={props.result} />
+        <div class="flex min-w-0 flex-col gap-3">
+          <NginxTimelines buckets={props.result} metrics={trafficMetrics()} />
+        </div>
+        {/* As tall as the charts beside it, with the latency or without. */}
+        <div class="flex min-w-0 flex-col gap-3">
+          <StatusPanel result={props.result} rows={14} />
+          <Show when={isTimed()}>
+            <LatencyDistribution summary={props.result.summary} height={250} />
+          </Show>
+        </div>
       </div>
       <Show when={isTimed()}>
-        <div class="grid items-start gap-3 lg:grid-cols-2">
-          <LatencyDistribution summary={props.result.summary} height={250} />
-          <TimingTable summary={props.result.summary} />
-        </div>
+        <TimingTable summary={props.result.summary} />
       </Show>
       <Show when={props.result.dailyStats.length >= 3}>
         <NginxHeatmap result={props.result} timed={isTimed()} />
@@ -341,143 +345,163 @@ export function TrafficView(props: { result: NginxResult }) {
 
 // Referrers and user agents
 
-const siteColumns: Column<SourceRow>[] = [
-  nameColumn("Site"),
-  membersColumn("Pages"),
-  ...countColumns(referrerRows),
-];
+/**
+ * A source view: its main table, with the same requests in broader groups beside it. Alone, the
+ * main table takes the whole width.
+ */
+export const SOURCE_GRID =
+  "grid items-start gap-3 min-[87.5rem]:has-[>:nth-child(2)]:grid-cols-[minmax(0,5fr)_minmax(500px,3fr)]";
+export const SOURCE_SIDE =
+  "grid min-w-0 items-start gap-3 xl:grid-cols-2 min-[87.5rem]:grid-cols-1";
 
-const pageColumns: Column<SourceRow>[] = [
-  nameColumn("Page", (row) => {
-    const { host, path } = splitReferrer(row.selection.key);
-    return (
-      <span class="flex items-baseline gap-1.5" title={row.selection.key}>
-        <span class={cn("shrink-0", strong)}>{host}</span>
-        <span class="truncate font-mono-data text-[12px] text-slate-500 dark:text-slate-400">
-          {path === "/" ? "" : path}
-        </span>
-      </span>
-    );
-  }),
-  ...countColumns(referrerRows),
-];
-
-export function ReferrersView(props: { result: NginxResult }) {
-  const bySite = () => referrerGroup() === "site";
+/** One table of a source view; all of them are ranked by the header picked in any. */
+export function SourceTable<T extends SourceRow>(props: {
+  kind: NginxSelection["kind"];
+  title: string;
+  meta: string;
+  rows: () => readonly T[];
+  columns: Column<T>[];
+  maxRows: number;
+  testId: string;
+  empty?: string;
+  children?: JSX.Element;
+}) {
   return (
-    <Panel
-      title={bySite() ? "Sites" : "Pages"}
-      meta={coverage(
-        referrerRows(),
-        bySite() ? props.result.siteCount : props.result.referrerCount,
-      )}
-      actions={
-        <Segmented
-          label="Group by"
-          size="sm"
-          value={referrerGroup()}
-          onChange={(group) => {
-            select(null);
-            setReferrerGroup(group);
-          }}
-          activeClass={MODE_THEME.nginx.segActive}
-          options={[
-            { value: "site", label: "Site" },
-            { value: "page", label: "Page" },
-          ]}
-        />
-      }
-      class={panelClass}
-    >
+    <Panel title={props.title} meta={props.meta} class={panelClass}>
       <DataTable
         mode="nginx"
-        label="Referrers"
-        testId="nginx-referrers-table"
-        rows={referrerRows()}
-        columns={bySite() ? siteColumns : pageColumns}
-        sort={sourceSort(referrerRows)}
+        label={props.title}
+        testId={props.testId}
+        rows={props.rows()}
+        columns={props.columns}
+        sort={sourceSort(props.rows)}
         rowKey={rowKey}
-        selectedKey={selectedKey("site", "referrer")}
+        selectedKey={selectedKey(props.kind)}
         onSelect={(row) => select(row.selection)}
         rowHeight={44}
-        maxRows={16}
-        minWidth={820}
-        empty={NO_REQUESTS}
+        maxRows={props.maxRows}
+        minWidth={props.columns.length > 4 ? 600 : 460}
+        empty={props.empty ?? NO_REQUESTS}
       />
+      {props.children}
     </Panel>
   );
 }
 
-const AGENT_TITLES = {
-  client: "Browsers and tools",
-  system: "Systems",
-  type: "Types",
-} satisfies Record<ReturnType<typeof agentGroup>, string>;
+/** How many groups there are, and how much of the log they were made from. */
+export function groupMeta(
+  rows: readonly SourceRow[],
+  sources: readonly NginxBreakdown[],
+  count: number,
+): string {
+  const found = formatNum(rows.length);
+  return sources.length < count ? `${found} in the ${coverage(sources, count)}` : found;
+}
 
-const agentMetrics = [membersColumn<AgentRow>("Variants"), ...countColumns(agentRows)];
+const pageColumns = sourceColumns("Page", referrerRows.page, (row) => {
+  const { host, path } = splitReferrer(row.selection.key);
+  return path ? <SourceName name={path} detail={host} mono /> : <SourceName name={host} />;
+});
+
+const siteColumns = sourceColumns(
+  "Site",
+  referrerRows.site,
+  (row) => (
+    <SourceName
+      name={row.name}
+      detail={row.selection.key === "-" ? "" : plural(row.members, "page")}
+    />
+  ),
+  true,
+);
+
+export function ReferrersView(props: { result: NginxResult }) {
+  return (
+    <div class={SOURCE_GRID}>
+      <SourceTable
+        kind="referrer"
+        title="Pages"
+        meta={coverage(referrerRows.page(), props.result.referrerCount)}
+        rows={referrerRows.page}
+        columns={pageColumns}
+        maxRows={16}
+        testId="nginx-pages-table"
+      />
+      <Show when={referrerRows.site().length > 0}>
+        <SourceTable
+          kind="site"
+          title="Sites"
+          meta={coverage(referrerRows.site(), props.result.siteCount)}
+          rows={referrerRows.site}
+          columns={siteColumns}
+          maxRows={16}
+          testId="nginx-sites-table"
+        />
+      </Show>
+    </div>
+  );
+}
+
+const variants = (row: AgentRow) => plural(row.members, "variant");
 
 const agentColumns = {
-  client: [
-    nameColumn<AgentRow>("User agent", (row) => (
-      <span class="flex items-center gap-2">
-        <span class="w-23 shrink-0">
-          <KindTag kind={row.agent} />
-        </span>
-        <span class={cn("truncate", strong)}>{row.name}</span>
-      </span>
-    )),
-    ...agentMetrics,
-  ],
-  system: [nameColumn<AgentRow>("System"), ...agentMetrics],
-  type: [nameColumn<AgentRow>("Type", (row) => <KindTag kind={row.agent} />), ...agentMetrics],
-} satisfies Record<ReturnType<typeof agentGroup>, Column<AgentRow>[]>;
+  client: sourceColumns("User agent", agentRows.client, (row) => (
+    <SourceName icon={<KindIcon kind={row.agent} />} name={row.name} detail={variants(row)} />
+  )),
+  system: sourceColumns(
+    "System",
+    agentRows.system,
+    (row) => <SourceName name={row.name} detail={variants(row)} />,
+    true,
+  ),
+  type: sourceColumns(
+    "Type",
+    agentRows.type,
+    (row) => (
+      <SourceName icon={<KindIcon kind={row.agent} />} name={row.name} detail={variants(row)} />
+    ),
+    true,
+  ),
+};
 
 export function UserAgentsView(props: { result: NginxResult }) {
-  const meta = () => {
-    const { userAgents, userAgentCount } = props.result;
-    const found = formatNum(agentRows().length);
-    return userAgents.length < userAgentCount
-      ? `${found} in the ${coverage(userAgents, userAgentCount)}`
-      : found;
-  };
+  const meta = (rows: readonly AgentRow[]) =>
+    groupMeta(rows, props.result.userAgents, props.result.userAgentCount);
   return (
-    <Panel
-      title={AGENT_TITLES[agentGroup()]}
-      meta={meta()}
-      actions={
-        <Segmented
-          label="Group by"
-          size="sm"
-          value={agentGroup()}
-          onChange={(group) => {
-            select(null);
-            setAgentGroup(group);
-          }}
-          activeClass={MODE_THEME.nginx.segActive}
-          options={[
-            { value: "client", label: "Browser" },
-            { value: "system", label: "System" },
-            { value: "type", label: "Type" },
-          ]}
-        />
-      }
-      class={panelClass}
-    >
-      <DataTable
-        mode="nginx"
-        label="User agents"
-        testId="nginx-agents-table"
-        rows={agentRows()}
-        columns={agentColumns[agentGroup()]}
-        sort={sourceSort(agentRows)}
-        rowKey={rowKey}
-        selectedKey={selectedKey("agent")}
-        onSelect={(row) => select(row.selection)}
-        rowHeight={44}
+    <div class={SOURCE_GRID}>
+      <SourceTable
+        kind="agent"
+        title="Browsers and tools"
+        meta={meta(agentRows.client())}
+        rows={agentRows.client}
+        columns={agentColumns.client}
         maxRows={16}
-        minWidth={820}
-        empty={NO_REQUESTS}
+        testId="nginx-agents-table"
       />
-    </Panel>
+      <Show when={agentRows.type().length > 0}>
+        <div class={SOURCE_SIDE}>
+          <Show when={agentRows.system().length > 0}>
+            <SourceTable
+              kind="agent"
+              title="Systems"
+              meta={meta(agentRows.system())}
+              rows={agentRows.system}
+              columns={agentColumns.system}
+              maxRows={8}
+              testId="nginx-systems-table"
+            />
+          </Show>
+          <SourceTable
+            kind="agent"
+            title="Types"
+            meta={meta(agentRows.type())}
+            rows={agentRows.type}
+            columns={agentColumns.type}
+            maxRows={8}
+            testId="nginx-types-table"
+          />
+        </div>
+      </Show>
+    </div>
   );
 }

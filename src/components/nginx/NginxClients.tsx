@@ -4,31 +4,14 @@ import Loader from "@lucide/solid/icons/loader-circle";
 import RotateCcw from "@lucide/solid/icons/rotate-ccw";
 import { ipInfoState, retryIpLookup } from "../../nginx/ipLookup";
 import type { NginxResult } from "../../nginx/types";
-import { nginxStore } from "../../store/nginxStore";
 import { preferencesState } from "../../store/preferencesStore";
 import { cn } from "../../utils/cn";
-import { formatNum } from "../../utils/format";
+import { formatNum, plural } from "../../utils/format";
 import { openPreferences } from "../shell/Preferences";
-import { DataTable, type Column } from "../ui/DataTable";
-import { Panel, Segmented } from "../ui/primitives";
 import { MODE_THEME } from "../ui/theme";
-import { NO_REQUESTS, panelClass, selectedKey } from "./NginxViews";
-import {
-  clientGroup,
-  clientRows,
-  countColumns,
-  countryCode,
-  coverage,
-  membersColumn,
-  nameColumn,
-  rowKey,
-  setClientGroup,
-  sourceSort,
-  strong,
-  type ClientRow,
-} from "./tables";
-
-const { select } = nginxStore.getState();
+import { SourceName } from "./NginxTags";
+import { groupMeta, SOURCE_GRID, SOURCE_SIDE, SourceTable } from "./NginxViews";
+import { clientRows, countryCode, coverage, sourceColumns, type ClientRow } from "./tables";
 
 // Windows does not render emoji flags, so the flag-icons SVGs come with this lazy view.
 const flagUrls = import.meta.glob<string>("/node_modules/flag-icons/flags/4x3/*.svg", {
@@ -45,139 +28,99 @@ const flags = new Map(
 
 const firstAddress = (row: ClientRow) => row.selection.focus?.values[0] ?? "";
 
-function Place(props: { row: ClientRow; class?: string }) {
+function Flag(props: { row: ClientRow }) {
   const kind = () => ipInfoState.infos[firstAddress(props.row)]?.kind;
   return (
-    <span class="flex min-w-0 items-center gap-2" title={props.row.place}>
-      <Switch
-        fallback={<span class="h-3 w-4 shrink-0 rounded-[2px] bg-slate-200 dark:bg-slate-700" />}
-      >
-        <Match when={flags.get(countryCode(firstAddress(props.row)) ?? "")}>
-          {(url) => (
-            <img
-              src={url()}
-              alt=""
-              width={16}
-              height={12}
-              class="h-3 w-4 shrink-0 rounded-[2px] object-cover ring-1 ring-black/10 dark:ring-white/10"
-            />
-          )}
-        </Match>
-        <Match when={kind() === "private"}>
-          <House class="size-3.5 w-4 shrink-0 text-slate-400" aria-hidden="true" />
-        </Match>
-      </Switch>
-      <span class={cn("truncate", props.class)}>{props.row.place}</span>
-    </span>
+    <Switch
+      fallback={<span class="h-3 w-4 shrink-0 rounded-[2px] bg-slate-200 dark:bg-slate-700" />}
+    >
+      <Match when={flags.get(countryCode(firstAddress(props.row)) ?? "")}>
+        {(url) => (
+          <img
+            src={url()}
+            alt=""
+            width={16}
+            height={12}
+            class="h-3 w-4 shrink-0 rounded-[2px] object-cover ring-1 ring-black/10 dark:ring-white/10"
+          />
+        )}
+      </Match>
+      <Match when={kind() === "private"}>
+        <House class="size-3.5 w-4 shrink-0 text-slate-400" aria-hidden="true" />
+      </Match>
+    </Switch>
   );
 }
 
-function Network(props: { row: ClientRow; class?: string }) {
-  return (
-    <Show when={props.row.org} fallback="—">
-      <span class="flex items-baseline gap-2" title={props.row.org}>
-        <span class={cn("truncate", props.class)}>{props.row.org}</span>
-        <Show when={props.row.asn}>
-          {(asn) => (
-            <span class="shrink-0 text-[11px] text-slate-500 dark:text-slate-400">AS{asn()}</span>
-          )}
-        </Show>
-      </span>
-    </Show>
-  );
-}
+const addresses = (row: ClientRow) => plural(row.members, "address", "addresses");
+const joined = (...parts: string[]) => parts.filter(Boolean).join(" · ");
+const asNumber = (row: ClientRow) => (row.asn ? `AS${row.asn}` : "");
 
 const columns = {
-  address: [
-    {
-      ...nameColumn<ClientRow>("Address", (row) => (
-        <span class={cn("block truncate font-mono-data text-[12px]", strong)} title={row.name}>
-          {row.name}
-        </span>
-      )),
-      width: "minmax(0,0.8fr)",
-    },
-    {
-      id: "place",
-      label: "Country",
-      width: "minmax(0,0.9fr)",
-      render: (row) => <Place row={row} />,
-    },
-    {
-      id: "network",
-      label: "Network",
-      width: "minmax(0,1.3fr)",
-      render: (row) => <Network row={row} />,
-    },
-    ...countColumns(clientRows),
-  ],
-  country: [
-    nameColumn<ClientRow>("Country", (row) => <Place row={row} class={strong} />),
-    membersColumn("Addresses"),
-    ...countColumns(clientRows),
-  ],
-  network: [
-    nameColumn<ClientRow>("Network", (row) => <Network row={row} class={strong} />),
-    membersColumn("Addresses"),
-    ...countColumns(clientRows),
-  ],
-} satisfies Record<ReturnType<typeof clientGroup>, Column<ClientRow>[]>;
-
-const TITLES = {
-  address: "Addresses",
-  country: "Countries",
-  network: "Networks",
-} satisfies Record<ReturnType<typeof clientGroup>, string>;
+  address: sourceColumns("Address", clientRows.address, (row) => (
+    <SourceName
+      icon={<Flag row={row} />}
+      name={row.name}
+      detail={joined(row.place, row.org, asNumber(row))}
+      mono
+    />
+  )),
+  country: sourceColumns(
+    "Country",
+    clientRows.country,
+    (row) => <SourceName icon={<Flag row={row} />} name={row.place} detail={addresses(row)} />,
+    true,
+  ),
+  network: sourceColumns(
+    "Network",
+    clientRows.network,
+    (row) => <SourceName name={row.org} detail={joined(asNumber(row), addresses(row))} />,
+    true,
+  ),
+};
 
 export default function ClientsView(props: { result: NginxResult }) {
-  const meta = () => {
-    const { clients, clientCount } = props.result;
-    if (clientGroup() === "address") return coverage(clients, clientCount);
-    const found = formatNum(clientRows().length);
-    return clients.length < clientCount
-      ? `${found} in the ${coverage(clients, clientCount)}`
-      : found;
-  };
+  const meta = (rows: readonly ClientRow[]) =>
+    groupMeta(rows, props.result.clients, props.result.clientCount);
+  /** Without the lookup there is nothing to group by. */
+  const located = () => preferencesState.ipLookup || clientRows.network().length > 0;
   return (
-    <Panel
-      title={TITLES[clientGroup()]}
-      meta={meta()}
-      actions={
-        <Segmented
-          label="Group by"
-          size="sm"
-          value={clientGroup()}
-          onChange={(group) => {
-            select(null);
-            setClientGroup(group);
-          }}
-          activeClass={MODE_THEME.nginx.segActive}
-          options={[
-            { value: "address", label: "Address" },
-            { value: "country", label: "Country" },
-            { value: "network", label: "Network" },
-          ]}
-        />
-      }
-      class={panelClass}
-    >
-      <DataTable
-        mode="nginx"
-        label="Clients"
-        testId="nginx-clients-table"
-        rows={clientRows()}
-        columns={columns[clientGroup()]}
-        sort={sourceSort(clientRows)}
-        rowKey={rowKey}
-        selectedKey={selectedKey("client")}
-        onSelect={(row) => select(row.selection)}
-        rowHeight={44}
+    <div class={SOURCE_GRID}>
+      <SourceTable
+        kind="client"
+        title="Addresses"
+        meta={coverage(props.result.clients, props.result.clientCount)}
+        rows={clientRows.address}
+        columns={columns.address}
         maxRows={16}
-        minWidth={1000}
-        empty={NO_REQUESTS}
-      />
-      <LookupStatus result={props.result} />
-    </Panel>
+        testId="nginx-clients-table"
+      >
+        <LookupStatus result={props.result} />
+      </SourceTable>
+      <Show when={clientRows.address().length > 0 && located()}>
+        <div class={SOURCE_SIDE}>
+          <SourceTable
+            kind="client"
+            title="Countries"
+            meta={meta(clientRows.country())}
+            rows={clientRows.country}
+            columns={columns.country}
+            maxRows={7}
+            testId="nginx-countries-table"
+          />
+          <SourceTable
+            kind="client"
+            title="Networks"
+            meta={meta(clientRows.network())}
+            rows={clientRows.network}
+            columns={columns.network}
+            maxRows={7}
+            testId="nginx-networks-table"
+            empty={ipInfoState.loading > 0 ? "Looking up…" : "No networks found."}
+          />
+        </div>
+      </Show>
+    </div>
   );
 }
 

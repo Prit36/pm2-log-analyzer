@@ -34,6 +34,8 @@ export type TimelineSeries = {
 export type TimelinePanel = {
   id: string;
   label: string;
+  /** Leads the legend in place of `label`, where the card's title already says it. */
+  legend?: string;
   kind: "stack" | "lines" | "area";
   series: TimelineSeries[];
   /** Tooltip and legend value. */
@@ -422,7 +424,9 @@ function PanelView(props: {
   return (
     <div data-testid={`timeline-${props.panel.id}`} class={props.fade ? "animate-fade" : undefined}>
       <div class="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1 pr-1 pl-1.5 text-xs">
-        <span class="font-semibold text-slate-700 dark:text-slate-200">{props.panel.label}</span>
+        <span class="font-semibold text-slate-700 dark:text-slate-200">
+          {props.panel.legend ?? props.panel.label}
+        </span>
         <Show when={isBars() && props.panel.totalLabel}>
           <span class="mr-1 font-mono-data font-semibold text-slate-900 tabular-nums dark:text-slate-100">
             {props.panel.format(totals().total)}

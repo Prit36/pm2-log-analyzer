@@ -509,7 +509,7 @@ function RankCard(props: {
 /** Browsers and tools by name, since each comes in many spellings. */
 function AgentsCard(props: { detail: NginxResult; onOpen: OpenRow }) {
   const groups = createMemo(() =>
-    grouped(props.detail.userAgents, "agent", (row) => valueLabel("agent", row.value)),
+    grouped(props.detail.userAgents, "agent", "client", (row) => valueLabel("agent", row.value)),
   );
   const total = () => props.detail.summary.count;
   return (

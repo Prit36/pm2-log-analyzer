@@ -114,13 +114,17 @@ export function valueSelection(field: NginxFocusField, value: string): NginxSele
   };
 }
 
-/** Opens the requests of several values under one name, such as a country's addresses. */
+/**
+ * Opens the requests of several values under one name, such as a country's addresses. `group`
+ * says what they are grouped by, since a browser and a type can both be "Unknown".
+ */
 export function groupSelection(
   field: NginxFocusField,
+  group: string,
   label: string,
   values: string[],
 ): NginxSelection {
-  return { kind: field, key: label, focus: { field, values, label } };
+  return { kind: field, key: `${group}: ${label}`, focus: { field, values, label } };
 }
 
 export const endpointKey = (row: { method: string; path: string }) => `${row.method} ${row.path}`;

@@ -1,5 +1,5 @@
 /** The rows behind each view's table, shared with the drawer that steps through them. */
-import { createRoot, createSignal, Show } from "solid-js";
+import { createRoot, Show } from "solid-js";
 import { filterNginx } from "../../hooks/useNginxParserWorker";
 import {
   addCounts,
@@ -23,10 +23,14 @@ import {
   type NginxFocusField,
   type NginxLatency,
 } from "../../nginx/types";
-import { agentKindLabel, parseUserAgent, type AgentKind } from "../../nginx/userAgent";
+import {
+  agentKindLabel,
+  parseUserAgent,
+  type AgentKind,
+  type ParsedAgent,
+} from "../../nginx/userAgent";
 import { nginxState, type NginxSelection } from "../../store/nginxStore";
 import { preferencesState } from "../../store/preferencesStore";
-import { cn } from "../../utils/cn";
 import { formatMoment } from "../../utils/dateTime";
 import { formatBytes, formatDuration, formatNum } from "../../utils/format";
 import { share } from "../charts/kit";
@@ -75,13 +79,16 @@ function ErrorCell(props: { errors: number; count: number; tone?: string }) {
 const SERVER_ERROR = "font-medium text-rose-600 dark:text-rose-400";
 
 /** Requests, errors and bytes; the ids are what the parser can rank by. */
-export function countColumns<T extends NginxCounts>(rows: () => readonly T[]): Column<T>[] {
+export function countColumns<T extends NginxCounts>(
+  rows: () => readonly T[],
+  widths: readonly [string, string, string] = ["150px", "96px", "88px"],
+): Column<T>[] {
   const largest = shared(() => largestCount(rows()));
   return [
     {
       id: "count",
       label: "Requests",
-      width: "150px",
+      width: widths[0],
       sort: (row) => row.count,
       render: (row) => (
         <BarCell
@@ -95,7 +102,7 @@ export function countColumns<T extends NginxCounts>(rows: () => readonly T[]): C
     {
       id: "clientErrors",
       label: "4xx",
-      width: "96px",
+      width: widths[1],
       align: "right",
       sort: clientErrors,
       render: (row) => <ErrorCell errors={clientErrors(row)} count={row.count} />,
@@ -103,7 +110,7 @@ export function countColumns<T extends NginxCounts>(rows: () => readonly T[]): C
     {
       id: "serverErrors",
       label: "5xx",
-      width: "88px",
+      width: widths[2],
       align: "right",
       sort: (row) => row.serverErrorCount,
       render: (row) => (
@@ -263,7 +270,7 @@ export const errorTables = createRoot(() => ({
   client: createSortedRows(clientSource, errorColumns, { id: "count", dir: "desc" }),
 }));
 
-// Clients, referrers and user agents: the parser's top rows, as they are or in groups
+// Clients, referrers and user agents: the parser's top rows, as they are and in groups
 
 /** A value, or several under one name, with how many it stands for. */
 export type SourceRow = NginxCounts & {
@@ -276,12 +283,6 @@ export type ClientRow = SourceRow & { place: string; asn: number | null; org: st
 export type AgentRow = SourceRow & { agent: AgentKind };
 
 export const rowKey = (row: SourceRow) => row.selection.key;
-
-export const [clientGroup, setClientGroup] = createSignal<"address" | "country" | "network">(
-  "address",
-);
-export const [referrerGroup, setReferrerGroup] = createSignal<"site" | "page">("site");
-export const [agentGroup, setAgentGroup] = createSignal<"client" | "system" | "type">("client");
 
 function rankValue(row: NginxCounts): number {
   switch (nginxState.filters.sourceSort) {
@@ -314,6 +315,7 @@ type Group<T> = { total: NginxCounts; values: string[]; first: T };
 export function grouped<T extends NginxBreakdown>(
   rows: readonly T[],
   field: NginxFocusField,
+  by: string,
   nameOf: (row: T) => string | null,
 ): (SourceRow & { first: T })[] {
   const groups = new Map<string, Group<T>>();
@@ -331,7 +333,7 @@ export function grouped<T extends NginxBreakdown>(
       name,
       members: values.length,
       first,
-      selection: groupSelection(field, name, values),
+      selection: groupSelection(field, by, name, values),
     }))
     .sort((a, b) => rankValue(b) - rankValue(a) || b.count - a.count);
 }
@@ -358,54 +360,60 @@ export function networkOf(value: string): { org: string; asn: number | null } {
   return info?.kind === "public" ? { org: info.org ?? "", asn: info.asn } : { org: "", asn: null };
 }
 
-export const clientRows = shared((): ClientRow[] => {
-  const rows = result()?.clients ?? EMPTY;
-  const placeOf = (row: NginxBreakdown) => placeName(ipInfoState.infos[row.value]);
-  const group = clientGroup();
-  if (group === "address")
-    return rows.map((row) => {
+function clientGroups(by: string, nameOf: (value: string) => string | null): ClientRow[] {
+  const named = grouped(result()?.clients ?? EMPTY, "client", by, (row) => nameOf(row.value));
+  return named.map(({ first, ...row }) => ({
+    ...row,
+    ...networkOf(first.value),
+    place: placeName(ipInfoState.infos[first.value]),
+  }));
+}
+
+export const clientRows = {
+  address: shared((): ClientRow[] =>
+    (result()?.clients ?? EMPTY).map((row) => {
       const selection = valueSelection("client", row.value);
-      const name = selection.focus?.label ?? row.value;
       return {
         ...row,
         ...networkOf(row.value),
         selection,
-        name,
+        name: selection.focus?.label ?? row.value,
         members: 1,
-        place: placeOf(row),
+        place: placeName(ipInfoState.infos[row.value]),
       };
-    });
-  const named = grouped(rows, "client", (row) =>
-    group === "country" ? placeOf(row) : networkOf(row.value).org || null,
-  );
-  return named.map(({ first, ...row }) => ({
-    ...row,
-    ...networkOf(first.value),
-    place: placeOf(first),
-  }));
-});
+    }),
+  ),
+  country: shared(() => clientGroups("country", (value) => placeName(ipInfoState.infos[value]))),
+  network: shared(() => clientGroups("network", (value) => networkOf(value).org || null)),
+};
 
-export const referrerRows = shared((): SourceRow[] => {
-  if (referrerGroup() === "site")
-    return (result()?.sites ?? EMPTY).map(({ pages, ...row }) => {
+export const referrerRows = {
+  page: shared((): SourceRow[] =>
+    (result()?.referrers ?? EMPTY).map((row) => {
+      const selection = valueSelection("referrer", row.value);
+      return { ...row, selection, name: selection.focus?.label ?? "", members: 1 };
+    }),
+  ),
+  site: shared((): SourceRow[] =>
+    (result()?.sites ?? EMPTY).map(({ pages, ...row }) => {
       const selection = valueSelection("site", row.value);
       return { ...row, selection, name: selection.focus?.label ?? "", members: pages };
-    });
-  return (result()?.referrers ?? EMPTY).map((row) => {
-    const selection = valueSelection("referrer", row.value);
-    return { ...row, selection, name: selection.focus?.label ?? "", members: 1 };
-  });
-});
+    }),
+  ),
+};
 
-export const agentRows = shared((): AgentRow[] => {
-  const group = agentGroup();
-  const named = grouped(result()?.userAgents ?? EMPTY, "agent", ({ value }) => {
-    const agent = parseUserAgent(value);
-    if (group === "client") return agentLabel(agent);
-    return group === "system" ? agent.os : agentKindLabel[agent.kind];
-  });
+function agentGroups(by: string, nameOf: (agent: ParsedAgent) => string | null): AgentRow[] {
+  const named = grouped(result()?.userAgents ?? EMPTY, "agent", by, (row) =>
+    nameOf(parseUserAgent(row.value)),
+  );
   return named.map(({ first, ...row }) => ({ ...row, agent: parseUserAgent(first.value).kind }));
-});
+}
+
+export const agentRows = {
+  client: shared(() => agentGroups("client", agentLabel)),
+  system: shared(() => agentGroups("system", (agent) => agent.os)),
+  type: shared(() => agentGroups("type", (agent) => agentKindLabel[agent.kind])),
+};
 
 /** "top 100 of 3,387 · 71% of requests", when the parser sent only part of them. */
 export function coverage(rows: readonly NginxCounts[], count: number): string {
@@ -415,36 +423,31 @@ export function coverage(rows: readonly NginxCounts[], count: number): string {
   return `top ${formatNum(rows.length)} of ${formatNum(count)} · ${share(covered, total())} of requests`;
 }
 
-export function nameColumn<T extends SourceRow>(
+/**
+ * The columns of a source table. The narrow ones beside the main table leave out the bytes, which
+ * a row's drawer shows.
+ */
+export function sourceColumns<T extends SourceRow>(
   label: string,
-  render?: Column<T>["render"],
-): Column<T> {
-  return {
-    id: "name",
-    label,
-    width: "minmax(0,1fr)",
-    render:
-      render ??
-      ((row) => (
-        <span class={cn("block truncate", strong)} title={row.name}>
-          {row.name}
-        </span>
-      )),
-  };
-}
-
-export function membersColumn<T extends SourceRow>(label: string): Column<T> {
-  return {
-    id: "members",
-    label,
-    width: "84px",
-    align: "right",
-    render: (row) => formatNum(row.members),
-  };
+  rows: () => readonly T[],
+  render: Column<T>["render"],
+  side = false,
+): Column<T>[] {
+  const counts = countColumns(rows, ["104px", "84px", "68px"]);
+  return [
+    { id: "name", label, width: "minmax(0,1fr)", render },
+    ...(side ? counts.slice(0, 3) : counts),
+  ];
 }
 
 /** The rows of the table a selection comes from, in table order. */
-export function siblings({ kind, focus }: NginxSelection): NginxSelection[] {
+export function siblings({ kind, key, focus }: NginxSelection): NginxSelection[] {
+  const holding = (tables: Record<string, () => readonly SourceRow[]>) =>
+    (
+      Object.values(tables)
+        .map((rows) => rows())
+        .find((rows) => rows.some((row) => rowKey(row) === key)) ?? EMPTY
+    ).map((row) => row.selection);
   switch (kind) {
     case "endpoint":
       return endpointRows().map((row) => valueSelection("endpoint", endpointKey(row)));
@@ -453,11 +456,12 @@ export function siblings({ kind, focus }: NginxSelection): NginxSelection[] {
         return (result()?.statusCounts ?? EMPTY).map((row) => statusSelection(row.status));
       return [...errorTables.server.rows(), ...errorTables.client.rows()].map(errorSelection);
     case "client":
-      return clientRows().map((row) => row.selection);
+      return holding(clientRows);
     case "site":
+      return referrerRows.site().map((row) => row.selection);
     case "referrer":
-      return referrerRows().map((row) => row.selection);
+      return referrerRows.page().map((row) => row.selection);
     case "agent":
-      return agentRows().map((row) => row.selection);
+      return holding(agentRows);
   }
 }

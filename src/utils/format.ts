@@ -82,6 +82,10 @@ export function formatNum(n: number) {
   return numbers().grouped.format(n);
 }
 
+export function plural(count: number, one: string, many = `${one}s`): string {
+  return `${formatNum(count)} ${count === 1 ? one : many}`;
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
   const k = 1024;

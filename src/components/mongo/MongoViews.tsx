@@ -1,12 +1,12 @@
-import { createMemo, createSignal, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import { filterMongo } from "../../hooks/useMongoParserWorker";
 import { clientLabel } from "../../mongo/describe";
 import type { MongoDriver, MongoOperation, MongoOrder } from "../../mongo/types";
 import { mongoState, mongoStore } from "../../store/mongoStore";
 import { formatMoment } from "../../utils/dateTime";
 import { formatCountAxisTick, formatDuration, formatNum } from "../../utils/format";
-import { ChartCard, ChartTabs, chartColors } from "../charts/kit";
-import { SyncedTimeline } from "../charts/SyncedTimeline";
+import { ChartCard, chartColors } from "../charts/kit";
+import { SyncedTimeline, type TimelinePanel } from "../charts/SyncedTimeline";
 import { fillGaps, HOUR_MS } from "../charts/time";
 import { DataTable, type Column } from "../ui/DataTable";
 import { Panel, Segmented, StatGrid } from "../ui/primitives";
@@ -295,81 +295,53 @@ export function UsersView() {
   );
 }
 
-type ClientGroup = "clients" | "drivers";
-const GROUP_TITLES = {
-  clients: "Addresses",
-  drivers: "Drivers",
-} satisfies Record<ClientGroup, string>;
-
 export function ClientsView() {
-  const [group, setGroup] = createSignal<ClientGroup>("clients");
   const drivers = createMemo(() =>
     [...(mongoState.result?.drivers ?? [])].sort((a, b) => b.connections - a.connections),
   );
-  const count = () =>
-    group() === "clients" ? (mongoState.result?.clientCount ?? 0) : drivers().length;
   return (
     <>
       <Panel
-        title={GROUP_TITLES[group()]}
-        meta={formatNum(count())}
-        actions={
-          <Segmented
-            label="Group by"
-            size="sm"
-            value={group()}
-            onChange={(value) => {
-              select(null);
-              setGroup(value);
-            }}
-            activeClass={MODE_THEME.mongo.segActive}
-            options={[
-              { value: "clients", label: "Address" },
-              { value: "drivers", label: "Driver" },
-            ]}
-          />
-        }
+        title="Addresses"
+        meta={formatNum(mongoState.result?.clientCount ?? 0)}
         class={panelClass}
       >
-        <Show when={group() === "clients"}>
-          <DataTable
-            mode="mongo"
-            label="Addresses"
-            rows={tables.client.rows()}
-            columns={clientColumns}
-            sort={tables.client}
-            rowKey={(row) => row.name}
-            selectedKey={selectedKey("client")}
-            onSelect={(row) => select({ kind: "client", key: row.name })}
-            rowHeight={44}
-            maxRows={12}
-            minWidth={1000}
-            empty="No clients in this log."
-          />
-        </Show>
-        <Show when={group() === "drivers"}>
-          <DataTable
-            mode="mongo"
-            label="Drivers"
-            rows={drivers()}
-            columns={driverColumns}
-            rowKey={(row) => Object.values(row).join()}
-            maxRows={12}
-            minWidth={820}
-            empty="No driver details in this log."
-          />
-        </Show>
+        <DataTable
+          mode="mongo"
+          label="Addresses"
+          rows={tables.client.rows()}
+          columns={clientColumns}
+          sort={tables.client}
+          rowKey={(row) => row.name}
+          selectedKey={selectedKey("client")}
+          onSelect={(row) => select({ kind: "client", key: row.name })}
+          rowHeight={44}
+          maxRows={8}
+          minWidth={1000}
+          empty="No clients in this log."
+        />
       </Panel>
       <Show when={(mongoState.result?.connections.hourly.length ?? 0) > 0}>
-        <ConnectionsCard />
+        <Connections />
       </Show>
+      <Panel title="Drivers" meta={formatNum(drivers().length)} class={panelClass}>
+        <DataTable
+          mode="mongo"
+          label="Drivers"
+          rows={drivers()}
+          columns={driverColumns}
+          rowKey={(row) => Object.values(row).join()}
+          maxRows={12}
+          minWidth={820}
+          empty="No driver details in this log."
+        />
+      </Panel>
     </>
   );
 }
 
-function ConnectionsCard() {
+function Connections() {
   const c = chartColors;
-  const [metric, setMetric] = createSignal<"opened" | "peak">("opened");
   const connections = () => mongoState.result?.connections;
   const data = createMemo(() =>
     fillGaps<{ t: number; opened: number; peak: number | null }>(
@@ -382,28 +354,34 @@ function ConnectionsCard() {
       (t) => ({ t, opened: 0, peak: null }),
     ),
   );
-  const panels = createMemo(() => [
-    metric() === "opened"
-      ? {
-          id: "opened",
-          label: "Connections opened",
-          kind: "stack" as const,
-          height: 200,
-          format: formatNum,
-          tick: formatCountAxisTick,
-          totalLabel: "opened",
-          series: [{ key: "opened", label: "Opened", color: c().accent.mongo }],
-        }
-      : {
-          id: "peak",
-          label: "Connections open at once",
-          kind: "area" as const,
-          height: 200,
-          format: formatNum,
-          tick: formatCountAxisTick,
-          series: [{ key: "peak", label: "Most open", color: c().accent.mongo }],
-        },
-  ]);
+  const charts = (): { title: string; panel: TimelinePanel }[] => [
+    {
+      title: "Connections opened",
+      panel: {
+        id: "opened",
+        label: "Connections opened",
+        legend: "Total",
+        kind: "stack",
+        height: 200,
+        format: formatNum,
+        tick: formatCountAxisTick,
+        totalLabel: "opened",
+        series: [{ key: "opened", label: "Opened", color: c().accent.mongo }],
+      },
+    },
+    {
+      title: "Connections open at once",
+      panel: {
+        id: "peak",
+        label: "Open at once",
+        kind: "area",
+        height: 200,
+        format: formatNum,
+        tick: formatCountAxisTick,
+        series: [{ key: "peak", label: "Most open", color: c().accent.mongo }],
+      },
+    },
+  ];
   const failed = () => connections()?.failedLogins ?? 0;
   return (
     <>
@@ -419,29 +397,24 @@ function ConnectionsCard() {
           },
         ]}
       />
-      <ChartCard
-        testId="mongo-connections-chart"
-        title={
-          <ChartTabs
-            label="Connections"
-            mode="mongo"
-            value={metric()}
-            onChange={setMetric}
-            options={[
-              { value: "opened", label: "Opened" },
-              { value: "peak", label: "Open at once" },
-            ]}
-          />
-        }
-        meta="per hour"
-      >
-        <SyncedTimeline
-          data={data()}
-          granularity="hour"
-          multiDay={(mongoState.result?.dates.length ?? 0) > 1}
-          panels={panels()}
-        />
-      </ChartCard>
+      <div class="grid items-start gap-3 lg:grid-cols-2">
+        <For each={charts()} keyed={false}>
+          {(chart) => (
+            <ChartCard
+              testId={`mongo-connections-${chart().panel.id}`}
+              title={chart().title}
+              meta="per hour"
+            >
+              <SyncedTimeline
+                data={data()}
+                granularity="hour"
+                multiDay={(mongoState.result?.dates.length ?? 0) > 1}
+                panels={[chart().panel]}
+              />
+            </ChartCard>
+          )}
+        </For>
+      </div>
     </>
   );
 }

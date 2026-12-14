@@ -50,7 +50,7 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
 
 ### Nginx Access Analysis
 - **Combined Access Logs**: Supports the standard Nginx combined layout and optional `rt=$request_time urt=$upstream_response_time` suffixes. Custom layouts and error logs are not supported.
-- **Six Views**: Endpoints, Errors (each status per endpoint, with its share of that endpoint's requests), Traffic (5-minute, hourly and daily), Clients (by address, country or network), Referrers (by site or page), and User agents (by browser, system or type). All HTTP methods, including `OPTIONS`, are counted.
+- **Six Views**: Endpoints, Errors (each status per endpoint, with its share of that endpoint's requests), Traffic (5-minute, hourly and daily), Clients (addresses, countries and networks side by side), Referrers (pages and sites), and User agents (browsers, systems and types). All HTTP methods, including `OPTIONS`, are counted.
 - **Detail Drawer**: Any row opens its own timeline, status codes, latency, endpoints, clients, referrers, user agents and single requests; rows inside the drawer open further, and one button filters the whole dashboard to what is open.
 - **Timing Accuracy**: Seconds become milliseconds. Missing or invalid timings remain unavailable; valid zero timings count in averages and percentiles. Upstream values sum recorded numeric attempts. Measurement coverage is shown alongside latency.
 - **Filtering**: Path search, method, status family or code, endpoint, client, referrer or user agent, logged date, normalization, timing metric, minimum duration, sort order, and Top N. Days and hours use log-local time rather than the computer timezone.

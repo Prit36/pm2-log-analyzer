@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show, untrack, type Signal } from "solid-js";
 import { formatLatency } from "../../nginx/describe";
 import type { NginxMetric, NginxResult, NginxTimeBucket } from "../../nginx/types";
 import { nginxState } from "../../store/nginxStore";
@@ -79,16 +79,27 @@ const METRIC_LABELS = {
   client: "4xx",
 } satisfies Record<TimelineMetric, string>;
 
+/** The title of a chart that shows only this. */
+const TITLES = {
+  requests: "Requests",
+  latency: "Latency",
+  bandwidth: "Data sent",
+  server: "Server errors",
+  client: "Client errors",
+} satisfies Record<TimelineMetric, string>;
+
 /**
- * One measure over the log's whole time span, picked by tabs. A drawer passes its own
+ * One measure over the log's whole time span, picked by tabs when there are several. A drawer passes its own
  * buckets and keeps the dashboard's time axis.
  */
 export function NginxTimeline(props: {
   buckets: Pick<NginxResult, "fineStats" | "hourlyStats" | "dailyStats">;
   metrics: TimelineMetric[];
-  height?: number;
+  height?: number | undefined;
   testId?: string;
   class?: string;
+  /** The picked interval, where several charts share it. */
+  interval?: Signal<Interval | null>;
 }) {
   const c = chartColors;
   const height = () => props.height ?? 240;
@@ -105,7 +116,7 @@ export function NginxTimeline(props: {
     if (days() > 1) out.push({ value: "day", label: "Daily" });
     return out;
   });
-  const [picked, setPicked] = createSignal<Interval | null>(null);
+  const [picked, setPicked] = untrack(() => props.interval) ?? createSignal<Interval | null>(null);
   const interval = (): Interval => {
     const wanted = picked();
     if (wanted && intervals().some(({ value }) => value === wanted)) return wanted;
@@ -131,9 +142,25 @@ export function NginxTimeline(props: {
     const wanted = pickedMetric();
     return wanted && props.metrics.includes(wanted) ? wanted : props.metrics[0]!;
   };
+  /** Under its own title, a chart's legend starts with what the title leaves open. */
+  const legend = () => {
+    if (props.metrics.length > 1) return {};
+    if (metric() === "requests") return { legend: "Total" };
+    if (metric() !== "bandwidth") return {};
+    return {
+      legend: { fine: `Per ${fineMs() / MINUTE_MS} min`, hour: "Per hour", day: "Per day" }[
+        interval()
+      ],
+    };
+  };
   const panels = createMemo((): TimelinePanel[] => {
     const colors = c();
-    const base = { id: metric(), label: METRIC_LABELS[metric()], height: height() };
+    const base = {
+      id: metric(),
+      label: METRIC_LABELS[metric()],
+      height: height(),
+      ...legend(),
+    };
     const counts = {
       ...base,
       kind: "stack" as const,
@@ -204,13 +231,17 @@ export function NginxTimeline(props: {
       testId={props.testId}
       class={cn("shrink-0", props.class)}
       title={
-        <ChartTabs
-          label="Timeline"
-          mode="nginx"
-          value={metric()}
-          onChange={setMetric}
-          options={props.metrics.map((value) => ({ value, label: METRIC_LABELS[value] }))}
-        />
+        props.metrics.length > 1 ? (
+          <ChartTabs
+            label="Timeline"
+            mode="nginx"
+            value={metric()}
+            onChange={setMetric}
+            options={props.metrics.map((value) => ({ value, label: METRIC_LABELS[value] }))}
+          />
+        ) : (
+          TITLES[metric()]
+        )
       }
       controls={
         intervals().length > 1 ? (
@@ -240,6 +271,28 @@ export function NginxTimeline(props: {
   );
 }
 
+/** A chart for each measure, all on the same interval. */
+export function NginxTimelines(props: {
+  buckets: NginxResult;
+  metrics: TimelineMetric[];
+  height?: number;
+}) {
+  const interval = createSignal<Interval | null>(null);
+  return (
+    <For each={props.metrics}>
+      {(metric) => (
+        <NginxTimeline
+          testId={`nginx-timeline-${metric}`}
+          buckets={props.buckets}
+          metrics={[metric]}
+          height={props.height}
+          interval={interval}
+        />
+      )}
+    </For>
+  );
+}
+
 const STATUS_BAR = new Map([
   [2, "bg-emerald-500/80"],
   [3, "bg-sky-500/80"],
@@ -252,8 +305,10 @@ const STATUS_ROWS = 7;
 export function StatusList(props: {
   counts: readonly { status: number; count: number }[];
   onSelect: (status: number) => void;
+  limit?: number | undefined;
 }) {
   const [all, setAll] = createSignal(false);
+  const limit = () => props.limit ?? STATUS_ROWS;
   const ranked = createMemo(() => [...props.counts].sort((a, b) => b.count - a.count));
   const total = () => props.counts.reduce((sum, row) => sum + row.count, 0);
   return (
@@ -261,7 +316,7 @@ export function StatusList(props: {
       <BreakdownList
         barClass="bg-slate-400"
         onSelect={(key) => props.onSelect(Number(key))}
-        rows={(all() ? ranked() : ranked().slice(0, STATUS_ROWS)).map(({ status, count }) => ({
+        rows={(all() ? ranked() : ranked().slice(0, limit())).map(({ status, count }) => ({
           key: String(status),
           label: <StatusTag status={status} withText />,
           share: count / Math.max(1, total()),
@@ -270,7 +325,7 @@ export function StatusList(props: {
           barClass: STATUS_BAR.get(Math.floor(status / 100)),
         }))}
       />
-      <Show when={ranked().length > STATUS_ROWS}>
+      <Show when={ranked().length > limit()}>
         <button
           type="button"
           onClick={() => setAll((on) => !on)}
