@@ -84,9 +84,11 @@ impl Span {
         json.key("to").number(self.last);
     }
 
-    /// Which of the span's [`TREND_BINS`] parts `time_ms` falls in.
-    fn bin(&self, time_ms: i64) -> usize {
-        ((time_ms - self.first) * TREND_BINS as i64 / (self.last - self.first + 1)) as usize
+    /// Finds which of the span's [`TREND_BINS`] parts a time falls in, without a division
+    /// for each.
+    fn bins(self) -> impl Fn(i64) -> usize {
+        let per_ms = TREND_BINS as f64 / (self.last - self.first + 1) as f64;
+        move |time_ms| ((time_ms - self.first) as f64 * per_ms) as usize
     }
 }
 
@@ -132,17 +134,24 @@ pub(super) fn write_users(
     let entries = queries.chain(actions);
     let mut whole = Span::default();
     entries.clone().for_each(|(time_ms, ..)| whole.add(time_ms));
+    let bin = whole.bins();
 
-    let mut users: HashMap<u32, UserTally> = HashMap::new();
+    // By user id; the last one is for queries of connections whose login is not in the log.
+    let known = engine.users.names.len();
+    let place = |user: u32| (user as usize).min(known);
+    let mut users: Vec<UserTally> = Vec::new();
+    users.resize_with(known + 1, UserTally::default);
     // The user each connection was last counted for.
     let mut counted: Vec<Option<u32>> = vec![None; engine.context_info.len()];
     for (time_ms, ctx, user) in entries {
-        let tally = users.entry(user).or_default();
+        let tally = &mut users[place(user)];
+        if tally.entries == 0 {
+            tally.trend.resize(TREND_BINS, 0);
+        }
         tally.entries += 1;
         tally.span.add(time_ms);
-        tally.trend.resize(TREND_BINS, 0);
         if time_ms > 0 {
-            tally.trend[whole.bin(time_ms)] += 1;
+            tally.trend[bin(time_ms)] += 1;
         }
         if counted[ctx as usize].replace(user) == Some(user) {
             continue;
@@ -156,12 +165,17 @@ pub(super) fn write_users(
         }
     }
     for activity in activities {
-        let tally = users.entry(engine.actor_of(activity)).or_default();
-        tally.counts.add(activity.kind);
+        users[place(engine.actor_of(activity))]
+            .counts
+            .add(activity.kind);
     }
     for (user, queries) in groups.by(|cell| cell.user) {
-        users.entry(user).or_default().queries = queries;
+        users[place(user)].queries = queries;
     }
+    let users = (0..)
+        .map(|index| if index == known { NONE } else { index as u32 })
+        .zip(users)
+        .filter(|(_, tally)| tally.entries > 0);
     let users = sorted(users, |(user, tally)| {
         (Reverse((tally.queries.total_ms, tally.entries)), *user)
     });

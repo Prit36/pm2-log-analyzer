@@ -148,6 +148,8 @@ macro_rules! finders {
 }
 
 finders! {
+    REFUSED = b"not authorized on ";
+    TO_EXECUTE = b" to execute command { ";
     COMMAND = b"\"command\":{";
     PLAN = b"\"planSummary\":\"";
     COLLSCAN = b"COLLSCAN";
@@ -571,14 +573,14 @@ fn namespace_of<'a>(database: &'a str, collection: &str) -> Cow<'a, str> {
     if collection.is_empty() {
         return database.into();
     }
-    format!("{database}.{collection}").into()
+    [database, ".", collection].concat().into()
 }
 
 /// The command a user was refused, from
 /// `not authorized on DATABASE to execute command { COMMAND: "COLLECTION", …`.
 fn parse_denied(line: &[u8]) -> Option<(&str, Cow<'_, str>)> {
-    let error = &line[memmem::find(line, b"not authorized on ")? + 18..];
-    let end = memmem::find(error, b" to execute command { ")?;
+    let error = &line[REFUSED.find(line)? + 18..];
+    let end = TO_EXECUTE.find(error)?;
     let command = &error[end + 22..];
     let name = command.split(|&byte| byte == b':').next()?;
     // The quotes are escaped, because the command is part of a string.

@@ -320,7 +320,10 @@ impl Engine {
             } else {
                 ActionKind::FailedLogin
             },
-            name: self.texts.intern(login.error),
+            name: match login.error {
+                "" => NONE,
+                error => self.texts.intern(error),
+            },
             target: NONE,
             detail: NONE,
         });

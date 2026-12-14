@@ -1,5 +1,15 @@
 /** The drawer of one user: when they were active, what they touched, and each step in order. */
-import { createMemo, createSignal, For, isPending, Loading, Match, Show, Switch } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  For,
+  isPending,
+  Loading,
+  Match,
+  Show,
+  Switch,
+  untrack,
+} from "solid-js";
 import type { JSX } from "@solidjs/web";
 import ArrowDown from "@lucide/solid/icons/arrow-down";
 import ChevronRight from "@lucide/solid/icons/chevron-right";
@@ -15,6 +25,7 @@ import type {
   MongoTouched,
   MongoUser,
   MongoUserActivity,
+  MongoUserLog,
 } from "../../mongo/types";
 import { mongoState, mongoStore } from "../../store/mongoStore";
 import { preferencesState } from "../../store/preferencesStore";
@@ -621,17 +632,38 @@ function logKindOf(name: string): MongoLogKind {
 
 function ActivityLog(props: { selection: { key: string } }) {
   const logKind = () => logKindOf(props.selection.key);
-  const limit = () => (logDepth().of === props.selection ? logDepth().limit : LOG_PAGE);
-  const log = createMemo(() => {
-    void mongoState.result;
-    return fetchMongoUserLog({
+  const page = (offset: number, limit: number) =>
+    fetchMongoUserLog({
       name: props.selection.key,
       kind: logKind(),
       oldestFirst: oldestFirst(),
-      offset: 0,
-      limit: limit(),
+      offset,
+      limit,
     }).catch(() => null);
+  const log = createMemo(() => {
+    void mongoState.result;
+    const depth = untrack(logDepth);
+    return page(0, depth.of === props.selection ? depth.limit : LOG_PAGE);
   });
+  /** The pages added to a log, so that showing more neither asks for nor draws the others again. */
+  const [more, setMore] = createSignal<{ to: MongoUserLog | null; entries: MongoLogEntry[] }>({
+    to: null,
+    entries: [],
+  });
+  const entriesOf = (first: MongoUserLog) =>
+    more().to === first ? [...first.entries, ...more().entries] : first.entries;
+  const showMore = async (first: MongoUserLog) => {
+    const { selection } = props;
+    const shown = entriesOf(first).length;
+    const next = await page(shown, LOG_PAGE);
+    // Another answer or a second click may have come first.
+    if (!next || entriesOf(first).length !== shown) return;
+    setMore({
+      to: first,
+      entries: [...entriesOf(first).slice(first.entries.length), ...next.entries],
+    });
+    setLogDepth({ of: selection, limit: shown + LOG_PAGE });
+  };
   const pick = (kind: MongoLogKind) => {
     setLogDepth({ of: null, limit: LOG_PAGE });
     setPickedKind(kind);
@@ -662,9 +694,10 @@ function ActivityLog(props: { selection: { key: string } }) {
             ] satisfies { kind: MongoLogKind; label: string; count: number }[]
           ).filter(({ kind, count }) => count > 0 || kind === logKind());
         };
+        const entries = createMemo(() => entriesOf(l()));
         const days = createMemo(() => {
           const groups: { day: number; entries: MongoLogEntry[] }[] = [];
-          for (const entry of l().entries) {
+          for (const entry of entries()) {
             const day = Math.floor(entry.at / DAY_MS);
             const group = groups.at(-1);
             if (group?.day === day) group.entries.push(entry);
@@ -702,7 +735,7 @@ function ActivityLog(props: { selection: { key: string } }) {
                 {oldestFirst() ? "Oldest" : "Newest"}
               </button>
             </div>
-            <Show when={l().entries.length > 0} fallback={<Note text={NO_ACTIVITY} />}>
+            <Show when={entries().length > 0} fallback={<Note text={NO_ACTIVITY} />}>
               <section class={inspectorCardClass} data-testid="mongo-user-log">
                 <For each={days()} keyed={false}>
                   {(group) => (
@@ -725,15 +758,11 @@ function ActivityLog(props: { selection: { key: string } }) {
                     </div>
                   )}
                 </For>
-                <Show when={l().entries.length < l().total}>
-                  <MoreButton
-                    onClick={() =>
-                      setLogDepth({ of: props.selection, limit: l().entries.length + LOG_PAGE })
-                    }
-                  >
+                <Show when={entries().length < l().total}>
+                  <MoreButton onClick={() => void showMore(l())}>
                     Show more
                     <span class={cn("font-normal tabular-nums", muted)}>
-                      {formatNum(l().entries.length)} of {formatNum(l().total)}
+                      {formatNum(entries().length)} of {formatNum(l().total)}
                     </span>
                   </MoreButton>
                 </Show>
