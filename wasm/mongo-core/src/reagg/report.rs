@@ -1,14 +1,15 @@
 //! The JSON of the dashboard and detail reports.
 
-use super::filter::{ISSUES, IssueTotals, issues_of};
+use super::filter::{ISSUES, IssueTotals, Selection, issues_of};
 use super::tally::Tally;
+use super::users::{write_activity, write_users};
 use super::write::Json;
 use super::{
     Context, Groups, MAX_DETAIL_ROWS, MAX_OPERATIONS, ShapeTally, missing_indexes, shape_id,
     suggestions,
 };
 use crate::fingerprint::{MongoOp, create_index_command};
-use crate::store::{Engine, MAX_EVENT_DETAILS, NONE};
+use crate::store::{Activity, Engine, MAX_EVENT_DETAILS, NONE};
 use hashbrown::{HashMap, HashSet};
 
 /// Clients listed in a report, busiest first.
@@ -25,6 +26,7 @@ fn by_time<K: Ord + Copy>(map: HashMap<K, Tally>) -> Vec<(K, Tally)> {
 
 pub(super) fn write_report(
     context: &Context,
+    selection: &Selection,
     mut groups: Groups,
     issues: &IssueTotals,
     order: &str,
@@ -68,7 +70,7 @@ pub(super) fn write_report(
         groups.bins.write(json);
         write_operations(json, context, &operations);
         write_clients(json, engine, groups.by(|cell| cell.host));
-        write_users(json, engine, groups.by(|cell| cell.user));
+        write_users(json, engine, selection, &groups);
         write_drivers(json, engine);
         write_connections(json, engine);
         write_events(json, engine);
@@ -77,7 +79,12 @@ pub(super) fn write_report(
     json.finish()
 }
 
-pub(super) fn write_detail(context: &Context, mut groups: Groups) -> String {
+/// `activities` are those of the user the detail is about, with their positions.
+pub(super) fn write_detail(
+    context: &Context,
+    mut groups: Groups,
+    activities: Option<&[(u32, &Activity)]>,
+) -> String {
     let engine = context.engine;
     let operations = groups.top_rows(engine, "duration", MAX_DETAIL_ROWS);
     let mut shapes = groups.shapes();
@@ -125,6 +132,9 @@ pub(super) fn write_detail(context: &Context, mut groups: Groups) -> String {
             engine.users.name(id).to_string()
         });
         write_operations(json, context, &operations);
+        if let Some(activities) = activities {
+            write_activity(json, engine, &groups, activities);
+        }
     });
     json.finish()
 }
@@ -221,37 +231,42 @@ fn write_indexes(
 }
 
 fn write_operations(json: &mut Json, context: &Context, rows: &[u32]) {
-    let engine = context.engine;
     json.key("operations").array(rows, |json, &index| {
-        let row = &engine.rows[index as usize];
-        let issues = issues_of(engine, row);
-        json.object(|json| {
-            json.key("row").number(index);
-            json.key("at").number(row.time_ms);
-            json.key("ns").string(engine.namespaces.name(row.namespace));
-            json.key("op").string(row.op.as_str());
-            json.key("shape").string(&shape_id(
-                row.namespace,
-                row.op as u8,
-                context.group_of(row),
-            ));
-            json.key("plan").string(engine.plans.name(row.plan));
-            json.key("client").string(engine.hosts.name(row.host));
-            json.key("user")
-                .string(engine.users.name(engine.user_of(row)));
-            json.key("durationMs").number(row.duration_ms);
-            json.key("planningMs").number(row.planning_ms);
-            json.key("readMs").number(row.read_ms);
-            json.key("readKb").number(row.read_kb);
-            json.key("cpuMs").number(row.cpu_ms);
-            json.key("docs").number(row.docs);
-            json.key("keysRead").number(row.keys);
-            json.key("returned").number(row.returned);
-            json.key("responseBytes").number(row.response_bytes);
-            let found = (0..ISSUES.len()).filter(|index| issues & (1 << index) != 0);
-            json.key("issues").array(found, |json, index| {
-                json.string(ISSUES[index]);
-            });
+        write_operation(json, context, index);
+    });
+}
+
+/// The query stored as row `index`.
+pub(super) fn write_operation(json: &mut Json, context: &Context, index: u32) {
+    let engine = context.engine;
+    let row = &engine.rows[index as usize];
+    let issues = issues_of(engine, row);
+    json.object(|json| {
+        json.key("row").number(index);
+        json.key("at").number(row.time_ms);
+        json.key("ns").string(engine.namespaces.name(row.namespace));
+        json.key("op").string(row.op.as_str());
+        json.key("shape").string(&shape_id(
+            row.namespace,
+            row.op as u8,
+            context.group_of(row),
+        ));
+        json.key("plan").string(engine.plans.name(row.plan));
+        json.key("client").string(engine.hosts.name(row.host));
+        json.key("user")
+            .string(engine.users.name(engine.user_of(row)));
+        json.key("durationMs").number(row.duration_ms);
+        json.key("planningMs").number(row.planning_ms);
+        json.key("readMs").number(row.read_ms);
+        json.key("readKb").number(row.read_kb);
+        json.key("cpuMs").number(row.cpu_ms);
+        json.key("docs").number(row.docs);
+        json.key("keysRead").number(row.keys);
+        json.key("returned").number(row.returned);
+        json.key("responseBytes").number(row.response_bytes);
+        let found = (0..ISSUES.len()).filter(|index| issues & (1 << index) != 0);
+        json.key("issues").array(found, |json, index| {
+            json.string(ISSUES[index]);
         });
     });
 }
@@ -302,36 +317,7 @@ fn write_clients(json: &mut Json, engine: &Engine, mut clients: HashMap<u32, Tal
     );
 }
 
-fn write_users(json: &mut Json, engine: &Engine, mut users: HashMap<u32, Tally>) {
-    for id in 0..engine.users.names.len() as u32 {
-        users.entry(id).or_default();
-    }
-    let mut hosts: HashMap<u32, HashSet<u32>> = HashMap::new();
-    for context in &engine.context_info {
-        if context.user != NONE && context.host != NONE {
-            hosts.entry(context.user).or_default().insert(context.host);
-        }
-    }
-    json.key("users")
-        .array(by_time(users), |json, (id, mut tally)| {
-            let info = engine
-                .user_info
-                .get(id as usize)
-                .cloned()
-                .unwrap_or_default();
-            json.object(|json| {
-                json.key("name").string(engine.users.name(id));
-                json.key("db").string(&info.db);
-                json.key("logins").number(info.logins);
-                json.key("failedLogins").number(info.failed_logins);
-                json.key("clients")
-                    .number(hosts.get(&id).map_or(0, HashSet::len));
-                tally.write(json);
-            });
-        });
-}
-
-/// In id order, because clients refer to drivers by position.
+/// In id order, because clients and users refer to drivers by position.
 fn write_drivers(json: &mut Json, engine: &Engine) {
     let mut connections = vec![0u32; engine.drivers.len()];
     for context in &engine.context_info {
@@ -492,6 +478,8 @@ fn write_options(json: &mut Json, engine: &Engine) {
     days.sort_unstable();
     let mut collections: Vec<&String> = engine.namespaces.names.iter().collect();
     collections.sort_unstable();
+    let mut users: Vec<&String> = engine.users.names.iter().collect();
+    users.sort_unstable();
     let mut ops: Vec<(u32, MongoOp)> = ops.into_iter().zip(MongoOp::ALL).collect();
     ops.retain(|&(count, op)| count > 0 && op != MongoOp::Other);
     ops.sort_by_key(|&(count, _)| std::cmp::Reverse(count));
@@ -500,6 +488,9 @@ fn write_options(json: &mut Json, engine: &Engine) {
             json.string(op.as_str());
         });
         json.key("collections").array(collections, |json, name| {
+            json.string(name);
+        });
+        json.key("users").array(users, |json, name| {
             json.string(name);
         });
         // Start of each day in epoch ms.

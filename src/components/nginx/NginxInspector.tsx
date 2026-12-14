@@ -88,7 +88,7 @@ function Drawer(props: { selection: NginxSelection; depth: number }) {
     <Inspector
       noun={(props.selection.status ?? 0) >= 400 ? "Error" : NOUNS[props.selection.kind]}
       position={position()}
-      depth={props.depth}
+      page={String(props.depth)}
       onBack={nested() ? drawerBack : undefined}
       onClose={() => select(null)}
       title={<Title selection={props.selection} />}

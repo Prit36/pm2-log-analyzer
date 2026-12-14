@@ -86,14 +86,33 @@ export type MongoClient = MongoMetrics & {
   drivers: number[];
 };
 
-export type MongoUser = MongoMetrics & {
-  /** Empty for queries on connections whose login is not in the log. */
-  name: string;
-  db: string;
+/** When something was first and last seen, in epoch ms; 0 without a timestamp. */
+export type MongoSpan = { from: number; to: number };
+
+/** What users do apart from slow queries. */
+export type MongoActionCounts = {
   logins: number;
   failedLogins: number;
-  clients: number;
+  /** Commands refused for lack of rights. */
+  denied: number;
+  /** Changes to collections and indexes, with the ones that failed. */
+  changes: number;
 };
+
+export type MongoUser = MongoMetrics &
+  MongoActionCounts & {
+    /** Empty for queries on connections whose login is not in the log. */
+    name: string;
+    db: string;
+    active: MongoSpan;
+    clientCount: number;
+    /** The addresses with the most connections. */
+    clients: string[];
+    /** Positions in the report's `drivers`. */
+    drivers: number[];
+    /** Everything the user did, over equal parts of the report's `span`. */
+    trend: number[];
+  };
 
 export type MongoDriver = {
   name: string;
@@ -178,6 +197,8 @@ export type MongoReport = {
   operations: MongoOperation[];
   clientCount: number;
   clients: MongoClient[];
+  /** The time everything users did falls in. */
+  span: MongoSpan;
   users: MongoUser[];
   drivers: MongoDriver[];
   connections: {
@@ -190,7 +211,7 @@ export type MongoReport = {
   };
   events: MongoEvent[];
   /** What the filter menus offer, whatever the current filters are. */
-  options: { operations: string[]; collections: string[]; days: number[] };
+  options: { operations: string[]; collections: string[]; users: string[]; days: number[] };
 };
 
 export type MongoAggregationResult = MongoReport & {
@@ -227,6 +248,98 @@ export type MongoDetail = {
   usersCount: number;
   users: MongoNamed[];
   operations: MongoOperation[];
+  /** For a user. */
+  activity?: MongoUserActivity;
+};
+
+export type MongoCount = { name: string; count: number };
+
+/** A collection a user queried, was kept out of or changed. */
+export type MongoTouched = {
+  ns: string;
+  /** Slow queries, their time and their operations. */
+  count: number;
+  totalMs: number;
+  ops: MongoCount[];
+  denied: number;
+  changes: number;
+  lastAt: number;
+};
+
+/** A command a user was refused, with the collections or databases it was for. */
+export type MongoDenied = MongoCount & { lastAt: number; targets: MongoCount[] };
+
+/** A change a user made or tried to make, such as `createIndexes`. */
+export type MongoChange = MongoCount & {
+  target: string;
+  /** The index or the new name. */
+  detail: string;
+  failed: number;
+  /** Why the last failed one did. */
+  error: string;
+  lastAt: number;
+};
+
+/** An address and driver a user connected with. */
+export type MongoOrigin = MongoActionCounts & {
+  client: string;
+  /** Position in the report's `drivers`, or -1. */
+  driver: number;
+  queries: number;
+  lastAt: number;
+};
+
+export type MongoActivityHour = MongoActionCounts & { t: number; queries: number };
+
+export type MongoUserActivity = MongoActionCounts & {
+  active: MongoSpan;
+  failedChanges: number;
+  hourly: MongoActivityHour[];
+  touched: MongoTouched[];
+  deniedCommands: MongoDenied[];
+  changed: MongoChange[];
+  origins: MongoOrigin[];
+};
+
+export type MongoLogKind = "all" | "query" | "login" | "denied" | "change";
+
+/** One thing a user did, or several of the same within a minute. */
+export type MongoLogEntry = {
+  at: number;
+  until: number;
+  count: number;
+  client: string;
+  /** Position in the report's `drivers`, or -1. */
+  driver: number;
+} & (
+  | { kind: "query"; totalMs: number; /** The slowest. */ run: MongoOperation }
+  | {
+      kind: "login" | "failedLogin" | "denied" | "change";
+      /** The command, or why a login failed. */
+      name: string;
+      target: string;
+      detail: string;
+      /** Why a change failed. */
+      error: string;
+      /** The most frequent targets of denied commands, out of `targetCount`. */
+      targets: string[];
+      targetCount: number;
+    }
+);
+
+export type MongoLogQuery = {
+  name: string;
+  kind: MongoLogKind;
+  oldestFirst: boolean;
+  offset: number;
+  limit: number;
+};
+
+/** A page of what a user did in time order; the counts are of everything. */
+export type MongoUserLog = MongoActionCounts & {
+  queries: number;
+  total: number;
+  entries: MongoLogEntry[];
 };
 
 /** `exact` is false when the line is the slowest query of the same shape instead. */

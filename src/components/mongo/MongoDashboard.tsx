@@ -11,6 +11,7 @@ import {
   IndexesView,
   OperationsView,
   QueriesView,
+  UsersView,
 } from "./MongoViews";
 import { MONGO_VIEW_INFO } from "./views";
 
@@ -37,6 +38,9 @@ export default function MongoDashboard() {
         </Match>
         <Match when={view() === "collections"}>
           <CollectionsView />
+        </Match>
+        <Match when={view() === "users"}>
+          <UsersView />
         </Match>
         <Match when={view() === "clients"}>
           <ClientsView />

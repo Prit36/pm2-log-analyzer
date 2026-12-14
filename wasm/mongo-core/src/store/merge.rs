@@ -1,6 +1,6 @@
 //! Merging decoded shards into the coordinator engine.
 
-use super::{Engine, EventGroup, Interner, MAX_EVENT_GROUPS, NONE, entry};
+use super::{Activity, Engine, EventGroup, Interner, MAX_EVENT_GROUPS, NONE, entry};
 use crate::parse::Address;
 
 impl Engine {
@@ -42,12 +42,10 @@ impl Engine {
             hosts.push(id);
         }
         let mut users = Vec::with_capacity(other.users.names.len());
-        for (name, info) in other.users.names.iter().zip(&other.user_info) {
-            let (id, known) = entry(&mut self.users, &mut self.user_info, name);
-            known.logins += info.logins;
-            known.failed_logins += info.failed_logins;
-            if known.db.is_empty() {
-                known.db.clone_from(&info.db);
+        for (name, db) in other.users.names.iter().zip(other.user_dbs) {
+            let (id, known) = entry(&mut self.users, &mut self.user_dbs, name);
+            if known.is_empty() {
+                *known = db;
             }
             users.push(id);
         }
@@ -86,6 +84,18 @@ impl Engine {
         }
         self.samples
             .append(other.samples.lines, &places, &self.rows, &self.shapes);
+
+        let texts = remap(&mut self.texts, &other.texts);
+        let moved = |ids: &[u32], id: u32| ids.get(id as usize).copied().unwrap_or(NONE);
+        self.activities
+            .extend(other.activities.into_iter().map(|activity| Activity {
+                ctx: contexts[activity.ctx as usize],
+                user: moved(&users, activity.user),
+                name: moved(&texts, activity.name),
+                target: moved(&texts, activity.target),
+                detail: moved(&texts, activity.detail),
+                ..activity
+            }));
 
         for (hour, bucket) in other.connection_hours {
             let known = self.connection_hours.entry(hour).or_default();

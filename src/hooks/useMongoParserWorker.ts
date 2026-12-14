@@ -11,9 +11,17 @@ import {
   mongoBenchCounts,
   mongoDetailNative,
   mongoLineNative,
+  mongoUserLogNative,
   reaggregateMongoNative,
 } from "../services/nativeBridge";
-import type { MongoDetail, MongoDetailKind, MongoFilters, MongoLogLine } from "../mongo/types";
+import type {
+  MongoDetail,
+  MongoDetailKind,
+  MongoFilters,
+  MongoLogLine,
+  MongoLogQuery,
+  MongoUserLog,
+} from "../mongo/types";
 
 export type MongoBench = {
   at: string;
@@ -65,6 +73,7 @@ let rejectFn: ((reason: Error) => void) | null = null;
 /** Requests waiting for their answer from the worker, by id. */
 const details = new Map<number, (detail: MongoDetail | null) => void>();
 const lines = new Map<number, (line: MongoLogLine | null) => void>();
+const userLogs = new Map<number, (log: MongoUserLog | null) => void>();
 let nextRequestId = 0;
 
 function handleResultMessage(payload: Extract<MongoWorkerResponse, { type: "RESULT" }>) {
@@ -103,6 +112,9 @@ export function getOrCreateMongoWorker(): Worker {
     } else if (msg.type === "LINE") {
       lines.get(msg.payload.id)?.(msg.payload.line);
       lines.delete(msg.payload.id);
+    } else if (msg.type === "USER_LOG") {
+      userLogs.get(msg.payload.id)?.(msg.payload.log);
+      userLogs.delete(msg.payload.id);
     } else if (msg.type === "ERROR") {
       handleErrorMessage(msg.payload);
     }
@@ -314,6 +326,7 @@ export function resetMongoFilters(): void {
 
 const latestDetail = createLatest<MongoDetail | null>();
 const latestLine = createLatest<MongoLogLine | null>();
+const latestUserLog = createLatest<MongoUserLog | null>();
 
 /** One shape, collection, client, user or index under the current filters. */
 export function fetchMongoDetail(kind: MongoDetailKind, key: string): Promise<MongoDetail | null> {
@@ -344,6 +357,22 @@ export function fetchMongoLine(
       getOrCreateMongoWorker().postMessage({
         type: "LINE",
         payload: { id, kind, index },
+      } satisfies MongoWorkerMessage);
+    });
+  });
+}
+
+/** A page of what one user did under the current filters. */
+export function fetchMongoUserLog(query: MongoLogQuery): Promise<MongoUserLog | null> {
+  return latestUserLog(() => {
+    if (isDesktop() && isNativeMongoActive()) return mongoUserLogNative(query);
+    const id = ++nextRequestId;
+    const { filters } = mongoStore.getState();
+    return new Promise((resolve) => {
+      userLogs.set(id, resolve);
+      getOrCreateMongoWorker().postMessage({
+        type: "USER_LOG",
+        payload: { id, filters, query },
       } satisfies MongoWorkerMessage);
     });
   });

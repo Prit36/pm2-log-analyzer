@@ -7,6 +7,7 @@ import {
   readsPerResult,
   shapeIssues,
   userLabel,
+  userTools,
 } from "./describe";
 import type { MongoAggregationResult, MongoMetrics } from "./types";
 
@@ -157,9 +158,14 @@ export async function exportMongoSpreadsheet(
     await addSheet(book, "Users", result.users, [
       text("User", 24, (row) => userLabel(row.name)),
       text("Login database", 18, (row) => row.db),
-      number("Addresses", 12, (row) => row.clients),
+      text("First activity", 22, (row) => moment(row.active.from)),
+      text("Last activity", 22, (row) => moment(row.active.to)),
+      number("Addresses", 12, (row) => row.clientCount),
+      text("Connected with", 36, (row) => userTools(row).join(", ")),
       number("Logins", 12, (row) => row.logins),
       number("Failed logins", 14, (row) => row.failedLogins),
+      number("Denied commands", 18, (row) => row.denied),
+      number("Changes", 12, (row) => row.changes),
       ...metricColumns,
     ]);
     await addSheet(book, "Server events", result.events, [

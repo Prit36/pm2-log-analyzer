@@ -44,6 +44,10 @@ export class MongoEngine {
     reaggregate(op: string, issue: string, min_duration_ms: number, collection: string, search: string, user: string, client: string, date: string, order: string): string;
     slow_query_count(): number;
     total_lines(): number;
+    /**
+     * What a user did in time order, one page of it, as JSON.
+     */
+    user_log(op: string, issue: string, min_duration_ms: number, collection: string, search: string, user: string, client: string, date: string, name: string, kind: string, oldest_first: boolean, offset: number, limit: number): string;
 }
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
@@ -64,6 +68,7 @@ export interface InitOutput {
     readonly mongoengine_reaggregate: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number) => [number, number];
     readonly mongoengine_slow_query_count: (a: number) => number;
     readonly mongoengine_total_lines: (a: number) => number;
+    readonly mongoengine_user_log: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number, u: number, v: number, w: number) => [number, number];
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;

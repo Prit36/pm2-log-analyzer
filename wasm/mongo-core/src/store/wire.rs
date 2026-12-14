@@ -1,12 +1,13 @@
 //! Shard wire format: how a browser shard worker hands its engine to the coordinator.
 
 use super::{
-    ConnectionHour, Context, Driver, Engine, EventGroup, Host, Interner, Row, ShapeEntry, User,
+    Activity, ConnectionHour, Context, Driver, Engine, EventGroup, Host, Interner, Row, ShapeEntry,
 };
 use crate::fingerprint::{MongoOp, Shape};
+use crate::parse::ActionKind;
 use std::hash::Hash;
 
-const MAGIC: &[u8; 6] = b"MGSH\x04\0";
+const MAGIC: &[u8; 6] = b"MGSH\x05\0";
 const TRUNCATED: &str = "truncated MongoDB shard";
 
 /// A value that writes itself to the wire and reads itself back, in field order.
@@ -69,7 +70,7 @@ wire_struct! {
     Context { user, host, port, driver }
     Driver { name, version, platform, os, app }
     Host { opened, logins, failed_logins }
-    User { db, logins, failed_logins }
+    Activity { time_ms, ctx, user, kind, name, target, detail }
     ConnectionHour { opened, closed, peak }
 }
 
@@ -88,6 +89,15 @@ impl Wire for MongoOp {
     }
     fn read(reader: &mut Reader) -> Option<Self> {
         u8::read(reader).map(MongoOp::from_u8)
+    }
+}
+
+impl Wire for ActionKind {
+    fn write(&self, out: &mut Vec<u8>) {
+        out.push(*self as u8);
+    }
+    fn read(reader: &mut Reader) -> Option<Self> {
+        u8::read(reader).map(ActionKind::from_u8)
     }
 }
 
@@ -215,11 +225,13 @@ impl Engine {
         self.hosts.write(&mut out);
         self.users.write(&mut out);
         self.contexts.write(&mut out);
+        self.texts.write(&mut out);
         self.shapes.write(&mut out);
         self.context_info.write(&mut out);
         self.host_info.write(&mut out);
-        self.user_info.write(&mut out);
+        self.user_dbs.write(&mut out);
         self.drivers.write(&mut out);
+        self.activities.write(&mut out);
         write_map(&mut out, &self.connection_hours);
         self.events.write(&mut out);
         (self.samples.lines.len() as u32).write(&mut out);
@@ -246,11 +258,13 @@ impl Engine {
             hosts: Wire::read(reader)?,
             users: Wire::read(reader)?,
             contexts: Wire::read(reader)?,
+            texts: Wire::read(reader)?,
             shapes: Wire::read(reader)?,
             context_info: Wire::read(reader)?,
             host_info: Wire::read(reader)?,
-            user_info: Wire::read(reader)?,
+            user_dbs: Wire::read(reader)?,
             drivers: Wire::read(reader)?,
+            activities: Wire::read(reader)?,
             connection_hours: read_map(reader)?,
             events: Wire::read(reader)?,
             ..Engine::default()

@@ -1,5 +1,5 @@
 /** The rows behind each view's table, shared with the drawer that steps through them. */
-import { createRoot } from "solid-js";
+import { createRoot, Show } from "solid-js";
 import {
   clientLabel,
   collectionLabel,
@@ -10,6 +10,7 @@ import {
   shapeIssues,
   shapeText,
   userLabel,
+  userTools,
 } from "../../mongo/describe";
 import type {
   MongoClient,
@@ -21,6 +22,7 @@ import type {
   MongoUser,
 } from "../../mongo/types";
 import { mongoState } from "../../store/mongoStore";
+import { formatClock, formatDay } from "../../utils/dateTime";
 import { formatBytes, formatDuration, formatMs, formatNum, formatRatio } from "../../utils/format";
 import { share } from "../charts/kit";
 import { BarCell, createSortedRows, shared, type Column } from "../ui/DataTable";
@@ -293,32 +295,9 @@ export const collectionColumns: Column<MongoCollection>[] = [
   readsColumn(),
 ];
 
-// Clients and users
+// Clients
 
 const clientSource = () => mongoState.result?.clients ?? EMPTY;
-
-const loginColumns: Column<MongoClient | MongoUser>[] = [
-  {
-    id: "logins",
-    label: "Logins",
-    width: "72px",
-    align: "right",
-    sort: (row) => row.logins,
-    render: (row) => formatNum(row.logins),
-  },
-  {
-    id: "failedLogins",
-    label: "Failed logins",
-    width: "96px",
-    align: "right",
-    sort: (row) => row.failedLogins,
-    render: (row) => (
-      <span class={row.failedLogins > 0 ? "text-rose-600 dark:text-rose-400" : muted}>
-        {formatNum(row.failedLogins)}
-      </span>
-    ),
-  },
-];
 
 export const clientColumns: Column<MongoClient>[] = [
   {
@@ -351,10 +330,73 @@ export const clientColumns: Column<MongoClient>[] = [
     sort: (row) => row.opened,
     render: (row) => formatNum(row.opened),
   },
-  ...loginColumns,
+  {
+    id: "logins",
+    label: "Logins",
+    width: "72px",
+    align: "right",
+    sort: (row) => row.logins,
+    render: (row) => formatNum(row.logins),
+  },
+  {
+    id: "failedLogins",
+    label: "Failed logins",
+    width: "96px",
+    align: "right",
+    sort: (row) => row.failedLogins,
+    render: (row) => (
+      <span class={row.failedLogins > 0 ? "text-rose-600 dark:text-rose-400" : muted}>
+        {formatNum(row.failedLogins)}
+      </span>
+    ),
+  },
 ];
 
+// Users
+
 const userSource = () => mongoState.result?.users ?? EMPTY;
+
+/** A time of day over its date. */
+function momentColumn(id: "from" | "to", label: string): Column<MongoUser> {
+  return {
+    id,
+    label,
+    width: "96px",
+    sort: (row) => row.active[id],
+    render: (row) => (
+      <Show when={row.active[id] > 0} fallback="—">
+        <span class="flex flex-col gap-0.5">
+          <span class={strong}>{formatClock(row.active[id])}</span>
+          <span class={`text-xs ${muted}`}>{formatDay(row.active[id])}</span>
+        </span>
+      </Show>
+    ),
+  };
+}
+
+/** When a user was active, on the time axis all rows share; square roots keep quiet times seen. */
+function ActivityStrip(props: { values: number[] }) {
+  const path = () => {
+    const largest = Math.sqrt(Math.max(1, ...props.values));
+    return props.values
+      .map((value, i) => {
+        const height = value > 0 ? Math.max(2, (Math.sqrt(value) / largest) * 24) : 0;
+        return height > 0 ? `M${i + 0.1} 24v${-height.toFixed(1)}h0.8v${height.toFixed(1)}z` : "";
+      })
+      .join("");
+  };
+  return (
+    <svg
+      viewBox={`0 0 ${props.values.length} 25`}
+      preserveAspectRatio="none"
+      class="h-[25px] w-full"
+      aria-hidden="true"
+    >
+      <path d={`M0 24h${props.values.length}v1H0z`} class="fill-slate-200 dark:fill-slate-700/80" />
+      <path d={path()} class="fill-emerald-500 dark:fill-emerald-400/90" />
+    </svg>
+  );
+}
 
 export const userColumns: Column<MongoUser>[] = [
   {
@@ -363,24 +405,74 @@ export const userColumns: Column<MongoUser>[] = [
     width: "minmax(0,1fr)",
     sort: (row) => row.name,
     render: (row) => (
-      <span class="flex items-baseline gap-2">
-        <span class={`truncate ${row.name ? strong : muted}`}>{userLabel(row.name)}</span>
-        <span class={`text-[11px] ${muted}`}>{row.db}</span>
+      <span class="flex flex-col gap-1">
+        <span class="flex items-baseline gap-2">
+          <span class={`truncate ${row.name ? strong : muted}`}>{userLabel(row.name)}</span>
+          <span class={`text-[11px] ${muted}`}>{row.db}</span>
+        </span>
+        <span
+          class={`truncate text-xs ${muted}`}
+          title={[...row.clients, ...userTools(row)].join("\n")}
+        >
+          {[
+            row.clientCount > 1 ? `${formatNum(row.clientCount)} addresses` : row.clients[0],
+            userTools(row).join(", "),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </span>
       </span>
     ),
   },
-  runsColumn("Slow queries", "92px"),
-  timeColumn(userSource),
-  msColumn("p95Ms", "p95"),
   {
-    id: "clients",
-    label: "Addresses",
-    width: "80px",
-    align: "right",
-    sort: (row) => row.clients,
-    render: (row) => formatNum(row.clients),
+    id: "trend",
+    label: "Activity",
+    width: "minmax(0,0.5fr)",
+    render: (row) => <ActivityStrip values={row.trend} />,
   },
-  ...loginColumns,
+  momentColumn("from", "First activity"),
+  momentColumn("to", "Last activity"),
+  runsColumn("Slow queries", "88px"),
+  { ...timeColumn(userSource), width: "130px" },
+  {
+    id: "changes",
+    label: "Changes",
+    width: "64px",
+    align: "right",
+    sort: (row) => row.changes,
+    render: (row) => (
+      <span class={row.changes > 0 ? undefined : muted}>{formatNum(row.changes)}</span>
+    ),
+  },
+  {
+    id: "denied",
+    label: "Denied",
+    width: "64px",
+    align: "right",
+    sort: (row) => row.denied,
+    render: (row) => (
+      <span class={row.denied > 0 ? "text-amber-700 dark:text-amber-400" : muted}>
+        {formatNum(row.denied)}
+      </span>
+    ),
+  },
+  {
+    id: "logins",
+    label: "Logins",
+    width: "72px",
+    align: "right",
+    sort: (row) => row.logins,
+    render: (row) => (
+      <span class="flex flex-col gap-0.5">
+        <span>{formatNum(row.logins)}</span>
+        <Show when={row.failedLogins > 0}>
+          <span class="text-xs text-rose-600 dark:text-rose-400">
+            {formatNum(row.failedLogins)} failed
+          </span>
+        </Show>
+      </span>
+    ),
+  },
 ];
 
 export const tables = createRoot(() => {

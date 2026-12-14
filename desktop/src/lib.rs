@@ -118,6 +118,17 @@ pub struct MongoFilterOptions {
     pub order: String,
 }
 
+/// Which page of a user's activity to list.
+#[derive(serde::Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+struct MongoLogQuery {
+    name: String,
+    kind: String,
+    oldest_first: bool,
+    offset: u32,
+    limit: u32,
+}
+
 #[derive(serde::Serialize, Clone, Debug)]
 pub struct MongoParseResult {
     pub payload: Option<PayloadRef>,
@@ -2619,6 +2630,31 @@ fn mongo_detail(
         &options.date,
         &kind,
         &key,
+    ))
+}
+
+/// A page of what one user did within the filters, as JSON.
+fn mongo_user_log(
+    options: MongoFilterOptions,
+    query: MongoLogQuery,
+    app: AppHandle,
+) -> Result<String, String> {
+    let lock = app.state().mongo.lock().unwrap();
+    let engine = lock.engine.as_ref().ok_or("MongoDB engine is not initialized")?;
+    Ok(engine.user_log(
+        &options.operation,
+        &options.issue,
+        options.min_duration_ms,
+        &options.collection,
+        &options.search,
+        &options.user,
+        &options.client,
+        &options.date,
+        &query.name,
+        &query.kind,
+        query.oldest_first,
+        query.offset,
+        query.limit,
     ))
 }
 

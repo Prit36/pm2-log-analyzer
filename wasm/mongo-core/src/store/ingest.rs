@@ -1,6 +1,8 @@
 //! Shard ingest: byte windows, carry handling, and line acceptance.
 
-use super::{Driver, Engine, EventGroup, INGEST_CAP, MAX_EVENT_GROUPS, Row, ShapeEntry};
+use super::{
+    Activity, Driver, Engine, EventGroup, INGEST_CAP, MAX_EVENT_GROUPS, NONE, Row, ShapeEntry,
+};
 
 use memchr::memchr;
 use rapidhash::v3::rapidhash_v3;
@@ -8,7 +10,8 @@ use rapidhash::v3::rapidhash_v3;
 use crate::fingerprint::{MongoOp, describe, detect_op};
 use crate::json::{members, text};
 use crate::parse::{
-    ClientMetadata, Event, Head, Login, ParsedLine, SlowQuery, parse_event, parse_line,
+    Action, ActionKind, ClientMetadata, Event, Head, Login, ParsedLine, SlowQuery, parse_event,
+    parse_line,
 };
 
 const HOUR_MS: i64 = 3_600_000;
@@ -178,6 +181,7 @@ impl Engine {
             } => self.accept_connection(epoch_ms, remote, opened, open_now),
             ParsedLine::Login(login) => self.accept_login(login),
             ParsedLine::ClientMetadata(metadata) => self.accept_client_metadata(metadata),
+            ParsedLine::Action(action) => self.accept_action(action),
             ParsedLine::Other => {}
         }
         if let Some(event) = parse_event(&head, line) {
@@ -299,19 +303,40 @@ impl Engine {
         if login.user.is_empty() {
             return;
         }
-        let (user, user_info) = self.user(login.user);
-        if login.succeeded {
-            user_info.logins += 1;
-        } else {
-            user_info.failed_logins += 1;
+        let (user, db) = self.user(login.user);
+        if db.is_empty() {
+            *db = login.db.to_string();
         }
-        if user_info.db.is_empty() {
-            user_info.db = login.db.to_string();
-        }
-        let context = self.connection(login.ctx, host, login.remote).1;
+        let (ctx, context) = self.connection(login.ctx, host, login.remote);
         if login.succeeded {
             context.user = user;
         }
+        self.activities.push(Activity {
+            time_ms: login.epoch_ms,
+            ctx,
+            user,
+            kind: if login.succeeded {
+                ActionKind::Login
+            } else {
+                ActionKind::FailedLogin
+            },
+            name: self.texts.intern(login.error),
+            target: NONE,
+            detail: NONE,
+        });
+    }
+
+    fn accept_action(&mut self, action: Action) {
+        let ctx = self.context(action.ctx).0;
+        self.activities.push(Activity {
+            time_ms: action.epoch_ms,
+            ctx,
+            user: NONE,
+            kind: action.kind,
+            name: self.texts.intern(action.name),
+            target: self.texts.intern(&action.target),
+            detail: self.texts.intern(&action.detail),
+        });
     }
 
     fn accept_client_metadata(&mut self, metadata: ClientMetadata) {

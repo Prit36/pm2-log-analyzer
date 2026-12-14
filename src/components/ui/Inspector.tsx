@@ -32,8 +32,8 @@ export function Inspector(props: {
   /** What a row is, such as "Endpoint". */
   noun: string;
   position?: InspectorPosition | undefined;
-  /** How many drawers deep this one is, where they nest; going deeper or back starts it at the top. */
-  depth?: number;
+  /** The page shown, where a drawer has several; another one starts at the top. */
+  page?: string;
   onBack?: (() => void) | undefined;
   onClose: () => void;
   title: JSX.Element;
@@ -42,7 +42,7 @@ export function Inspector(props: {
   const lower = () => props.noun.toLowerCase();
   let body: HTMLDivElement | undefined;
   createEffect(
-    () => props.depth,
+    () => props.page,
     () => {
       if (body) body.scrollTop = 0;
     },
@@ -150,14 +150,14 @@ export function InspectorStats(props: { items: InspectorStat[] }) {
           : "sm:grid-cols-4",
       )}
     >
-      <For each={props.items}>
+      <For each={props.items} keyed={false}>
         {(tile) => (
           <div class="min-w-0 bg-white px-3 py-2.5 dark:bg-slate-900">
             <div class="flex items-center justify-between gap-2">
               <dt class="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                {tile.label}
+                {tile().label}
               </dt>
-              <Show when={tile.rank}>
+              <Show when={tile().rank}>
                 {(rank) => (
                   <span
                     title={rank().title}
@@ -171,13 +171,13 @@ export function InspectorStats(props: { items: InspectorStat[] }) {
             <dd
               class={cn(
                 "mt-1 truncate font-mono-data text-lg font-semibold text-slate-900 tabular-nums dark:text-white",
-                tile.tone,
+                tile().tone,
               )}
             >
-              {tile.value}
+              {tile().value}
             </dd>
             <dd class="truncate text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
-              {tile.sub}
+              {tile().sub}
             </dd>
           </div>
         )}

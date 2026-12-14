@@ -222,6 +222,71 @@ export class MongoEngine {
         const ret = wasm.mongoengine_total_lines(this.__wbg_ptr);
         return ret >>> 0;
     }
+    /**
+     * What a user did in time order, one page of it, as JSON.
+     * @param {string} op
+     * @param {string} issue
+     * @param {number} min_duration_ms
+     * @param {string} collection
+     * @param {string} search
+     * @param {string} user
+     * @param {string} client
+     * @param {string} date
+     * @param {string} name
+     * @param {string} kind
+     * @param {boolean} oldest_first
+     * @param {number} offset
+     * @param {number} limit
+     * @returns {string}
+     */
+    user_log(op, issue, min_duration_ms, collection, search, user, client, date, name, kind, oldest_first, offset, limit) {
+        let deferred14_0;
+        let deferred14_1;
+        try {
+            const val10 = +min_duration_ms;
+            const val11 = +oldest_first;
+            const val12 = +offset;
+            const val13 = +limit;
+            let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8;
+            try {
+                ptr0 = passStringToWasm0(op, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(issue, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+                ptr2 = passStringToWasm0(collection, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len2 = WASM_VECTOR_LEN;
+                ptr3 = passStringToWasm0(search, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len3 = WASM_VECTOR_LEN;
+                ptr4 = passStringToWasm0(user, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len4 = WASM_VECTOR_LEN;
+                ptr5 = passStringToWasm0(client, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len5 = WASM_VECTOR_LEN;
+                ptr6 = passStringToWasm0(date, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len6 = WASM_VECTOR_LEN;
+                ptr7 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len7 = WASM_VECTOR_LEN;
+                ptr8 = passStringToWasm0(kind, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len8 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr8) { wasm.__wbindgen_free(ptr8, len8 * 1, 1); }
+                if (ptr7) { wasm.__wbindgen_free(ptr7, len7 * 1, 1); }
+                if (ptr6) { wasm.__wbindgen_free(ptr6, len6 * 1, 1); }
+                if (ptr5) { wasm.__wbindgen_free(ptr5, len5 * 1, 1); }
+                if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 1, 1); }
+                if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+                if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            const ret = wasm.mongoengine_user_log(this.__wbg_ptr, ptr0, len0, ptr1, len1, val10, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8, val11, val12, val13);
+            deferred14_0 = ret[0];
+            deferred14_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred14_0, deferred14_1, 1);
+        }
+    }
 }
 if (Symbol.dispose) MongoEngine.prototype[Symbol.dispose] = MongoEngine.prototype.free;
 function __wbg_get_imports() {

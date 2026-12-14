@@ -46,6 +46,7 @@ import {
   inspectorCardClass,
   InspectorStats,
   PercentileStrip,
+  type InspectorStat,
 } from "../ui/Inspector";
 import { DetailRow } from "../ui/primitives";
 import { Tag } from "../ui/Tag";
@@ -57,10 +58,42 @@ const { drill } = mongoStore.getState();
 const bar = MODE_THEME.mongo.bar;
 const codeClass =
   "overflow-auto px-3.5 pb-3 font-mono-data text-[12px] leading-5 text-slate-700 dark:text-slate-300";
-const valueClass =
+export const valueClass =
   "shrink-0 text-right font-mono-data text-[12px] font-medium text-slate-900 tabular-nums dark:text-slate-100";
 
 export const findShape = (id: string) => mongoState.result?.shapes.find((shape) => shape.id === id);
+
+/** The numbers every row of queries has. */
+export function statsFor(m: MongoMetrics): InspectorStat[] {
+  const total = mongoState.result?.summary;
+  return [
+    {
+      label: "Runs",
+      value: formatNum(m.count),
+      sub: `${share(m.count, total?.count ?? 0)} of all`,
+    },
+    {
+      label: "Total time",
+      value: formatDuration(m.totalMs),
+      sub: `${share(m.totalMs, total?.totalMs ?? 0)} of all`,
+    },
+    { label: "p95", value: formatMs(m.p95Ms), sub: `p50 ${formatMs(m.p50Ms)}` },
+    {
+      label: "Read per result",
+      value: formatReads(m),
+      sub: `${formatCompact(m.docs)} documents`,
+      tone: readsPerResult(m) >= 100 ? "text-amber-600 dark:text-amber-400" : undefined,
+    },
+  ];
+}
+
+export function Note(props: { text: string }) {
+  return (
+    <div class={inspectorCardClass}>
+      <ChartEmpty height={240}>{props.text}</ChartEmpty>
+    </div>
+  );
+}
 
 const topMeta = (shown: number, count: number) =>
   shown < count ? `top ${formatNum(shown)} of ${formatNum(count)}` : formatNum(count);

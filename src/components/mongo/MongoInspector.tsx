@@ -1,26 +1,11 @@
 import { createMemo, isPending, Loading, Match, Show, Switch } from "solid-js";
 import Filter from "@lucide/solid/icons/funnel";
 import { fetchMongoDetail, filterMongo } from "../../hooks/useMongoParserWorker";
-import {
-  clientLabel,
-  collectionLabel,
-  formatReads,
-  indexLabel,
-  readsPerResult,
-  userLabel,
-} from "../../mongo/describe";
-import type { MongoDetailKind, MongoFilters, MongoMetrics } from "../../mongo/types";
+import { clientLabel, collectionLabel, indexLabel, userLabel } from "../../mongo/describe";
+import type { MongoDetailKind, MongoFilters } from "../../mongo/types";
 import { mongoState, mongoStore, type MongoSelection } from "../../store/mongoStore";
 import { cn } from "../../utils/cn";
-import { formatCompact, formatDuration, formatMs, formatNum } from "../../utils/format";
-import { ChartEmpty, share } from "../charts/kit";
-import {
-  Inspector,
-  inspectorCardClass,
-  InspectorStats,
-  type InspectorPosition,
-  type InspectorStat,
-} from "../ui/Inspector";
+import { Inspector, InspectorStats, type InspectorPosition } from "../ui/Inspector";
 import { Presence } from "../ui/Presence";
 import { MongoTimeline } from "./MongoCharts";
 import { eventRows, SeverityTag } from "./MongoEvents";
@@ -29,16 +14,19 @@ import {
   DurationCard,
   EventBody,
   findShape,
+  Note,
   OperationBody,
   PlansCard,
   RankedCard,
   RunsCard,
   ShapeCard,
   ShapesCard,
+  statsFor,
   SuggestionBody,
   TimeSplit,
 } from "./MongoInspectorCards";
 import { OpTag } from "./MongoTags";
+import { findUser, UserBody, UserTabs, userTab } from "./MongoUser";
 import { indexKey, suggestionKey, tables } from "./tables";
 
 const { select, drill, drawerBack } = mongoStore.getState();
@@ -110,7 +98,7 @@ function Drawer(props: { selection: MongoSelection; depth: number }) {
     <Inspector
       noun={NOUNS[props.selection.kind]}
       position={position()}
-      depth={props.depth}
+      page={`${props.depth} ${props.selection.kind === "user" ? userTab(props.selection.key) : ""}`}
       onBack={nested() ? drawerBack : undefined}
       onClose={() => select(null)}
       title={<Title selection={props.selection} />}
@@ -123,7 +111,7 @@ function Drawer(props: { selection: MongoSelection; depth: number }) {
 const findEvent = (key: string) =>
   mongoState.result?.events.find((event) => String(event.index) === key);
 
-type TitleParts = { op?: string; severity?: string; ns?: string; text?: string };
+type TitleParts = { op?: string; severity?: string; ns?: string; text?: string; db?: string };
 
 function titleParts(s: MongoSelection): TitleParts {
   switch (s.kind) {
@@ -138,7 +126,7 @@ function titleParts(s: MongoSelection): TitleParts {
     case "client":
       return { text: clientLabel(s.key) };
     case "user":
-      return { text: userLabel(s.key) };
+      return { text: userLabel(s.key), db: findUser(s.key)?.db ?? "" };
     case "event": {
       const event = findEvent(s.key);
       return { severity: event?.severity ?? "", text: event?.message ?? "" };
@@ -157,46 +145,54 @@ const titleClass =
 function Title(props: { selection: MongoSelection }) {
   const parts = createMemo(() => titleParts(props.selection));
   return (
-    <div class="flex items-start gap-2">
-      <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
-        <Show when={parts().op}>{(op) => <OpTag op={op()} />}</Show>
-        <Show when={parts().severity}>{(severity) => <SeverityTag severity={severity()} />}</Show>
-        <Show when={parts().ns}>
-          {(ns) => (
-            <button
-              type="button"
-              title={`Open ${ns()}`}
-              onClick={() => drill({ kind: "collection", key: ns() })}
-              class={cn(titleClass, "text-left hover:underline")}
+    <>
+      <div class={cn("flex items-start gap-2", props.selection.kind === "user" && "min-h-7")}>
+        <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
+          <Show when={parts().op}>{(op) => <OpTag op={op()} />}</Show>
+          <Show when={parts().severity}>{(severity) => <SeverityTag severity={severity()} />}</Show>
+          <Show when={parts().ns}>
+            {(ns) => (
+              <button
+                type="button"
+                title={`Open ${ns()}`}
+                onClick={() => drill({ kind: "collection", key: ns() })}
+                class={cn(titleClass, "text-left hover:underline")}
+              >
+                {collectionLabel(ns())}
+              </button>
+            )}
+          </Show>
+          <Show when={parts().text}>
+            <h2
+              class={
+                parts().ns
+                  ? "w-full font-mono-data text-[13px] leading-5 break-words text-slate-600 dark:text-slate-300"
+                  : cn(titleClass, "break-words")
+              }
             >
-              {collectionLabel(ns())}
-            </button>
-          )}
-        </Show>
-        <Show when={parts().text}>
-          <h2
-            class={
-              parts().ns
-                ? "w-full font-mono-data text-[13px] leading-5 break-words text-slate-600 dark:text-slate-300"
-                : cn(titleClass, "break-words")
-            }
-          >
-            {parts().text}
-          </h2>
-        </Show>
+              {parts().text}
+            </h2>
+          </Show>
+          <Show when={parts().db}>
+            <span class="text-xs text-slate-500 dark:text-slate-400">{parts().db}</span>
+          </Show>
+        </div>
+        <Switch>
+          <Match when={props.selection.kind === "collection"}>
+            <FilterButton field="collection" value={props.selection.key} />
+          </Match>
+          <Match when={props.selection.kind === "client" && props.selection.key}>
+            <FilterButton field="client" value={props.selection.key} />
+          </Match>
+          <Match when={props.selection.kind === "user" && props.selection.key}>
+            <FilterButton field="user" value={props.selection.key} />
+          </Match>
+        </Switch>
       </div>
-      <Switch>
-        <Match when={props.selection.kind === "collection"}>
-          <FilterButton field="collection" value={props.selection.key} />
-        </Match>
-        <Match when={props.selection.kind === "client" && props.selection.key}>
-          <FilterButton field="client" value={props.selection.key} />
-        </Match>
-        <Match when={props.selection.kind === "user" && props.selection.key}>
-          <FilterButton field="user" value={props.selection.key} />
-        </Match>
-      </Switch>
-    </div>
+      <Show when={props.selection.kind === "user"}>
+        <UserTabs name={props.selection.key} />
+      </Show>
+    </>
   );
 }
 
@@ -218,7 +214,7 @@ function FilterButton(props: { field: "collection" | "client" | "user"; value: s
   );
 }
 
-const DETAIL_KINDS: MongoDetailKind[] = ["shape", "collection", "client", "user", "index"];
+const DETAIL_KINDS: MongoDetailKind[] = ["shape", "collection", "client", "index"];
 
 function Body(props: { selection: MongoSelection }) {
   const operation = () =>
@@ -232,41 +228,13 @@ function Body(props: { selection: MongoSelection }) {
       <Match when={operation()}>{(row) => <OperationBody operation={row()} />}</Match>
       <Match when={suggestion()}>{(row) => <SuggestionBody suggestion={row()} />}</Match>
       <Match when={event()}>{(row) => <EventBody event={row()} />}</Match>
+      <Match when={props.selection.kind === "user" && props.selection}>
+        {(user) => <UserBody selection={user()} />}
+      </Match>
       <Match when={DETAIL_KINDS.find((kind) => kind === props.selection.kind)}>
         {(kind) => <DetailBody kind={kind()} key={props.selection.key} />}
       </Match>
     </Switch>
-  );
-}
-
-function statsFor(m: MongoMetrics): InspectorStat[] {
-  const total = mongoState.result?.summary;
-  return [
-    {
-      label: "Runs",
-      value: formatNum(m.count),
-      sub: `${share(m.count, total?.count ?? 0)} of all`,
-    },
-    {
-      label: "Total time",
-      value: formatDuration(m.totalMs),
-      sub: `${share(m.totalMs, total?.totalMs ?? 0)} of all`,
-    },
-    { label: "p95", value: formatMs(m.p95Ms), sub: `p50 ${formatMs(m.p50Ms)}` },
-    {
-      label: "Read per result",
-      value: formatReads(m),
-      sub: `${formatCompact(m.docs)} documents`,
-      tone: readsPerResult(m) >= 100 ? "text-amber-600 dark:text-amber-400" : undefined,
-    },
-  ];
-}
-
-function Note(props: { text: string }) {
-  return (
-    <div class={inspectorCardClass}>
-      <ChartEmpty height={240}>{props.text}</ChartEmpty>
-    </div>
   );
 }
 
@@ -300,7 +268,7 @@ function DetailBody(props: { kind: MongoDetailKind; key: string }) {
                 shapes={d().shapes}
                 count={d().shapesCount}
                 of={d().summary}
-                withCollection={props.kind === "client" || props.kind === "user"}
+                withCollection={props.kind === "client"}
               />
             </Show>
             <MongoTimeline hourly={d().hourly} daily={d().daily} height={160} />
@@ -312,7 +280,7 @@ function DetailBody(props: { kind: MongoDetailKind; key: string }) {
             <Show when={props.kind === "shape" || props.kind === "collection"}>
               <PlansCard plans={d().plans} count={d().plansCount} of={d().summary} />
             </Show>
-            <Show when={props.kind === "client" || props.kind === "user"}>
+            <Show when={props.kind === "client"}>
               <RankedCard
                 title="Collections"
                 rows={d().collections}
@@ -332,16 +300,14 @@ function DetailBody(props: { kind: MongoDetailKind; key: string }) {
                 kind="client"
               />
             </Show>
-            <Show when={props.kind !== "user"}>
-              <RankedCard
-                title="Users"
-                rows={d().users}
-                count={d().usersCount}
-                of={d().summary}
-                label={userLabel}
-                kind="user"
-              />
-            </Show>
+            <RankedCard
+              title="Users"
+              rows={d().users}
+              count={d().usersCount}
+              of={d().summary}
+              label={userLabel}
+              kind="user"
+            />
             <RunsCard operations={d().operations} />
           </div>
         )}

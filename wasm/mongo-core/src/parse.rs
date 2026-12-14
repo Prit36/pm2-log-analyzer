@@ -3,6 +3,7 @@
 use crate::json::{member, members, number, scan_balanced, text};
 use memchr::memmem::{self, Finder};
 use simd_core::find_any;
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::sync::LazyLock;
 
@@ -64,11 +65,53 @@ pub struct ClientMetadata<'a> {
 
 /// A login attempt.
 pub struct Login<'a> {
+    pub epoch_ms: i64,
     pub ctx: &'a str,
     pub user: &'a str,
     pub db: &'a str,
     pub remote: Address<'a>,
     pub succeeded: bool,
+    /// Why it failed, such as `AuthenticationFailed`.
+    pub error: &'a str,
+}
+
+/// What a client did, apart from its slow queries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ActionKind {
+    Login,
+    FailedLogin,
+    /// A command the user has no right to run.
+    Denied,
+    /// A change to collections or indexes.
+    Change,
+    /// The connection's last change did not go through.
+    ChangeFailed,
+}
+
+impl ActionKind {
+    pub fn from_u8(value: u8) -> Self {
+        match value {
+            0 => Self::Login,
+            1 => Self::FailedLogin,
+            2 => Self::Denied,
+            3 => Self::Change,
+            _ => Self::ChangeFailed,
+        }
+    }
+}
+
+/// A denied command, a change, or the failure of one.
+pub struct Action<'a> {
+    pub epoch_ms: i64,
+    pub ctx: &'a str,
+    pub kind: ActionKind,
+    /// The command, or what went wrong with it.
+    pub name: &'a str,
+    /// A namespace, or a database where the command names no collection.
+    pub target: Cow<'a, str>,
+    /// The index or the new name.
+    pub detail: Cow<'a, str>,
 }
 
 /// A warning, an error, or an informational line about something that failed.
@@ -94,6 +137,7 @@ pub enum ParsedLine<'a> {
     },
     Login(Login<'a>),
     ClientMetadata(ClientMetadata<'a>),
+    Action(Action<'a>),
     Other,
 }
 
@@ -506,13 +550,116 @@ fn parse_login<'a>(head: &Head<'a>, line: &'a [u8], succeeded: bool) -> Login<'a
         "" => find_str(line, other),
         found => found,
     };
+    let error = if succeeded {
+        ""
+    } else {
+        find_str(line, b"\"error\":\"")
+    };
     Login {
+        epoch_ms: head.epoch_ms(),
         ctx: as_str(head.ctx),
         user: either(b"\"user\":\"", b"\"principalName\":\""),
         db: either(b"\"db\":\"", b"\"authenticationDatabase\":\""),
         remote: address_of(either(b"\"client\":\"", b"\"remote\":\"")),
         succeeded,
+        error: error.split(':').next().unwrap_or(""),
     }
+}
+
+/// `database.collection`, or the database alone.
+fn namespace_of<'a>(database: &'a str, collection: &str) -> Cow<'a, str> {
+    if collection.is_empty() {
+        return database.into();
+    }
+    format!("{database}.{collection}").into()
+}
+
+/// The command a user was refused, from
+/// `not authorized on DATABASE to execute command { COMMAND: "COLLECTION", …`.
+fn parse_denied(line: &[u8]) -> Option<(&str, Cow<'_, str>)> {
+    let error = &line[memmem::find(line, b"not authorized on ")? + 18..];
+    let end = memmem::find(error, b" to execute command { ")?;
+    let command = &error[end + 22..];
+    let name = command.split(|&byte| byte == b':').next()?;
+    // The quotes are escaped, because the command is part of a string.
+    let collection = command[name.len()..]
+        .strip_prefix(b": \\\"")
+        .and_then(|value| value.split(|&byte| byte == b'\\').next())
+        .unwrap_or_default();
+    let target = namespace_of(as_str(&error[..end]), as_str(collection));
+    Some((as_str(name), target))
+}
+
+/// A command a client was refused, or a change it made to collections or indexes. `None`
+/// for anything else, and for what the server does on its own.
+fn parse_action<'a>(head: &Head<'a>, line: &'a [u8], message: &str) -> Option<Action<'a>> {
+    if !head.ctx.starts_with(b"conn") {
+        return None;
+    }
+    let field = |name: &[u8]| find_str(line, name);
+    let none = || Cow::Borrowed("");
+    let namespace = || Cow::Borrowed(field(b"\"namespace\":\""));
+    let change = |name, target, detail| Some((ActionKind::Change, name, target, detail));
+    let (kind, name, target, detail) = match message {
+        "Checking authorization failed" => {
+            let (name, target) = parse_denied(line)?;
+            Some((ActionKind::Denied, name, target, none()))
+        }
+        "Index build: registering" => {
+            let first = field(b"\"firstIndex\":{\"name\":\"");
+            let indexes = match find_number(line, b"\"indexes\":") {
+                Some(count) if count > 1 => format!("{first} +{}", count - 1).into(),
+                _ => first.into(),
+            };
+            change("createIndexes", namespace(), indexes)
+        }
+        // Indexes of a collection without documents are built at once, without registering.
+        "Index build: done building" => match field(b"\"index\":\"") {
+            "_id_" => None,
+            index => change("createIndexes", namespace(), index.into()),
+        },
+        "Index build: failed" => {
+            let error = field(b"\"codeName\":\"");
+            Some((ActionKind::ChangeFailed, error, none(), none()))
+        }
+        "CMD: dropIndexes" => {
+            let indexes = field(b"\"indexes\":\"");
+            change("dropIndexes", namespace(), indexes.into())
+        }
+        "Index not found during dropIndexes, skipping" => {
+            let index = field(b"\"indexName\":\"");
+            Some((
+                ActionKind::ChangeFailed,
+                "IndexNotFound",
+                none(),
+                index.into(),
+            ))
+        }
+        "createCollection" => change("create", namespace(), none()),
+        "CMD: drop" => change("drop", namespace(), none()),
+        "dropDatabase - starting" => {
+            let database = field(b"\"db\":\"");
+            change("dropDatabase", database.into(), none())
+        }
+        "renameCollectionForCommand" => change(
+            "renameCollection",
+            field(b"\"sourceNamespace\":\"").into(),
+            field(b"\"targetNamespace\":\"").into(),
+        ),
+        _ => None,
+    }?;
+    // `$out` and the like write to collections of their own first.
+    if target.contains(".tmp.") {
+        return None;
+    }
+    Some(Action {
+        epoch_ms: head.epoch_ms(),
+        ctx: as_str(head.ctx),
+        kind,
+        name,
+        target,
+        detail,
+    })
 }
 
 /// Longest detail kept for an event.
@@ -607,6 +754,6 @@ pub fn parse_line<'a>(head: &Head<'a>, line: &'a [u8]) -> ParsedLine<'a> {
             ParsedLine::Login(parse_login(head, line, false))
         }
         "client metadata" => ParsedLine::ClientMetadata(parse_client_metadata(head, line)),
-        _ => ParsedLine::Other,
+        message => parse_action(head, line, message).map_or(ParsedLine::Other, ParsedLine::Action),
     }
 }

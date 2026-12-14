@@ -51,7 +51,7 @@ pub(super) struct Tally {
     min_ms: u32,
     max_ms: u32,
     first_at: i64,
-    last_at: i64,
+    pub last_at: i64,
     durations: Vec<u32>,
 }
 
@@ -170,7 +170,7 @@ impl Bucket {
     }
 }
 
-const HOUR_MS: i64 = 3_600_000;
+pub(super) const HOUR_MS: i64 = 3_600_000;
 
 /// Queries per hour since the epoch.
 #[derive(Default)]

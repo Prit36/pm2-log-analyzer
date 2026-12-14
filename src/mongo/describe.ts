@@ -1,6 +1,13 @@
 import { mongoState } from "../store/mongoStore";
 import { formatNum, formatRatio } from "../utils/format";
-import { splitNamespace, type MongoIssue, type MongoMetrics, type MongoShape } from "./types";
+import {
+  splitNamespace,
+  type MongoDriver,
+  type MongoIssue,
+  type MongoMetrics,
+  type MongoShape,
+  type MongoUser,
+} from "./types";
 
 export const ISSUE_LABELS = {
   collscan: "Collection scan",
@@ -44,12 +51,24 @@ export function shapeText(shape: MongoShape): string {
 export function collectionLabel(ns: string): string {
   const namespaces = mongoState.result?.options.collections ?? [];
   const first = splitNamespace(namespaces[0] ?? "").db;
-  const single = namespaces.every((name) => splitNamespace(name).db === first);
-  return (single && splitNamespace(ns).name) || ns || "no collection";
+  const { db, name } = splitNamespace(ns);
+  const single = db === first && namespaces.every((other) => splitNamespace(other).db === first);
+  return (single && name) || ns || "no collection";
+}
+
+/** What a client connected with: its application, or the library over the driver. */
+export function toolLabel(driver: MongoDriver): string {
+  return driver.app || driver.name.split("|").at(-1) || "Unknown driver";
 }
 
 export function userLabel(name: string): string {
   return name || "Unknown user";
+}
+
+/** The tools a user connected with, each once though several versions were in use. */
+export function userTools(user: MongoUser): string[] {
+  const drivers = mongoState.result?.drivers ?? [];
+  return [...new Set(user.drivers.flatMap((i) => (drivers[i] ? toolLabel(drivers[i]) : [])))];
 }
 
 export function clientLabel(name: string): string {

@@ -9,6 +9,8 @@ import {
   type MongoDetailKind,
   type MongoFilters,
   type MongoLogLine,
+  type MongoLogQuery,
+  type MongoUserLog,
 } from "../mongo/types";
 import MongoShardWorkerCtor from "./mongoShardWorker.ts?worker";
 import type { MongoShardParsed, MongoShardRequest, MongoShardResponse } from "./mongoShardWorker";
@@ -43,6 +45,8 @@ export type MongoWorkerMessage =
     }
   /** Answered by a LINE with the same id. */
   | { type: "LINE"; payload: { id: number; kind: "query" | "event"; index: number } }
+  /** Answered by a USER_LOG with the same id. */
+  | { type: "USER_LOG"; payload: { id: number; filters: MongoFilters; query: MongoLogQuery } }
   | { type: "CLEAR" }
   | { type: "CANCEL" };
 
@@ -59,6 +63,7 @@ export type MongoWorkerResponse =
   | { type: "RESULT"; payload: MongoAggregationResult }
   | { type: "DETAIL"; payload: { id: number; detail: MongoDetail | null } }
   | { type: "LINE"; payload: { id: number; line: MongoLogLine | null } }
+  | { type: "USER_LOG"; payload: { id: number; log: MongoUserLog | null } }
   | { type: "PERF"; payload: { kind: "parse" | "reagg"; totalMs: number } }
   | { type: "ERROR"; payload: { message: string } };
 
@@ -695,6 +700,31 @@ async function handleMessage(msg: Exclude<MongoWorkerMessage, StreamMessage>): P
     self.postMessage({
       type: "DETAIL",
       payload: { id, detail: JSON.parse(json) },
+    } satisfies MongoWorkerResponse);
+    return;
+  }
+
+  if (msg.type === "USER_LOG") {
+    const { id, filters: f, query } = msg.payload;
+    const eng = await ensureEngine();
+    const json = eng.user_log(
+      f.operation,
+      f.issue,
+      f.minDurationMs,
+      f.collection,
+      f.search,
+      f.user,
+      f.client,
+      f.date,
+      query.name,
+      query.kind,
+      query.oldestFirst,
+      query.offset,
+      query.limit,
+    );
+    self.postMessage({
+      type: "USER_LOG",
+      payload: { id, log: JSON.parse(json) },
     } satisfies MongoWorkerResponse);
     return;
   }

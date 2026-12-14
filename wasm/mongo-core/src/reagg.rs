@@ -3,6 +3,7 @@
 mod filter;
 mod report;
 mod tally;
+mod users;
 mod write;
 
 use hashbrown::HashMap;
@@ -14,6 +15,7 @@ use filter::Selection;
 use tally::{DurationBins, Tally, Timeline};
 
 pub use filter::Filters;
+pub use users::{LogQuery, log as user_log};
 
 /// Queries listed in a report's `operations`.
 const MAX_OPERATIONS: usize = 300;
@@ -400,11 +402,11 @@ pub fn reaggregate(engine: &Engine, filters: &Filters) -> String {
             groups.record(&context, index, row);
         }
     }
-    report::write_report(&context, groups, &issues, filters.order)
+    report::write_report(&context, &selection, groups, &issues, filters.order)
 }
 
-/// One shape, collection, client, user or index within the current filters; `null` when no
-/// query matches.
+/// One shape, collection, client, user or index within the current filters; `null` when
+/// nothing matches.
 pub fn detail(engine: &Engine, filters: &Filters, kind: &str, key: &str) -> String {
     let context = Context::new(engine);
     let Some(focus) = Focus::parse(&context, kind, key) else {
@@ -420,10 +422,18 @@ pub fn detail(engine: &Engine, filters: &Filters, kind: &str, key: &str) -> Stri
             groups.record(&context, index, row);
         }
     }
-    if groups.rows.is_empty() {
+    let activities: Option<Vec<_>> = match focus {
+        Focus::User(user) => Some(
+            users::activities(engine, &selection)
+                .filter(|(_, activity)| engine.actor_of(activity) == user)
+                .collect(),
+        ),
+        _ => None,
+    };
+    if groups.rows.is_empty() && activities.as_ref().is_none_or(Vec::is_empty) {
         return "null".into();
     }
-    report::write_detail(&context, groups)
+    report::write_detail(&context, groups, activities.as_deref())
 }
 
 /// The log line of a query or event: `{"exact":…,"line":…}`, or `null`.

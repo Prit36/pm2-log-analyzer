@@ -1,6 +1,11 @@
 import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import { collectionLabel, formatReads } from "../../mongo/describe";
-import type { MongoMetrics, MongoShape, MongoTimeBucket } from "../../mongo/types";
+import type {
+  MongoActivityHour,
+  MongoMetrics,
+  MongoShape,
+  MongoTimeBucket,
+} from "../../mongo/types";
 import { mongoState, mongoStore } from "../../store/mongoStore";
 import {
   decimal,
@@ -92,6 +97,120 @@ const durationTick = (value: number, _top: number, unit: number) =>
     ? "0"
     : `${decimal(Number((value / unit).toFixed(2)))}${DURATION_UNITS.find(({ ms }) => ms === unit)?.name ?? "ms"}`;
 
+/** Hours or days for the time from `first` up to `last`, and the choice where both work. */
+function createInterval(first: () => number, last: () => number) {
+  const canHourly = () => last() - first() <= MAX_HOURLY_SPAN;
+  const multiDay = () => Math.floor(first() / DAY_MS) < Math.floor((last() - 1) / DAY_MS);
+  const [picked, setPicked] = createSignal<Granularity | null>(null);
+  const granularity = (): Granularity =>
+    !canHourly() ? "day" : (picked() ?? defaultGranularity(first(), last()));
+  /** Every period of the whole time, so a chart's axis does not shrink to its own points. */
+  const fill = <T extends { t: number }>(points: T[], empty: (t: number) => T): T[] => {
+    const step = granularity() === "day" ? DAY_MS : HOUR_MS;
+    const from = Math.floor(first() / step) * step;
+    const to = Math.floor((last() - 1) / step) * step;
+    if (points.length > 0 && points[0]!.t > from) points.unshift(empty(from));
+    if (points.length > 0 && points[points.length - 1]!.t < to) points.push(empty(to));
+    return fillGaps(points, step, empty);
+  };
+  const control = () =>
+    canHourly() && multiDay() ? (
+      <ChartTabs
+        label="Interval"
+        mode="mongo"
+        value={granularity()}
+        onChange={setPicked}
+        options={[
+          { value: "hour", label: "Hourly" },
+          { value: "day", label: "Daily" },
+        ]}
+      />
+    ) : undefined;
+  return { granularity, multiDay, fill, control };
+}
+
+/** The colour of each kind of activity, in the order a chart stacks them. */
+export const activityColors = () => {
+  const c = chartColors();
+  return {
+    query: c.accent.mongo,
+    login: c.indexed,
+    denied: c.warn,
+    change: c.accent.nginx,
+    failedLogin: c.error,
+  };
+};
+
+const emptyHour = (t: number): MongoActivityHour => ({
+  t,
+  queries: 0,
+  logins: 0,
+  denied: 0,
+  changes: 0,
+  failedLogins: 0,
+});
+
+/** What one user did over the log's whole time; kinds that never happened are left out. */
+export function MongoActivityChart(props: { hourly: readonly MongoActivityHour[] }) {
+  const span = () => mongoState.result?.span ?? { from: 0, to: 0 };
+  const { granularity, multiDay, fill, control } = createInterval(
+    () => span().from,
+    () => span().to + 1,
+  );
+  const data = createMemo(() => {
+    if (granularity() === "hour") return fill([...props.hourly], emptyHour);
+    const days: MongoActivityHour[] = [];
+    for (const hour of props.hourly) {
+      const t = Math.floor(hour.t / DAY_MS) * DAY_MS;
+      let day = days.at(-1);
+      if (day?.t !== t) days.push((day = emptyHour(t)));
+      day.queries += hour.queries;
+      day.logins += hour.logins;
+      day.denied += hour.denied;
+      day.changes += hour.changes;
+      day.failedLogins += hour.failedLogins;
+    }
+    return fill(days, emptyHour);
+  });
+  const panels = createMemo((): TimelinePanel[] => {
+    const c = activityColors();
+    const series = [
+      { key: "queries", label: "Slow queries", color: c.query },
+      { key: "logins", label: "Logins", color: c.login },
+      { key: "denied", label: "Denied", color: c.denied },
+      { key: "changes", label: "Changes", color: c.change },
+      { key: "failedLogins", label: "Failed logins", color: c.failedLogin },
+    ] as const;
+    return [
+      {
+        id: "activity",
+        label: "Activity",
+        kind: "stack",
+        height: 160,
+        format: formatNum,
+        tick: formatCountAxisTick,
+        series: series.filter(({ key }) => props.hourly.some((hour) => hour[key] > 0)),
+      },
+    ];
+  });
+  return (
+    <ChartCard
+      testId="mongo-user-activity"
+      class="shrink-0"
+      title="Over time"
+      meta={`per ${granularity()}`}
+      controls={control()}
+    >
+      <SyncedTimeline
+        data={data()}
+        granularity={granularity()}
+        multiDay={multiDay()}
+        panels={panels()}
+      />
+    </ChartCard>
+  );
+}
+
 type TimelineMetric = "queries" | "duration" | "total";
 
 /**
@@ -110,20 +229,10 @@ export function MongoTimeline(props: {
   const span = () => mongoState.result?.hourly ?? EMPTY_TIMELINE;
   const first = () => span()[0]?.t ?? 0;
   const last = () => (span()[span().length - 1]?.t ?? 0) + HOUR_MS;
-  const canHourly = () => last() - first() <= MAX_HOURLY_SPAN;
-  const multiDay = () => (mongoState.result?.daily.length ?? 0) > 1;
-  const [picked, setPicked] = createSignal<Granularity | null>(null);
-  const granularity = (): Granularity =>
-    !canHourly() ? "day" : (picked() ?? defaultGranularity(first(), last()));
-  const data = createMemo(() => {
-    const step = granularity() === "day" ? DAY_MS : HOUR_MS;
-    const points = (granularity() === "day" ? props.daily : props.hourly).map(toPoint);
-    const from = Math.floor(first() / step) * step;
-    const to = Math.floor((last() - HOUR_MS) / step) * step;
-    if (points.length > 0 && points[0]!.t > from) points.unshift(emptyPoint(from));
-    if (points.length > 0 && points[points.length - 1]!.t < to) points.push(emptyPoint(to));
-    return fillGaps(points, step, emptyPoint);
-  });
+  const { granularity, multiDay, fill, control } = createInterval(first, last);
+  const data = createMemo(() =>
+    fill((granularity() === "day" ? props.daily : props.hourly).map(toPoint), emptyPoint),
+  );
   // One chart at a time: counts and durations are never stacked together.
   const [view, setView] = createSignal<TimelineMetric>("queries");
   const panels = createMemo((): TimelinePanel[] => {
@@ -195,20 +304,7 @@ export function MongoTimeline(props: {
         />
       }
       meta={`per ${granularity()}`}
-      controls={
-        canHourly() && multiDay() ? (
-          <ChartTabs
-            label="Interval"
-            mode="mongo"
-            value={granularity()}
-            onChange={setPicked}
-            options={[
-              { value: "hour", label: "Hourly" },
-              { value: "day", label: "Daily" },
-            ]}
-          />
-        ) : undefined
-      }
+      controls={control()}
     >
       <Show
         when={data().length > 0}

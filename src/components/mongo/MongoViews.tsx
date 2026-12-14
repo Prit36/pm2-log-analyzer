@@ -268,10 +268,36 @@ const driverColumns: Column<MongoDriver>[] = [
   },
 ];
 
-type ClientGroup = "clients" | "users" | "drivers";
+export function UsersView() {
+  const rows = () => tables.user.rows();
+  /** The time the activity strips cover. */
+  const covers = () => {
+    const { from, to } = mongoState.result?.span ?? { from: 0, to: 0 };
+    return to > 0 ? ` · ${formatMoment(from)} – ${formatMoment(to)}` : "";
+  };
+  return (
+    <Panel title="Users" meta={formatNum(rows().length) + covers()} class={panelClass}>
+      <DataTable
+        mode="mongo"
+        label="Users"
+        rows={rows()}
+        columns={userColumns}
+        sort={tables.user}
+        rowKey={(row) => row.name}
+        selectedKey={selectedKey("user")}
+        onSelect={(row) => select({ kind: "user", key: row.name })}
+        rowHeight={TALL_ROW}
+        maxRows={12}
+        minWidth={1120}
+        empty="No user activity matches these filters."
+      />
+    </Panel>
+  );
+}
+
+type ClientGroup = "clients" | "drivers";
 const GROUP_TITLES = {
   clients: "Addresses",
-  users: "Users",
   drivers: "Drivers",
 } satisfies Record<ClientGroup, string>;
 
@@ -280,10 +306,8 @@ export function ClientsView() {
   const drivers = createMemo(() =>
     [...(mongoState.result?.drivers ?? [])].sort((a, b) => b.connections - a.connections),
   );
-  const count = () => {
-    if (group() === "clients") return mongoState.result?.clientCount ?? 0;
-    return group() === "users" ? tables.user.rows().length : drivers().length;
-  };
+  const count = () =>
+    group() === "clients" ? (mongoState.result?.clientCount ?? 0) : drivers().length;
   return (
     <>
       <Panel
@@ -301,7 +325,6 @@ export function ClientsView() {
             activeClass={MODE_THEME.mongo.segActive}
             options={[
               { value: "clients", label: "Address" },
-              { value: "users", label: "User" },
               { value: "drivers", label: "Driver" },
             ]}
           />
@@ -322,22 +345,6 @@ export function ClientsView() {
             maxRows={12}
             minWidth={1000}
             empty="No clients in this log."
-          />
-        </Show>
-        <Show when={group() === "users"}>
-          <DataTable
-            mode="mongo"
-            label="Users"
-            rows={tables.user.rows()}
-            columns={userColumns}
-            sort={tables.user}
-            rowKey={(row) => row.name}
-            selectedKey={selectedKey("user")}
-            onSelect={(row) => select({ kind: "user", key: row.name })}
-            rowHeight={44}
-            maxRows={12}
-            minWidth={880}
-            empty="No users in this log."
           />
         </Show>
         <Show when={group() === "drivers"}>

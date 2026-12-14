@@ -17,6 +17,7 @@ export const MONGO_VIEWS = [
   "operations",
   "indexes",
   "collections",
+  "users",
   "clients",
   "events",
 ] as const;

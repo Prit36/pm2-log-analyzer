@@ -6,6 +6,7 @@ export const MONGO_VIEW_INFO = {
   operations: { label: "Slowest runs", count: () => undefined },
   indexes: { label: "Indexes", count: () => mongoState.result?.suggestions.length || undefined },
   collections: { label: "Collections", count: () => mongoState.result?.collections.length },
+  users: { label: "Users", count: () => mongoState.result?.users.length },
   clients: { label: "Clients", count: () => mongoState.result?.clientCount },
   events: {
     label: "Server events",

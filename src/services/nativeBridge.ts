@@ -13,7 +13,9 @@ import {
   type MongoDetailKind,
   type MongoAggregationResult,
   type MongoLogLine,
+  type MongoLogQuery,
   type MongoReport,
+  type MongoUserLog,
 } from "../mongo/types";
 import { nginxStore } from "../store/nginxStore";
 import type { NginxQuery, NginxResult } from "../nginx/types";
@@ -342,6 +344,11 @@ export async function mongoLineNative(
   index: number,
 ): Promise<MongoLogLine | null> {
   return JSON.parse(await invoke<string>("mongo_log_line", { kind, index }));
+}
+
+export async function mongoUserLogNative(query: MongoLogQuery): Promise<MongoUserLog | null> {
+  const options = mongoStore.getState().filters;
+  return JSON.parse(await invoke<string>("mongo_user_log", { options, query }));
 }
 
 export async function clearNative(): Promise<void> {

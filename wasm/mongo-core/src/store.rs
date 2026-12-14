@@ -1,7 +1,7 @@
 //! In-memory store for MongoDB log data: one row per slow query plus interned names.
 
 use crate::fingerprint::{MongoOp, Shape};
-use crate::parse::{Address, flag};
+use crate::parse::{ActionKind, Address, flag};
 use hashbrown::HashMap;
 
 mod ingest;
@@ -139,11 +139,18 @@ pub struct Host {
     pub failed_logins: u32,
 }
 
-#[derive(Clone, Default)]
-pub struct User {
-    pub db: String,
-    pub logins: u32,
-    pub failed_logins: u32,
+/// Something a client did, apart from its slow queries. Names are ids into `texts`.
+#[derive(Clone, Copy)]
+pub struct Activity {
+    pub time_ms: i64,
+    pub ctx: u32,
+    /// The user a login names, or [`NONE`] for the one its connection logged in as.
+    pub user: u32,
+    pub kind: ActionKind,
+    /// The command, or what went wrong with a login or a change.
+    pub name: u32,
+    pub target: u32,
+    pub detail: u32,
 }
 
 /// Connections of one hour.
@@ -202,6 +209,8 @@ pub struct Engine {
     pub hosts: Interner,
     pub users: Interner,
     pub contexts: Interner,
+    /// Commands, targets and errors of `activities`.
+    pub texts: Interner,
     pub shapes: Vec<ShapeEntry>,
     shape_ids: HashMap<u64, u32>,
     last_shape: Option<(u64, u32)>,
@@ -209,8 +218,11 @@ pub struct Engine {
     /// Parallel to `contexts`, `hosts` and `users`.
     pub context_info: Vec<Context>,
     pub host_info: Vec<Host>,
-    pub user_info: Vec<User>,
+    /// The database each user logs in to.
+    pub user_dbs: Vec<String>,
     pub drivers: Vec<Driver>,
+    /// In log order within each file.
+    pub activities: Vec<Activity>,
 
     /// Keyed by hour since the epoch.
     pub connection_hours: HashMap<i64, ConnectionHour>,
@@ -242,6 +254,13 @@ impl Engine {
         self.context_info
             .get(row.ctx as usize)
             .map_or(NONE, |info| info.user)
+    }
+
+    pub fn actor_of(&self, activity: &Activity) -> u32 {
+        match activity.user {
+            NONE => self.context_info[activity.ctx as usize].user,
+            user => user,
+        }
     }
 
     fn find_event(&self, id: u32, code: &str, message: &str) -> Option<usize> {
@@ -299,8 +318,8 @@ impl Engine {
         entry(&mut self.hosts, &mut self.host_info, name)
     }
 
-    fn user(&mut self, name: &str) -> (u32, &mut User) {
-        entry(&mut self.users, &mut self.user_info, name)
+    fn user(&mut self, name: &str) -> (u32, &mut String) {
+        entry(&mut self.users, &mut self.user_dbs, name)
     }
 
     fn driver_id(&mut self, driver: Driver) -> u32 {

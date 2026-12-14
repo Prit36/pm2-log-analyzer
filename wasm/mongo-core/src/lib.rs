@@ -2,7 +2,7 @@
 
 pub use store::{Engine, MONGO_LINE_EXTEND, Records};
 
-use reagg::Filters;
+use reagg::{Filters, LogQuery};
 
 mod fingerprint;
 mod json;
@@ -109,6 +109,45 @@ impl MongoEngine {
             order: "duration",
         };
         reagg::detail(&self.inner, &filters, kind, key)
+    }
+
+    /// What a user did in time order, one page of it, as JSON.
+    #[allow(clippy::too_many_arguments)]
+    pub fn user_log(
+        &self,
+        op: &str,
+        issue: &str,
+        min_duration_ms: u32,
+        collection: &str,
+        search: &str,
+        user: &str,
+        client: &str,
+        date: &str,
+        name: &str,
+        kind: &str,
+        oldest_first: bool,
+        offset: u32,
+        limit: u32,
+    ) -> String {
+        let filters = Filters {
+            op,
+            issue,
+            min_duration_ms,
+            collection,
+            search,
+            user,
+            client,
+            date,
+            order: "time",
+        };
+        let query = LogQuery {
+            name,
+            kind,
+            oldest_first,
+            offset: offset as usize,
+            limit: limit as usize,
+        };
+        reagg::user_log(&self.inner, &filters, &query)
     }
 
     /// The raw log line of a query (`"query"`) or event (`"event"`), as JSON.

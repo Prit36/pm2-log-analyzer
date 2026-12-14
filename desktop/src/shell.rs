@@ -139,6 +139,7 @@ fn dispatch(app: AppHandle, request: Request) {
         "reaggregate_mongo" => reaggregate_mongo { options: MongoFilterOptions }
         "mongo_detail" => mongo_detail { options: MongoFilterOptions, kind: String, key: String }
         "mongo_log_line" => mongo_log_line { kind: String, index: u32 }
+        "mongo_user_log" => mongo_user_log { options: MongoFilterOptions, query: MongoLogQuery }
         "ingest_native_files" => ingest_native_files {
             paths: Vec<String>,
             pm2_options: Pm2ParseOptions,

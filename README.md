@@ -62,13 +62,14 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
 - **Structured JSON Ingestion**: Supports MongoDB 4.4, 5.0, 6.0, and 7.0+ structured JSON logs (`mongod.log`).
 - **Slow Query Detection**: Ingests operations flagged with `"msg":"Slow query"` and duration metrics.
 - **Query Shapes**: Groups queries of one collection and operation by what they ask for, without the values, whichever plan served them.
-- **6 Dedicated Views**:
+- **7 Dedicated Views**:
   1. **Queries**: Every shape with runs, total time, p50/p95/max, documents read per result, and tags for what is wrong with it.
   2. **Slowest runs**: Single operations by duration, documents read, planning time or time of day.
   3. **Indexes**: Indexes that would serve queries now scanning, sorting in memory or reading far more than they return, and the indexes in use.
   4. **Collections**: Slow query time, unindexed share and storage read per collection.
-  5. **Clients**: Addresses, users and drivers, with connections and logins.
-  6. **Server events**: Warnings, errors and notable server messages, grouped and counted over time.
+  5. **Users**: First and last activity, slow queries, changes, denied commands and logins per user. Opening a user shows the collections they touched, the commands they were refused, the indexes and collections they changed, the tools and addresses they connected with, and an activity log of every step in time order.
+  6. **Clients**: Addresses and drivers, with connections and logins.
+  7. **Server events**: Warnings, errors and notable server messages, grouped and counted over time.
 - **Issue Filters**: Collection scan, regex, wide scan, slow planning, memory sort, disk spill, replanned and failed queries.
 - **Detail Drawer**: A row's timeline, duration distribution, plans, clients, slowest runs and the original log line.
 

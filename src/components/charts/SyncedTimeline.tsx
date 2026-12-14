@@ -46,7 +46,10 @@ export type TimelinePanel = {
   /** Divisor to lay the axis out in (1024² for MB), so ticks are round in that unit. */
   axisUnit?: (max: number) => number;
   height: number;
-  /** A stack's legend leads with the range total; its tooltip with the column total. */
+  /**
+   * A stack's legend leads with the range total; its tooltip with the column total. Without one
+   * the series are different things, so neither shows shares.
+   */
   totalLabel?: string;
   /**
    * "log" for latency lines: p50, p95 and p99 often sit orders of magnitude apart, and on a
@@ -366,7 +369,8 @@ function PanelView(props: {
         const v = p[s.key] ?? 0;
         const first = s === panel.series[0];
         return {
-          name: first || total === 0 ? s.label : `${s.label} · ${share(v, total)}`,
+          name:
+            first || total === 0 || !panel.totalLabel ? s.label : `${s.label} · ${share(v, total)}`,
           value: panel.format(v),
           color: s.color,
           kind,
@@ -425,7 +429,13 @@ function PanelView(props: {
           </span>
         </Show>
         {/* The total already says what a lone bar series shows. */}
-        <For each={isBars() && props.panel.series.length === 1 ? [] : props.panel.series}>
+        <For
+          each={
+            isBars() && props.panel.totalLabel && props.panel.series.length === 1
+              ? []
+              : props.panel.series
+          }
+        >
           {(s, k) => {
             const value = () => totals().values.get(s.key) ?? 0;
             const shown = () => visible(s);
@@ -471,7 +481,7 @@ function PanelView(props: {
                   <span class="font-mono-data font-semibold text-slate-900 tabular-nums dark:text-slate-100">
                     {props.panel.format(value())}
                   </span>
-                  <Show when={k() > 0 && totals().total > 0}>
+                  <Show when={props.panel.totalLabel && k() > 0 && totals().total > 0}>
                     <span class="text-slate-500 tabular-nums dark:text-slate-400">
                       {share(value(), totals().total)}
                     </span>

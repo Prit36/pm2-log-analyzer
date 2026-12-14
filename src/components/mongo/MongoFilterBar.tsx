@@ -41,7 +41,6 @@ export function MongoViewTabs() {
 export function MongoFilterBar() {
   const filters = () => mongoState.filters;
   const options = () => mongoState.result?.options;
-  const users = () => (mongoState.result?.users ?? []).filter((user) => user.name);
 
   return (
     <div class={filterBarClass}>
@@ -73,7 +72,7 @@ export function MongoFilterBar() {
           label="User"
           all="All users"
           field="user"
-          options={users().map((user) => ({ value: user.name, label: user.name }))}
+          options={(options()?.users ?? []).map((name) => ({ value: name, label: name }))}
         />
         <FieldSelect
           label="Date"
