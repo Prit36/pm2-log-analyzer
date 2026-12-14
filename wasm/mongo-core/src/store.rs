@@ -9,6 +9,8 @@ mod merge;
 mod samples;
 mod wire;
 
+pub use samples::Records;
+
 const INGEST_CAP: usize = 128 * 1024 * 1024; // 128MB streaming ingest window
 pub const MONGO_LINE_EXTEND: usize = 256 * 1024; // 256KB lookahead to complete trailing line crossing shard boundary
 
@@ -219,10 +221,9 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// A fresh engine with the ingest window and rows pre-sized.
+    /// A fresh engine with the rows pre-sized.
     pub fn new() -> Self {
         let mut engine = Self::default();
-        engine.ingest.reserve(32 * 1024 * 1024);
         engine.rows.reserve(16_384);
         engine
     }

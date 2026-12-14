@@ -12,7 +12,6 @@ export const mongoengine_log_line: (a: number, b: number, c: number, d: number) 
 export const mongoengine_merge: (a: number, b: number) => void;
 export const mongoengine_merge_shard_bytes: (a: number, b: number, c: number) => void;
 export const mongoengine_new: () => number;
-export const mongoengine_parse_shard_ingest: (a: number, b: number, c: number, d: number, e: number) => number;
 export const mongoengine_reaggregate: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number) => [number, number];
 export const mongoengine_slow_query_count: (a: number) => number;
 export const mongoengine_total_lines: (a: number) => number;

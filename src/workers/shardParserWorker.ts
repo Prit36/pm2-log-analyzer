@@ -4,6 +4,7 @@
  */
 
 import init, { Pm2Engine } from "../wasm/pkg/pm2_core.js";
+import { FEED_BYTES, freeChunk } from "../utils/wasmFeed";
 import { normalizeModeCode, statusFamilyCode } from "../wasm/decodePartial";
 
 export type ShardRequest =
@@ -159,7 +160,7 @@ export type ShardReady = { type: "SHARD_READY" };
 
 export type ShardModeReady = { type: "SHARD_MODE_READY"; epoch: number };
 
-const CHUNK = 16 * 1024 * 1024;
+const CHUNK = 8 * 1024 * 1024;
 const LINE_EXTEND = 256 * 1024;
 
 let engine: Pm2Engine | null = null;
@@ -206,9 +207,9 @@ async function parseFileRange(file: File, start: number, end: number): Promise<S
   // does not discard the first complete line. The shard still owns [start, end).
   let off = start > 0 ? start - 1 : start;
 
-  // Pipelined multi-buffered prefetch queue (depth 2) into Wasm ingest window
-  const QUEUE_DEPTH = 2;
-  const pendingReads: Promise<{ chunk: Uint8Array; readTime: number }>[] = [];
+  // Reads in flight hide Blob read latency behind parsing.
+  const QUEUE_DEPTH = 3;
+  const pendingReads: Promise<{ chunk: Uint8Array<ArrayBuffer>; readTime: number }>[] = [];
 
   const enqueue = (chunkOff: number) => {
     if (chunkOff >= readEnd) return;
@@ -244,13 +245,15 @@ async function parseFileRange(file: File, start: number, end: number): Promise<S
     const { chunk, readTime } = await pendingReads.shift()!;
     readMs += readTime;
 
-    const tCopy = performance.now();
-    const n = writeIngest(chunk);
-    copyIngestMs += performance.now() - tCopy;
-
-    const tFeed = performance.now();
-    engine!.feed(n, chunkOff);
-    feedMs += performance.now() - tFeed;
+    for (let at = 0; at < chunk.length; at += FEED_BYTES) {
+      const tCopy = performance.now();
+      const n = writeIngest(chunk.subarray(at, at + FEED_BYTES));
+      const tFeed = performance.now();
+      engine!.feed(n, chunkOff + at);
+      copyIngestMs += tFeed - tCopy;
+      feedMs += performance.now() - tFeed;
+    }
+    freeChunk(chunk);
 
     if (chunkOff >= end + LINE_EXTEND) break;
   }
@@ -389,7 +392,7 @@ self.onmessage = async (e: MessageEvent<ShardRequest>) => {
       let off = readStart;
       let bufOff = 0;
       while (bufOff < bytes.length) {
-        const take = Math.min(CHUNK, bytes.length - bufOff);
+        const take = Math.min(FEED_BYTES, bytes.length - bufOff);
         const tCopy = performance.now();
         const n = writeIngest(bytes.subarray(bufOff, bufOff + take));
         copyIngestMs += performance.now() - tCopy;
@@ -467,8 +470,8 @@ self.onmessage = async (e: MessageEvent<ShardRequest>) => {
     if (msg.type === "STREAM_CHUNK") {
       if (msg.epoch !== streamEpoch) return;
       const bytes = new Uint8Array(msg.buf);
-      for (let bufOff = 0; bufOff < bytes.length; bufOff += CHUNK) {
-        const take = Math.min(CHUNK, bytes.length - bufOff);
+      for (let bufOff = 0; bufOff < bytes.length; bufOff += FEED_BYTES) {
+        const take = Math.min(FEED_BYTES, bytes.length - bufOff);
         const tCopy = performance.now();
         const n = writeIngest(bytes.subarray(bufOff, bufOff + take));
         if (bufOff + take === bytes.length) {
@@ -576,7 +579,7 @@ self.onmessage = async (e: MessageEvent<ShardRequest>) => {
       engine.begin_shard(0, bytes.length, bytes.length);
       let off = 0;
       while (off < bytes.length) {
-        const take = Math.min(CHUNK, bytes.length - off);
+        const take = Math.min(FEED_BYTES, bytes.length - off);
         const tCopy = performance.now();
         const n = writeIngest(bytes.subarray(off, off + take));
         copyIngestMs += performance.now() - tCopy;

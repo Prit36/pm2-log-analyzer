@@ -2,6 +2,7 @@
 
 use crate::json::{member, members, number, scan_balanced, text};
 use memchr::memmem::{self, Finder};
+use simd_core::find_any;
 use std::cell::Cell;
 use std::sync::LazyLock;
 
@@ -45,6 +46,8 @@ pub struct SlowQuery<'a> {
     pub ctx: &'a str,
     pub user: &'a str,
     pub namespace: &'a str,
+    /// From its opening brace on; it runs on past its end.
+    pub command: &'a [u8],
     pub metrics: Metrics<'a>,
 }
 
@@ -101,22 +104,16 @@ macro_rules! finders {
 }
 
 finders! {
-    MESSAGE = b"\"msg\":\"";
-    CONTEXT = b"\"ctx\":\"";
-    NAMESPACE = b"\"ns\":\"";
     COMMAND = b"\"command\":{";
     PLAN = b"\"planSummary\":\"";
-    USER = b"\"user\":\"";
-    PRINCIPAL = b"\"principalName\":\"";
-    ATTRIBUTES = b"\"attr\":{";
     COLLSCAN = b"COLLSCAN";
-    DATE = b"\"$date\":\"";
 }
 
 /// The start of a line holds every header field; slow queries add their namespace there.
 const HEADER_BYTES: usize = 512;
-/// `planSummary` and the metrics after it nearly always fit in the end of a line.
-const TAIL_BYTES: usize = 4800;
+/// `planSummary` and the metrics after it fit in the end of a line: most of them in the
+/// first length, nearly all in the second.
+const TAIL_BYTES: [usize; 2] = [1536, 4800];
 
 thread_local! {
     static LAST_DATE_CACHE: Cell<([u8; 10], i64)> = const { Cell::new(([0; 10], 0)) };
@@ -128,17 +125,15 @@ fn as_str(bytes: &[u8]) -> &str {
     std::str::from_utf8(bytes).unwrap_or("")
 }
 
-/// The unescaped string that follows `finder`'s needle.
-#[inline(always)]
-fn find_str<'a>(haystack: &'a [u8], finder: &Finder) -> Option<&'a str> {
-    let start = finder.find(haystack)? + finder.needle().len();
+/// Everything from the end of `prefix` to the next quote.
+fn quoted_after<'a>(haystack: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
+    let start = memmem::find(haystack, prefix)? + prefix.len();
     let length = memchr::memchr(b'"', &haystack[start..])?;
-    Some(as_str(&haystack[start..start + length]))
+    Some(&haystack[start..start + length])
 }
 
-/// [`find_str`] for lines that are rare enough to build the needle's search each time.
-fn find_rare<'a>(haystack: &'a [u8], prefix: &[u8]) -> &'a str {
-    find_str(haystack, &Finder::new(prefix)).unwrap_or("")
+fn find_str<'a>(haystack: &'a [u8], prefix: &[u8]) -> &'a str {
+    as_str(quoted_after(haystack, prefix).unwrap_or_default())
 }
 
 fn find_number(haystack: &[u8], prefix: &[u8]) -> Option<u32> {
@@ -163,21 +158,118 @@ fn address_of(address: &str) -> Address<'_> {
     }
 }
 
-/// The timestamp as milliseconds, in the server's own time: its UTC offset is ignored, so
-/// every time shown matches the log.
-#[inline]
-pub fn epoch_of(line: &[u8]) -> i64 {
-    const USUAL: &[u8] = b"{\"t\":{\"$date\":\"";
-    let start = if line.starts_with(USUAL) {
-        USUAL.len()
-    } else if let Some(position) = DATE.find(line) {
-        position + DATE.needle().len()
-    } else {
-        return 0;
-    };
-    match memchr::memchr(b'"', &line[start..]) {
-        Some(length) => parse_iso_epoch(as_str(&line[start..start + length])),
-        None => 0,
+/// The fields every line starts with.
+pub struct Head<'a> {
+    /// ISO 8601, in the server's own time.
+    date: &'a [u8],
+    severity: &'a [u8],
+    component: &'a [u8],
+    id: u32,
+    ctx: &'a [u8],
+    message: Option<&'a [u8]>,
+    /// Index of the first attribute.
+    attributes: Option<usize>,
+}
+
+/// Steps through the start of a line as MongoDB writes it.
+struct Cursor<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Cursor<'a> {
+    #[inline(always)]
+    fn skip(&mut self, expected: &[u8]) -> Option<()> {
+        self.bytes[self.at..].starts_with(expected).then(|| {
+            self.at += expected.len();
+        })
+    }
+
+    #[inline(always)]
+    fn skip_spaces(&mut self) {
+        while self.bytes.get(self.at) == Some(&b' ') {
+            self.at += 1;
+        }
+    }
+
+    /// Everything before the next quote.
+    #[inline(always)]
+    fn until_quote(&mut self) -> Option<&'a [u8]> {
+        let end = find_any(self.bytes, self.at, [b'"'])?;
+        let text = &self.bytes[self.at..end];
+        self.at = end;
+        Some(text)
+    }
+}
+
+impl<'a> Head<'a> {
+    pub fn read(line: &'a [u8]) -> Self {
+        Self::read_usual(line).unwrap_or_else(|| Self::search(line))
+    }
+
+    /// The usual layout, read in one pass:
+    /// `{"t":{"$date":"…"},"s":"I",  "c":"COMMAND",  "id":51803,   "ctx":"…","msg":"…","attr":{`
+    #[inline]
+    fn read_usual(line: &'a [u8]) -> Option<Self> {
+        let mut cursor = Cursor {
+            bytes: &line[..line.len().min(HEADER_BYTES)],
+            at: 0,
+        };
+        cursor.skip(b"{\"t\":{\"$date\":\"")?;
+        let date = cursor.until_quote()?;
+        cursor.skip(b"\"},\"s\":\"")?;
+        let severity = cursor.until_quote()?;
+        cursor.skip(b"\",")?;
+        cursor.skip_spaces();
+        cursor.skip(b"\"c\":\"")?;
+        let component = cursor.until_quote()?;
+        cursor.skip(b"\",")?;
+        cursor.skip_spaces();
+        cursor.skip(b"\"id\":")?;
+        let digits = cursor.until_quote()?;
+        let id = number(digits) as u32;
+        // Newer servers name the service here.
+        if cursor.skip(b"\"svc\":\"").is_some() {
+            cursor.until_quote()?;
+            cursor.skip(b"\",")?;
+            cursor.skip_spaces();
+        }
+        cursor.skip(b"\"ctx\":\"")?;
+        let ctx = cursor.until_quote()?;
+        cursor.skip(b"\",\"msg\":\"")?;
+        let message = cursor.until_quote()?;
+        cursor.skip(b"\",\"attr\":{")?;
+        Some(Self {
+            date,
+            severity,
+            component,
+            id,
+            ctx,
+            message: Some(message),
+            attributes: Some(cursor.at),
+        })
+    }
+
+    /// Any other layout, with every field looked up by name.
+    #[cold]
+    fn search(line: &'a [u8]) -> Self {
+        let header = &line[..line.len().min(HEADER_BYTES)];
+        let field = |name: &[u8]| quoted_after(header, name);
+        Self {
+            date: quoted_after(line, b"\"$date\":\"").unwrap_or_default(),
+            severity: field(b"\"s\":\"").unwrap_or_default(),
+            component: field(b"\"c\":\"").unwrap_or_default(),
+            id: find_number(header, b"\"id\":").unwrap_or(0),
+            ctx: field(b"\"ctx\":\"").unwrap_or_default(),
+            message: field(b"\"msg\":\""),
+            attributes: memmem::find(header, b"\"attr\":{").map(|position| position + 8),
+        }
+    }
+
+    /// The timestamp as milliseconds, in the server's own time: its UTC offset is ignored,
+    /// so every time shown matches the log.
+    fn epoch_ms(&self) -> i64 {
+        parse_iso_epoch(as_str(self.date))
     }
 }
 
@@ -249,10 +341,11 @@ pub fn parse_iso_epoch(iso: &str) -> i64 {
     (days_sec + hour * 3600 + minute * 60 + second) * 1000 + millis
 }
 
-/// The `command` object of a slow query line.
-pub fn command_of(line: &[u8]) -> &[u8] {
+/// The command of a slow query whose attributes could not be walked up to it.
+#[cold]
+fn find_command(line: &[u8]) -> &[u8] {
     match COMMAND.find(line) {
-        Some(position) => scan_balanced(line, position + COMMAND.needle().len() - 1, b'{', b'}'),
+        Some(position) => &line[position + COMMAND.needle().len() - 1..],
         None => b"{}",
     }
 }
@@ -262,15 +355,6 @@ pub fn originating_command_of(line: &[u8]) -> Option<&[u8]> {
     const KEY: &[u8] = b"\"originatingCommand\":{";
     let position = memmem::find(line, KEY)?;
     Some(scan_balanced(line, position + KEY.len() - 1, b'{', b'}'))
-}
-
-/// The command from its first key on, without looking for its end.
-pub fn command_start(line: &[u8]) -> &[u8] {
-    let header = &line[..line.len().min(2 * HEADER_BYTES)];
-    match COMMAND.find(header) {
-        Some(position) => &line[position + COMMAND.needle().len() - 1..],
-        None => command_of(line),
-    }
 }
 
 fn clamp(value: u64) -> u32 {
@@ -285,9 +369,11 @@ fn string_value(value: &[u8]) -> &[u8] {
 /// The members of a slow query's attributes from its plan summary on, or after its command
 /// when it has no plan (inserts and other writes).
 pub fn metric_bytes(line: &[u8]) -> &[u8] {
-    let tail = &line[line.len().saturating_sub(TAIL_BYTES)..];
-    if let Some(position) = PLAN.find(tail) {
-        return &tail[position..];
+    for length in TAIL_BYTES {
+        let tail = &line[line.len().saturating_sub(length)..];
+        if let Some(position) = PLAN.find(tail) {
+            return &tail[position..];
+        }
     }
     if let Some(position) = memmem::rfind(line, PLAN.needle()) {
         return &line[position..];
@@ -341,15 +427,21 @@ pub fn read_metrics(line: &[u8]) -> Metrics<'_> {
 }
 
 /// `None` when the line carries no duration.
-fn parse_slow_query<'a>(header: &'a [u8], line: &'a [u8]) -> Option<SlowQuery<'a>> {
+fn parse_slow_query<'a>(head: &Head<'a>, line: &'a [u8]) -> Option<SlowQuery<'a>> {
     let mut metrics = read_metrics(line);
     metrics.duration_ms?;
     let mut namespace = "";
     let mut user = "";
+    let mut command = None;
     // Only up to the command, whose text can hold fields with the same names.
-    if let Some(position) = ATTRIBUTES.find(header) {
-        let mut attributes = members(&line[position + ATTRIBUTES.needle().len()..]);
-        while !attributes.rest().starts_with(b",\"command\"") {
+    if let Some(position) = head.attributes {
+        let mut attributes = members(&line[position..]);
+        loop {
+            let rest = attributes.rest();
+            if rest.starts_with(b",\"command\"") {
+                command = rest.starts_with(b",\"command\":{").then(|| &rest[11..]);
+                break;
+            }
             let Some((key, value)) = attributes.next() else {
                 break;
             };
@@ -365,21 +457,22 @@ fn parse_slow_query<'a>(header: &'a [u8], line: &'a [u8]) -> Option<SlowQuery<'a
         }
     }
     if namespace.is_empty() {
-        namespace = find_str(line, &NAMESPACE).unwrap_or("");
+        namespace = find_str(line, b"\"ns\":\"");
     }
     if namespace.ends_with(".$cmd") {
         metrics.flags |= flag::WHOLE_COMMAND;
     }
     Some(SlowQuery {
-        epoch_ms: epoch_of(line),
-        ctx: find_str(header, &CONTEXT).unwrap_or(""),
+        epoch_ms: head.epoch_ms(),
+        ctx: as_str(head.ctx),
         user,
         namespace,
+        command: command.unwrap_or_else(|| find_command(line)),
         metrics,
     })
 }
 
-fn parse_client_metadata<'a>(header: &'a [u8], line: &'a [u8]) -> ClientMetadata<'a> {
+fn parse_client_metadata<'a>(head: &Head<'a>, line: &'a [u8]) -> ClientMetadata<'a> {
     let document = memmem::find(line, b"\"doc\":{")
         .map(|position| scan_balanced(line, position + 6, b'{', b'}'))
         .unwrap_or(b"{}");
@@ -388,14 +481,18 @@ fn parse_client_metadata<'a>(header: &'a [u8], line: &'a [u8]) -> ClientMetadata
             .and_then(|object| member(object, key))
             .map(text)
             .unwrap_or_default()
+            .into_owned()
     };
     let driver = member(document, b"driver");
     let os = member(document, b"os");
     let name = string(os, b"name");
     let version = string(os, b"version");
     ClientMetadata {
-        ctx: find_str(header, &CONTEXT).unwrap_or(""),
-        remote: address_of(find_rare(header, b"\"remote\":\"")),
+        ctx: as_str(head.ctx),
+        remote: address_of(find_str(
+            &line[..line.len().min(HEADER_BYTES)],
+            b"\"remote\":\"",
+        )),
         app: string(member(document, b"application"), b"name"),
         driver: string(driver, b"name"),
         version: string(driver, b"version"),
@@ -404,22 +501,16 @@ fn parse_client_metadata<'a>(header: &'a [u8], line: &'a [u8]) -> ClientMetadata
     }
 }
 
-fn parse_login<'a>(header: &'a [u8], line: &'a [u8], succeeded: bool) -> Login<'a> {
-    let client = find_rare(line, b"\"client\":\"");
+fn parse_login<'a>(head: &Head<'a>, line: &'a [u8], succeeded: bool) -> Login<'a> {
+    let either = |name, other| match find_str(line, name) {
+        "" => find_str(line, other),
+        found => found,
+    };
     Login {
-        ctx: find_str(header, &CONTEXT).unwrap_or(""),
-        user: find_str(line, &USER)
-            .or_else(|| find_str(line, &PRINCIPAL))
-            .unwrap_or(""),
-        db: match find_rare(line, b"\"db\":\"") {
-            "" => find_rare(line, b"\"authenticationDatabase\":\""),
-            db => db,
-        },
-        remote: address_of(if client.is_empty() {
-            find_rare(line, b"\"remote\":\"")
-        } else {
-            client
-        }),
+        ctx: as_str(head.ctx),
+        user: either(b"\"user\":\"", b"\"principalName\":\""),
+        db: either(b"\"db\":\"", b"\"authenticationDatabase\":\""),
+        remote: address_of(either(b"\"client\":\"", b"\"remote\":\"")),
         succeeded,
     }
 }
@@ -439,7 +530,7 @@ fn event_detail(line: &[u8]) -> String {
         .or_else(|| string_after(b"\"reason\":\""))
         .unwrap_or_default();
     let error = error.split(", lsid:").next().unwrap_or("").trim();
-    let namespace = find_rare(line, b"\"namespace\":\"");
+    let namespace = find_str(line, b"\"namespace\":\"");
     let mut detail = match (namespace, error) {
         ("", error) => error.to_string(),
         (namespace, "") => namespace.to_string(),
@@ -457,63 +548,65 @@ fn event_detail(line: &[u8]) -> String {
     detail
 }
 
-/// Words that mark an informational line as a failure.
-const FAILURES: [&str; 7] = [
-    "failed",
-    "Failed",
-    "error",
-    "Error",
-    "Interrupted",
-    "Exception",
-    "abort",
-];
+/// Whether an informational message tells of a failure.
+fn tells_failure(message: &[u8]) -> bool {
+    (0..message.len()).any(|at| {
+        let rest = &message[at..];
+        match rest[0] {
+            b'f' => rest.starts_with(b"failed"),
+            b'F' => rest.starts_with(b"Failed"),
+            b'e' => rest.starts_with(b"error"),
+            b'E' => rest.starts_with(b"Error") || rest.starts_with(b"Exception"),
+            b'I' => rest.starts_with(b"Interrupted"),
+            b'a' => rest.starts_with(b"abort"),
+            _ => false,
+        }
+    })
+}
 
 /// The line as an event, when it reports a problem.
-pub fn parse_event(line: &[u8]) -> Option<Event<'_>> {
-    let header = &line[..line.len().min(HEADER_BYTES)];
-    let message = find_str(header, &MESSAGE)?;
-    let severity = find_rare(header, b"\"s\":\"").as_bytes().first().copied()?;
-    let is_problem = matches!(severity, b'W' | b'E' | b'F')
-        || FAILURES.iter().any(|word| message.contains(word));
+pub fn parse_event<'a>(head: &Head<'a>, line: &'a [u8]) -> Option<Event<'a>> {
+    let message = as_str(head.message?);
+    let severity = as_str(head.severity).as_bytes().first().copied()?;
+    let is_problem = matches!(severity, b'W' | b'E' | b'F') || tells_failure(message.as_bytes());
     if !is_problem {
         return None;
     }
     Some(Event {
-        epoch_ms: epoch_of(line),
-        ctx: find_str(header, &CONTEXT).unwrap_or(""),
+        epoch_ms: head.epoch_ms(),
+        ctx: as_str(head.ctx),
         severity,
-        component: find_rare(header, b"\"c\":\""),
-        id: find_number(header, b"\"id\":").unwrap_or(0),
+        component: as_str(head.component),
+        id: head.id,
         message: message.trim_end(),
-        code: find_rare(line, b"\"codeName\":\""),
+        code: find_str(line, b"\"codeName\":\""),
         detail: event_detail(line),
     })
 }
 
 /// Parse a single line.
-pub fn parse_line(line: &[u8]) -> ParsedLine<'_> {
+pub fn parse_line<'a>(head: &Head<'a>, line: &'a [u8]) -> ParsedLine<'a> {
     if line.len() < 10 || line[0] != b'{' {
         return ParsedLine::Other;
     }
-    let header = &line[..line.len().min(HEADER_BYTES)];
-    match find_str(header, &MESSAGE).unwrap_or("") {
-        "Slow query" => match parse_slow_query(header, line) {
+    match as_str(head.message.unwrap_or_default()) {
+        "Slow query" => match parse_slow_query(head, line) {
             Some(query) => ParsedLine::SlowQuery(query),
             None => ParsedLine::Other,
         },
         message @ ("Connection accepted" | "Connection ended") => ParsedLine::Connection {
-            epoch_ms: epoch_of(line),
-            remote: address_of(find_rare(line, b"\"remote\":\"")).host,
+            epoch_ms: head.epoch_ms(),
+            remote: address_of(find_str(line, b"\"remote\":\"")).host,
             opened: message == "Connection accepted",
             open_now: find_number(line, b"\"connectionCount\":"),
         },
         "Authentication succeeded" | "Successfully authenticated" => {
-            ParsedLine::Login(parse_login(header, line, true))
+            ParsedLine::Login(parse_login(head, line, true))
         }
         "Authentication failed" | "Failed to authenticate" => {
-            ParsedLine::Login(parse_login(header, line, false))
+            ParsedLine::Login(parse_login(head, line, false))
         }
-        "client metadata" => ParsedLine::ClientMetadata(parse_client_metadata(header, line)),
+        "client metadata" => ParsedLine::ClientMetadata(parse_client_metadata(head, line)),
         _ => ParsedLine::Other,
     }
 }

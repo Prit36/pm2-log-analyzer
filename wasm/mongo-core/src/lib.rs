@@ -1,6 +1,6 @@
 //! MongoDB log analyzer Wasm core: parse bytes → compact columnar store → microsecond reagg.
 
-pub use store::{Engine, MONGO_LINE_EXTEND};
+pub use store::{Engine, MONGO_LINE_EXTEND, Records};
 
 use reagg::Filters;
 
@@ -116,22 +116,6 @@ impl MongoEngine {
         reagg::log_line(&self.inner, kind, index)
     }
 
-    /// Parse shard directly from the ingest window without extra copying
-    pub fn parse_shard_ingest(
-        &mut self,
-        len: u32,
-        shard_start: f64,
-        shard_end: f64,
-        file_size: f64,
-    ) -> usize {
-        self.inner.parse_shard_ingest(
-            len,
-            shard_start as usize,
-            shard_end as usize,
-            file_size as usize,
-        )
-    }
-
     /// Encode shard data into compact transferable byte array for web worker messaging
     pub fn encode_shard(&mut self) -> Vec<u8> {
         self.inner.encode_shard()
@@ -150,6 +134,13 @@ impl MongoEngine {
 
 // Native Rust methods (not exposed to JavaScript via wasm-bindgen glue to prevent slow JS copies)
 impl MongoEngine {
+    /// An engine for one shard. `records` is shared by shards that are all merged afterwards.
+    pub fn for_shard(records: Option<std::sync::Arc<Records>>) -> Self {
+        let mut engine = Self::new();
+        engine.inner.samples.records = records;
+        engine
+    }
+
     /// Parse shard slice [shard_start..shard_end] with lookahead up to MONGO_LINE_EXTEND.
     /// Used natively by the desktop app's worker threads with zero-copy memory-mapped slices.
     pub fn parse_shard(

@@ -39,10 +39,6 @@ export class MongoEngine {
     merge_shard_bytes(data: Uint8Array | number[]): void;
     constructor();
     /**
-     * Parse shard directly from the ingest window without extra copying
-     */
-    parse_shard_ingest(len: number, shard_start: number, shard_end: number, file_size: number): number;
-    /**
      * The dashboard report for the queries that pass the filters, as JSON.
      */
     reaggregate(op: string, issue: string, min_duration_ms: number, collection: string, search: string, user: string, client: string, date: string, order: string): string;
@@ -65,7 +61,6 @@ export interface InitOutput {
     readonly mongoengine_merge: (a: number, b: number) => void;
     readonly mongoengine_merge_shard_bytes: (a: number, b: number, c: number) => void;
     readonly mongoengine_new: () => number;
-    readonly mongoengine_parse_shard_ingest: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly mongoengine_reaggregate: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number) => [number, number];
     readonly mongoengine_slow_query_count: (a: number) => number;
     readonly mongoengine_total_lines: (a: number) => number;

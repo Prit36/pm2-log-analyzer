@@ -50,6 +50,7 @@ dependencies = [
  "pm2-core",
  "serde",
  "serde_json",
+ "simd-core",
  "wasm-bindgen",
 ]
 
@@ -60,6 +61,7 @@ dependencies = [
  "hashbrown",
  "memchr",
  "rapidhash",
+ "simd-core",
  "wasm-bindgen",
 ]
 
@@ -138,6 +140,10 @@ dependencies = [
  "serde_core",
  "zmij",
 ]
+
+[[package]]
+name = "simd-core"
+version = "0.1.0"
 
 [[package]]
 name = "syn"

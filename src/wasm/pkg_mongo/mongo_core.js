@@ -154,18 +154,6 @@ export class MongoEngine {
         return this;
     }
     /**
-     * Parse shard directly from the ingest window without extra copying
-     * @param {number} len
-     * @param {number} shard_start
-     * @param {number} shard_end
-     * @param {number} file_size
-     * @returns {number}
-     */
-    parse_shard_ingest(len, shard_start, shard_end, file_size) {
-        const ret = wasm.mongoengine_parse_shard_ingest(this.__wbg_ptr, len, shard_start, shard_end, file_size);
-        return ret >>> 0;
-    }
-    /**
      * The dashboard report for the queries that pass the filters, as JSON.
      * @param {string} op
      * @param {string} issue

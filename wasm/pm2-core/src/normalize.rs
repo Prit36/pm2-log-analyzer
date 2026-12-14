@@ -1,5 +1,7 @@
 //! Path normalization (parity with src/parser/normalize.ts).
 
+use simd_core::{is_hex, positions};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum NormalizeMode {
@@ -19,10 +21,10 @@ impl NormalizeMode {
 }
 
 fn is_object_id(seg: &[u8]) -> bool {
-    if seg.len() != 24 {
+    let (Some(head), Some(tail)) = (seg.first_chunk(), seg.last_chunk()) else {
         return false;
-    }
-    seg.iter().all(|&c| c.is_ascii_hexdigit())
+    };
+    seg.len() == 24 && is_hex(head) && is_hex(tail)
 }
 
 fn is_long_numeric(seg: &[u8]) -> bool {
@@ -91,14 +93,17 @@ fn is_code_id(seg: &[u8]) -> bool {
         && trailing_digits.iter().all(|&c| c.is_ascii_digit())
 }
 
-fn collapse_segment(seg: &[u8]) -> &[u8] {
-    if seg.len() < 6 {
-        return seg;
-    }
-    if is_object_id(seg) || is_long_numeric(seg) || is_uuid(seg) || is_pr_id(seg) || is_code_id(seg) {
-        return b":id";
-    }
-    seg
+/// Whether a path segment is an id. All but object ids and UUIDs end in a digit, which
+/// rules out nearly every other segment with one look.
+#[inline]
+fn is_id(seg: &[u8]) -> bool {
+    let Some(last) = seg.last() else {
+        return false;
+    };
+    seg.len() >= 6
+        && (is_object_id(seg)
+            || is_uuid(seg)
+            || last.is_ascii_digit() && (is_long_numeric(seg) || is_pr_id(seg) || is_code_id(seg)))
 }
 
 /// Collapse-aware normalization into a reusable scratch buffer: one pass over
@@ -117,23 +122,22 @@ pub fn normalize_into<'a>(
         return path;
     }
     scratch.clear();
-    let mut collapsed = false;
-    let mut start = 0usize;
-    for index in 0..=path.len() {
-        if index == path.len() || path[index] == b'/' {
-            let segment = &path[start..index];
-            let replacement = collapse_segment(segment);
-            if !std::ptr::eq(replacement.as_ptr(), segment.as_ptr()) {
-                collapsed = true;
-            }
-            scratch.extend_from_slice(replacement);
-            if index < path.len() {
-                scratch.push(b'/');
-            }
-            start = index + 1;
+    // `path[..copied]` is in the scratch; it stays untouched until the first id.
+    let mut copied = 0;
+    let mut start = 0;
+    for end in positions(path, b'/').chain([path.len()]) {
+        if is_id(&path[start..end]) {
+            scratch.extend_from_slice(&path[copied..start]);
+            scratch.extend_from_slice(b":id");
+            copied = end;
         }
+        start = end + 1;
     }
-    if collapsed { scratch } else { path }
+    if copied == 0 {
+        return path;
+    }
+    scratch.extend_from_slice(&path[copied..]);
+    scratch
 }
 
 /// Drop the query string (`?…`) when the mode keeps the path at all.
@@ -143,4 +147,3 @@ fn strip_query(path: &[u8]) -> &[u8] {
         None => path,
     }
 }
-

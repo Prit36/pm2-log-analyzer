@@ -1,3 +1,4 @@
+import { FEED_BYTES, freeChunk } from "../utils/wasmFeed";
 import { compileMongoCoreModule } from "../wasm/loadMongoCore";
 import init, { MongoEngine } from "../wasm/pkg_mongo/mongo_core.js";
 import {
@@ -178,14 +179,16 @@ function commitEngine(next: MongoEngine) {
 
 let cachedWasmU8: Uint8Array | null = null;
 
-function writeIngest(eng: MongoEngine, src: Uint8Array): number {
-  const len = src.length;
-  const ptr = eng.ingest_ptr(len);
-  if (!cachedWasmU8 || cachedWasmU8.buffer !== wasmMemory!.buffer) {
-    cachedWasmU8 = new Uint8Array(wasmMemory!.buffer);
+function feed(eng: MongoEngine, bytes: Uint8Array) {
+  for (let offset = 0; offset < bytes.length; offset += FEED_BYTES) {
+    const part = bytes.subarray(offset, offset + FEED_BYTES);
+    const ptr = eng.ingest_ptr(part.length);
+    if (!cachedWasmU8 || cachedWasmU8.buffer !== wasmMemory!.buffer) {
+      cachedWasmU8 = new Uint8Array(wasmMemory!.buffer);
+    }
+    cachedWasmU8.set(part, ptr);
+    eng.feed(part.length, 0);
   }
-  cachedWasmU8.set(src, ptr);
-  return len;
 }
 
 function runReaggregate(eng: MongoEngine, f: MongoFilters): MongoAggregationResult {
@@ -211,7 +214,7 @@ async function streamParseFile(
 ) {
   const CHUNK_SIZE = 16 * 1024 * 1024; // 16MB streaming chunks
   const QUEUE_DEPTH = 3;
-  const pendingReads: Promise<Uint8Array>[] = [];
+  const pendingReads: Promise<Uint8Array<ArrayBuffer>>[] = [];
 
   const enqueue = (chunkOff: number) => {
     if (chunkOff >= file.size) return;
@@ -242,10 +245,9 @@ async function streamParseFile(
       readNextOff += Math.min(CHUNK_SIZE, file.size - readNextOff);
     }
 
-    writeIngest(eng, bytes);
-    eng.feed(bytes.length, offset);
-
+    feed(eng, bytes);
     offset += bytes.length;
+    freeChunk(bytes);
     const currentTotalBytes = bytesOffset + offset;
 
     const now = performance.now();
@@ -281,11 +283,7 @@ function streamParseBuffer(
   while (offset < bytes.length) {
     if (isCancelled) return;
     const take = Math.min(CHUNK_SIZE, bytes.length - offset);
-    const chunk = bytes.subarray(offset, offset + take);
-
-    writeIngest(eng, chunk);
-    eng.feed(chunk.length, offset);
-
+    feed(eng, bytes.subarray(offset, offset + take));
     offset += take;
     const currentTotalBytes = bytesOffset + offset;
 
@@ -765,8 +763,7 @@ async function handleMessage(msg: Exclude<MongoWorkerMessage, StreamMessage>): P
     const encoder = new TextEncoder();
     const bytes = encoder.encode(msg.payload.text);
 
-    writeIngest(eng, bytes);
-    eng.feed(bytes.length, 0);
+    feed(eng, bytes);
     eng.end_shard();
 
     if (isCancelled) return;

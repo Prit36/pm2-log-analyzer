@@ -109,16 +109,13 @@ impl Engine {
 
     /// Intern a date into the date table; returns its 1-based id.
     pub(super) fn intern_date(&mut self, date: [u8; 10]) -> u16 {
-        let id = match self.dates.iter().position(|&known| known == date) {
+        match self.dates.iter().position(|&known| known == date) {
             Some(position) => (position + 1) as u16,
             None => {
                 self.dates.push(date);
                 self.dates.len() as u16
             }
-        };
-        self.last_date = date;
-        self.last_date_id = id;
-        id
+        }
     }
 
     fn intern_norm_into(

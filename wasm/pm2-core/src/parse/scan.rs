@@ -1,8 +1,11 @@
 //! Byte-scanning primitives shared by the line-shape parsers.
 
-use memchr::{memchr, memchr3, memmem};
+use simd_core::{Template, find_at_most};
 
-pub(super) const CRON_MARK: &[u8] = b"[cron]";
+/// Length of `YYYY-MM-DDTHH:MM:SS`, without the colon after it.
+pub(super) const TIMESTAMP_LEN: usize = 19;
+/// How most lines reset the colour around a request.
+const ANSI_RESET: &[u8] = b"\x1b[0m";
 
 #[inline(always)]
 pub(super) fn is_digit(byte: u8) -> bool {
@@ -11,7 +14,10 @@ pub(super) fn is_digit(byte: u8) -> bool {
 
 /// Skip ANSI CSI escapes (`ESC [` ... final byte).
 #[inline(always)]
-pub(super) fn skip_ansi(buf: &[u8], mut index: usize, end: usize) -> usize {
+fn skip_ansi(buf: &[u8], mut index: usize, end: usize) -> usize {
+    if buf[index..end].starts_with(ANSI_RESET) {
+        return index + ANSI_RESET.len();
+    }
     while index + 1 < end && buf[index] == 0x1b && buf[index + 1] == b'[' {
         index += 2;
         while index < end {
@@ -48,73 +54,44 @@ pub(super) fn only_space_ansi_left(buf: &[u8], index: usize, end: usize) -> bool
     skip_space_ansi(buf, index, end) >= end
 }
 
-/// Four ASCII digits, tested branchlessly: subtracting `0` and adding `0x46`
-/// can only both stay inside the sign bit for bytes in the `0`..`9` window.
+/// The body start after `YYYY-MM-DD[T ]HH:MM:SS:` at `start`.
 #[inline(always)]
-pub(super) fn is_digits_4(bytes: &[u8]) -> bool {
-    let value = u32::from_le_bytes(bytes[..4].try_into().unwrap());
-    let at_least_zero = value.wrapping_sub(0x3030_3030);
-    let at_most_nine = value.wrapping_add(0x4646_4646);
-    ((at_least_zero | at_most_nine) & 0x8080_8080) == 0
-}
-
-#[inline(always)]
-pub(super) fn is_digits_2(bytes: &[u8]) -> bool {
-    let value = u16::from_le_bytes(bytes[..2].try_into().unwrap());
-    let at_least_zero = value.wrapping_sub(0x3030);
-    let at_most_nine = value.wrapping_add(0x4646);
-    ((at_least_zero | at_most_nine) & 0x8080) == 0
-}
-
-/// `YYYY-MM-DD[T ]HH:MM:SS:` at `start`. Returns the body start after it, the
-/// timestamp span, the hour, and the date bytes.
-#[inline]
-pub(super) fn skip_timestamp(
-    buf: &[u8],
-    start: usize,
-    end: usize,
-) -> Option<(usize, usize, usize, u8, [u8; 10])> {
-    if end - start < 20 {
+pub(super) fn skip_timestamp(buf: &[u8], start: usize, end: usize) -> Option<usize> {
+    // Two overlapping loads cover the timestamp and its colon.
+    const DATE_T: Template = Template::new(b"0000-00-00T00:00");
+    const DATE_SPACE: Template = Template::new(b"0000-00-00 00:00");
+    const TIME: Template = Template::new(b"-00-00T00:00:00:");
+    const TIME_SPACE: Template = Template::new(b"-00-00 00:00:00:");
+    let stamp = &buf[start..end];
+    // Every other line fails here, before any load.
+    if stamp.len() <= TIMESTAMP_LEN || stamp[TIMESTAMP_LEN] != b':' {
         return None;
     }
-    let stamp = &buf[start..start + 20];
-    if stamp[4] != b'-' || stamp[7] != b'-' || stamp[13] != b':' || stamp[16] != b':'
-        || stamp[19] != b':'
-    {
-        return None;
-    }
-    let separator = stamp[10];
-    if separator != b'T' && separator != b' ' {
-        return None;
-    }
-    if !is_digits_4(&stamp[0..4])
-        || !is_digits_2(&stamp[5..7])
-        || !is_digits_2(&stamp[8..10])
-        || !is_digits_2(&stamp[11..13])
-        || !is_digits_2(&stamp[14..16])
-        || !is_digits_2(&stamp[17..19])
-    {
-        return None;
-    }
-    let hour = (stamp[11] - b'0') * 10 + (stamp[12] - b'0');
-    let mut date = [0u8; 10];
-    date.copy_from_slice(&stamp[0..10]);
-    Some((skip_space_ansi(buf, start + 20, end), start, start + 19, hour, date))
+    let head = stamp.first_chunk::<16>()?;
+    let tail = stamp[4..].first_chunk::<16>()?;
+    let (date, time) = if stamp[10] == b' ' {
+        (DATE_SPACE, TIME_SPACE)
+    } else {
+        (DATE_T, TIME)
+    };
+    (date.matches(head) && time.matches(tail))
+        .then(|| skip_space_ansi(buf, start + TIMESTAMP_LEN + 1, end))
 }
 
 /// Path token: stops at space, tab, or an ANSI escape.
 #[inline(always)]
-pub(super) fn read_token(buf: &[u8], mut index: usize, end: usize) -> Option<(usize, usize, usize)> {
+pub(super) fn read_token(buf: &[u8], mut index: usize, end: usize) -> Option<(usize, usize)> {
     index = skip_space_ansi(buf, index, end);
-    if index >= end {
-        return None;
+    let mut token_end = index;
+    // All three delimiters are at most a space; other control bytes belong to the token.
+    loop {
+        token_end = find_at_most(&buf[..end], token_end, b' ');
+        if token_end >= end || matches!(buf[token_end], b' ' | b'\t' | 0x1b) {
+            break;
+        }
+        token_end += 1;
     }
-    let token_len = memchr3(b' ', b'\t', 0x1b, &buf[index..end]).unwrap_or(end - index);
-    if token_len == 0 {
-        return None;
-    }
-    let token_end = index + token_len;
-    Some((index, token_end, token_end))
+    (token_end > index).then_some((index, token_end))
 }
 
 const INV_POW10: [f32; 10] = [
@@ -129,6 +106,12 @@ const INV_POW10: [f32; 10] = [
     0.00000001,
     0.000000001,
 ];
+
+/// `whole.fraction`, whose fraction has `digits` digits (at most 9).
+#[inline(always)]
+pub(super) fn decimal(whole: u32, fraction: u32, digits: usize) -> f32 {
+    whole as f32 + fraction as f32 * INV_POW10[digits]
+}
 
 #[inline(always)]
 pub(super) fn parse_float(buf: &[u8], mut index: usize, end: usize) -> Option<(f32, usize)> {
@@ -153,7 +136,7 @@ pub(super) fn parse_float(buf: &[u8], mut index: usize, end: usize) -> Option<(f
         if index == start || (index == fraction_start && fraction_start == start + 1) {
             return None;
         }
-        return Some(((integer as f32) + (fraction as f32) * INV_POW10[fraction_digits], index));
+        return Some((decimal(integer, fraction, fraction_digits), index));
     }
     if index == start {
         return None;
@@ -170,17 +153,6 @@ fn consume_digits(buf: &[u8], mut index: usize, end: usize) -> (u32, usize) {
         index += 1;
     }
     (value, index)
-}
-
-pub(super) fn find_cron_mark(buf: &[u8], from: usize, end: usize) -> Option<usize> {
-    if from >= end {
-        return None;
-    }
-    // Most lines have no '[' — skip full-line memmem for "[cron]".
-    if memchr(b'[', &buf[from..end]).is_none() {
-        return None;
-    }
-    memmem::find(&buf[from..end], CRON_MARK).map(|relative| from + relative)
 }
 
 pub(super) fn has_non_space(buf: &[u8], start: usize, end: usize) -> bool {

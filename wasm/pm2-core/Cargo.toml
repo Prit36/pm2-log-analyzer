@@ -21,6 +21,7 @@ hashbrown = { version = "0.17", default-features = false, features = [
 # Faster than foldhash on byte/string keys (path intern).
 rapidhash = "4"
 memchr = "2.8"
+simd-core = { path = "../simd-core" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # CLI must match crate version exactly (`cargo install -f wasm-bindgen-cli --version 0.2.130`).

@@ -8,8 +8,7 @@ use rapidhash::v3::rapidhash_v3;
 use crate::fingerprint::{MongoOp, describe, detect_op};
 use crate::json::{members, text};
 use crate::parse::{
-    ClientMetadata, Event, Login, ParsedLine, SlowQuery, command_of, command_start,
-    originating_command_of, parse_event, parse_line,
+    ClientMetadata, Event, Head, Login, ParsedLine, SlowQuery, parse_event, parse_line,
 };
 
 const HOUR_MS: i64 = 3_600_000;
@@ -72,10 +71,16 @@ impl Engine {
         let mut cursor = from;
         while let Some(pos) = memchr(b'\n', &view[cursor..]) {
             let line_end = cursor + pos;
-            self.accept_line(&view[cursor..line_end]);
+            self.accept_line(view, cursor, line_end);
             cursor = line_end + 1;
         }
+        self.end_window(view);
         cursor
+    }
+
+    fn end_window(&mut self, window: &[u8]) {
+        self.samples
+            .end_window(window, &self.rows, &self.shapes, &self.namespaces);
     }
 
     /// Finish the carry's partial line, then parse the rest of the view.
@@ -85,18 +90,22 @@ impl Engine {
             return;
         };
         self.carry.extend_from_slice(&view[..pos]);
-        let carry = std::mem::take(&mut self.carry);
-        self.accept_line(&carry);
+        self.accept_carry();
         let cursor = self.consume_lines(view, pos + 1);
         if cursor < view.len() {
             self.carry.extend_from_slice(&view[cursor..]);
         }
     }
 
+    fn accept_carry(&mut self) {
+        let carry = std::mem::take(&mut self.carry);
+        self.accept_line(&carry, 0, carry.len());
+        self.end_window(&carry);
+    }
+
     pub fn end_shard(&mut self) {
         if !self.carry.is_empty() {
-            let carry = std::mem::take(&mut self.carry);
-            self.accept_line(&carry);
+            self.accept_carry();
         }
     }
 
@@ -139,37 +148,26 @@ impl Engine {
                     }
                 }
             };
-            self.accept_line(&slice[cursor..line_end]);
+            self.accept_line(slice, cursor, line_end);
             cursor = line_end + 1;
         }
+        self.end_window(slice);
 
         self.rows.len() - before
     }
 
-    /// Parse shard slice directly from the Wasm ingest window without copying.
-    pub fn parse_shard_ingest(
-        &mut self,
-        len: u32,
-        shard_start: usize,
-        shard_end: usize,
-        file_size: usize,
-    ) -> usize {
-        let n = (len as usize).min(self.ingest.len());
-        let ingest = std::mem::take(&mut self.ingest);
-        let count = self.parse_shard(&ingest[..n], shard_start, shard_end, file_size);
-        self.ingest = ingest;
-        count
-    }
-
-    pub fn accept_line(&mut self, line: &[u8]) {
+    fn accept_line(&mut self, window: &[u8], start: usize, end: usize) {
         self.total_lines += 1;
-        let line = line.trim_ascii();
+        let line = window[start..end].trim_ascii_start();
+        let start = end - line.len();
+        let line = line.trim_ascii_end();
         if line.is_empty() {
             return;
         }
-        match parse_line(line) {
+        let head = Head::read(line);
+        match parse_line(&head, line) {
             ParsedLine::SlowQuery(query) => {
-                self.accept_slow_query(query, line);
+                self.accept_slow_query(query, line, start);
                 return;
             }
             ParsedLine::Connection {
@@ -182,12 +180,13 @@ impl Engine {
             ParsedLine::ClientMetadata(metadata) => self.accept_client_metadata(metadata),
             ParsedLine::Other => {}
         }
-        if let Some(event) = parse_event(line) {
+        if let Some(event) = parse_event(&head, line) {
             self.accept_event(event, line);
         }
     }
 
-    fn accept_slow_query(&mut self, query: SlowQuery, line: &[u8]) {
+    /// `line` starts at `start` in the window being parsed.
+    fn accept_slow_query(&mut self, query: SlowQuery, line: &[u8], start: usize) {
         let metrics = &query.metrics;
         let (op, shape) = self.resolve_shape(&query, line);
         let host = self.host(metrics.remote.host).0;
@@ -207,7 +206,7 @@ impl Engine {
             keys: metrics.keys_examined,
             returned: metrics.returned,
             response_bytes: metrics.response_bytes,
-            namespace: self.namespace_of(query.namespace, line),
+            namespace: self.namespace_of(query.namespace, query.command),
             plan: self.plans.intern(metrics.plan),
             shape,
             host,
@@ -219,13 +218,14 @@ impl Engine {
             return;
         }
         self.rows.push(row);
-        self.samples.offer(&self.rows, &self.shapes, line);
+        self.samples
+            .offer(&self.rows, &self.shapes, start, line.len());
     }
 
     /// Whole write commands are logged under `db.$cmd`; their collection is in the command.
-    fn namespace_of(&mut self, namespace: &str, line: &[u8]) -> u32 {
+    fn namespace_of(&mut self, namespace: &str, command: &[u8]) -> u32 {
         let collection = namespace.strip_suffix(".$cmd").and_then(|db| {
-            let (_, value) = members(command_start(line)).next()?;
+            let (_, value) = members(command).next()?;
             (value.first() == Some(&b'"')).then(|| format!("{db}.{}", text(value)))
         });
         self.namespaces
@@ -236,9 +236,9 @@ impl Engine {
     /// command without its values, so the command is only read once per hash.
     fn resolve_shape(&mut self, query: &SlowQuery, line: &[u8]) -> (MongoOp, u32) {
         let metrics = &query.metrics;
-        let op = detect_op(command_start(line));
+        let op = detect_op(query.command);
         if metrics.shape_hash.is_empty() {
-            let shape = describe(op, command_of(line), originating_command_of(line));
+            let shape = describe(op, query.command, line);
             let text_key = rapidhash_v3(shape.text.as_bytes());
             let id = self.add_shape(ShapeEntry {
                 shape,
@@ -258,7 +258,7 @@ impl Engine {
         let id = match known {
             Some(id) if self.shapes[id as usize].complete || metrics.truncated => id,
             _ => {
-                let shape = describe(op, command_of(line), originating_command_of(line));
+                let shape = describe(op, query.command, line);
                 self.add_shape(ShapeEntry {
                     text_key: rapidhash_v3(shape.text.as_bytes()),
                     shape,

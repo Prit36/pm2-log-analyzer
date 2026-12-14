@@ -4,10 +4,9 @@
 //! cron aggregation, dates, unmatched sample) is computed here. JS only parses this
 //! JSON and hands it to the store.
 
-use hashbrown::hash_map::Entry;
 use hashbrown::{HashMap, HashSet};
 
-use pm2_core::{CronEv, DailyAcc, HourlyAcc, Pm2Engine};
+use pm2_core::{CronEv, DailyAcc, EndpointHist, HourlyAcc, Pm2Engine};
 use rayon::prelude::*;
 
 use crate::cron::{aggregate_cron, build_cron_summary, CronRow, CronSummary};
@@ -74,10 +73,10 @@ struct DaySummary {
     hourly_stats: Vec<HourlyBucket>,
 }
 
+/// The UI's result without its `api` rows, which the merge buckets write themselves.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AggregatedResult {
-    api: Vec<ApiRow>,
     cron: Vec<CronRow>,
     summary: LogSummary,
     cron_summary: CronSummary,
@@ -99,12 +98,12 @@ struct MergedEndpoint {
     min: f32,
     max: f32,
     error_count: u32,
-    sketch: Box<pm2_core::RelHist>,
+    sketch: EndpointHist,
 }
 
 impl MergedEndpoint {
     /// Fold one more endpoint in, preserving the smallest non-zero minimum.
-    fn absorb(&mut self, endpoint: &pm2_core::DecodedEndpoint) {
+    fn absorb(&mut self, endpoint: pm2_core::DecodedEndpoint) {
         self.count += endpoint.count;
         self.sum += endpoint.sum;
         if endpoint.count > 0 && (self.count == endpoint.count || endpoint.min < self.min) {
@@ -114,7 +113,7 @@ impl MergedEndpoint {
             self.max = endpoint.max;
         }
         self.error_count += endpoint.error_count;
-        self.sketch.merge(&endpoint.sketch);
+        self.sketch.merge(endpoint.sketch);
     }
 }
 
@@ -150,11 +149,11 @@ pub fn finalize_pm2_with_partials(
         || merge_api_endpoints(partitioned),
         || collect_shard_diagnostics(shards, &date_filter, options),
     );
+    let api = api.map_err(|error| format!("failed to serialize PM2 endpoints: {error}"))?;
     let t_join = t1.elapsed().as_millis();
 
     let t2 = std::time::Instant::now();
     let result = AggregatedResult {
-        api,
         cron: diagnostics.cron,
         summary,
         cron_summary: diagnostics.cron_summary,
@@ -170,9 +169,27 @@ pub fn finalize_pm2_with_partials(
         daily_stats: diagnostics.daily,
     };
 
-    let json = serde_json::to_string(&result).map_err(|error| format!("failed to serialize PM2 result: {error}"));
+    let json = serde_json::to_string(&result)
+        .map(|rest| with_api_rows(&api, &rest))
+        .map_err(|error| format!("failed to serialize PM2 result: {error}"));
     let t_json = t2.elapsed().as_millis();
     eprintln!("[finalize-pm2] partition: {t_part}ms, join: {t_join}ms, json: {t_json}ms");
+    json
+}
+
+/// The result JSON object `rest` with the buckets' rows as its `api` array.
+fn with_api_rows(buckets: &[String], rest: &str) -> String {
+    let rows: usize = buckets.iter().map(|rows| rows.len() + 1).sum();
+    let mut json = String::with_capacity(rows + rest.len() + 16);
+    json.push_str("{\"api\":[");
+    for rows in buckets.iter().filter(|rows| !rows.is_empty()) {
+        if !json.ends_with('[') {
+            json.push(',');
+        }
+        json.push_str(rows);
+    }
+    json.push_str("],");
+    json.push_str(&rest[1..]);
     json
 }
 
@@ -244,7 +261,7 @@ impl PartialTotals {
             } else {
                 0.0
             },
-            p95_ms: self.sketch.quantile_ms(0.95),
+            p95_ms: self.sketch.quantiles4_ms()[2],
             errors: self.errors,
             slow: self.slow,
         }
@@ -269,26 +286,22 @@ fn merge_partials(partials: Vec<pm2_core::DecodedPartial>) -> MergedPartials {
     }
 }
 
-/// Merge the partitioned endpoints into one row per `(method, path)`.
+/// Merge the partitioned endpoints into one row per `(method, path)`, as JSON per bucket.
 fn merge_api_endpoints(
     partitioned: [Vec<pm2_core::DecodedEndpoint>; NUM_MERGE_BUCKETS],
-) -> Vec<ApiRow> {
-    let buckets: Vec<Vec<ApiRow>> = partitioned.into_par_iter().map(merge_api_bucket).collect();
-    let total_unique: usize = buckets.iter().map(Vec::len).sum();
-    let mut api = Vec::with_capacity(total_unique);
-    for bucket in buckets {
-        api.extend(bucket);
-    }
-    api
+) -> Result<Vec<String>, serde_json::Error> {
+    partitioned.into_par_iter().map(merge_api_bucket).collect()
 }
 
-/// One hash bucket's rows.
-fn merge_api_bucket(bucket_endpoints: Vec<pm2_core::DecodedEndpoint>) -> Vec<ApiRow> {
+/// One hash bucket's rows as comma-separated JSON objects.
+fn merge_api_bucket(
+    bucket_endpoints: Vec<pm2_core::DecodedEndpoint>,
+) -> Result<String, serde_json::Error> {
     let mut maps: ApiMethodMaps = ApiMethodMaps::new();
     for endpoint in bucket_endpoints {
         maps.absorb(endpoint);
     }
-    maps.into_rows()
+    maps.into_json()
 }
 
 /// Per-method endpoint accumulators for one bucket.
@@ -314,7 +327,7 @@ impl ApiMethodMaps {
         let method = (endpoint.method as usize).min(5);
         let map = &mut self.maps[method];
         match map.get_mut(&endpoint.path) {
-            Some(acc) => acc.absorb(&endpoint),
+            Some(acc) => acc.absorb(endpoint),
             None => {
                 let pm2_core::DecodedEndpoint {
                     count,
@@ -341,15 +354,18 @@ impl ApiMethodMaps {
         }
     }
 
-    fn into_rows(self) -> Vec<ApiRow> {
-        let mut rows = Vec::new();
+    fn into_json(self) -> Result<String, serde_json::Error> {
+        let mut rows = String::new();
         for (index, map) in self.maps.into_iter().enumerate() {
             let method = METHODS[index % METHODS.len()];
             for (path, merged) in map {
-                rows.push(api_row(method, path, &merged));
+                if !rows.is_empty() {
+                    rows.push(',');
+                }
+                rows.push_str(&serde_json::to_string(&api_row(method, path, &merged))?);
             }
         }
-        rows
+        Ok(rows)
     }
 }
 
@@ -409,8 +425,7 @@ fn collect_shard_diagnostics(
     date_filter: &str,
     options: &Pm2ParseOptions,
 ) -> ShardDiagnostics {
-    let hourly = merge_hourly(shards);
-    let daily = merge_daily(shards);
+    let (hourly, daily) = merge_hours(shards);
     let hourly_stats = finalize_hourly(&hourly);
     let daily_stats: Vec<DaySummary> = daily.iter().map(finalize_day).collect();
     let active_hourly = if date_filter.is_empty() {
@@ -441,38 +456,26 @@ fn collect_shard_diagnostics(
     }
 }
 
-/// The 24 hour-of-day buckets, merged across shards.
-fn merge_hourly(shards: &[Pm2Engine]) -> [HourlyAcc; 24] {
+/// The 24 hour-of-day buckets and the days in date order, merged across shards.
+fn merge_hours(shards: &[Pm2Engine]) -> ([HourlyAcc; 24], Vec<DailyAcc>) {
     let mut hourly: [HourlyAcc; 24] = std::array::from_fn(|_| HourlyAcc::new());
-    for shard in shards {
-        for (index, bucket) in shard.inner().hourly_accs().iter().enumerate() {
-            hourly[index].merge(bucket);
-        }
-    }
-    hourly
-}
-
-/// The per-day rollups, merged and sorted by date.
-fn merge_daily(shards: &[Pm2Engine]) -> Vec<DailyAcc> {
-    merge_days(shards.iter().flat_map(|shard| shard.inner().daily_accs()))
-}
-
-/// Day accumulators from several shards, merged by date and sorted.
-fn merge_days<'a>(accs: impl Iterator<Item = &'a DailyAcc>) -> Vec<DailyAcc> {
-    let mut daily_map: HashMap<[u8; 10], DailyAcc> = HashMap::with_capacity(32);
-    for acc in accs {
-        match daily_map.entry(acc.date) {
-            Entry::Vacant(slot) => {
-                slot.insert(acc.clone());
+    let mut days: HashMap<[u8; 10], DailyAcc> = HashMap::with_capacity(32);
+    for engine in shards.iter().map(Pm2Engine::inner) {
+        for cell in engine.hours() {
+            if let Some(hour) = hourly.get_mut(cell.hour as usize) {
+                hour.merge(&cell.acc);
             }
-            Entry::Occupied(mut slot) => {
-                slot.get_mut().merge(acc);
+            if cell.date_id > 0 {
+                let date = engine.dates()[cell.date_id as usize - 1];
+                days.entry(date)
+                    .or_insert_with(|| DailyAcc::new(date))
+                    .absorb(cell);
             }
         }
     }
-    let mut daily: Vec<DailyAcc> = daily_map.into_values().collect();
+    let mut daily: Vec<DailyAcc> = days.into_values().collect();
     daily.sort_unstable_by_key(|acc| acc.date);
-    daily
+    (hourly, daily)
 }
 
 /// One endpoint's filtered hits over time, in the dashboard's day / hour shapes.

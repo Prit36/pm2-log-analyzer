@@ -1,6 +1,9 @@
 //! Query shapes: what a command asks for without its values, and the index that would serve it.
 
-use crate::json::{elements, member, members, text};
+use std::borrow::Cow;
+
+use crate::json::{Walk, elements, member, members, text};
+use crate::parse::originating_command_of;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
@@ -114,70 +117,70 @@ impl Match {
     }
 }
 
-struct Field {
-    name: String,
+struct Field<'a> {
+    name: Cow<'a, str>,
     matched: Match,
+}
+
+impl Field<'_> {
+    fn display(&self) -> Cow<'_, str> {
+        match self.matched.label() {
+            "" => Cow::Borrowed(&self.name),
+            label => format!("{}{label}", self.name).into(),
+        }
+    }
 }
 
 /// A filter reduced to its fields.
 #[derive(Default)]
-struct Filter {
-    fields: Vec<Field>,
+struct Filter<'a> {
+    fields: Vec<Field<'a>>,
     /// The fields of each `$or` branch.
-    branches: Vec<Vec<Field>>,
+    branches: Vec<Vec<Field<'a>>>,
     /// `$or`, `$nor` and the other top-level operators, in display form.
-    operators: Vec<String>,
+    operators: Vec<Cow<'a, str>>,
 }
 
-impl Filter {
-    fn read(object: &[u8]) -> Self {
+impl<'a> Filter<'a> {
+    fn read(walk: &mut Walk<'a>) -> Self {
         let mut filter = Self::default();
-        filter.add(object);
+        filter.add(walk);
         filter
     }
 
-    fn add(&mut self, object: &[u8]) {
-        for (key, value) in members(object) {
-            match key {
-                b"$and" => elements(value).for_each(|part| self.add(part)),
-                b"$or" | b"$nor" => {
-                    let mut branches = Vec::new();
-                    collect_branches(value, key, &mut branches);
-                    let parts: Vec<Filter> = branches.into_iter().map(Filter::read).collect();
-                    let mut names: Vec<String> = Vec::new();
-                    for part in &parts {
-                        for name in part.names() {
-                            push_unique(&mut names, name);
-                        }
-                    }
-                    let operator = String::from_utf8_lossy(key);
-                    push_unique(
-                        &mut self.operators,
-                        format!("{operator} [{}]", names.join(", ")),
-                    );
-                    if key == b"$or" && self.branches.is_empty() {
-                        self.branches = parts.into_iter().map(|part| part.fields).collect();
-                    }
+    fn add(&mut self, walk: &mut Walk<'a>) {
+        walk.members(|walk, key| match key {
+            b"$and" => walk.elements(|walk| self.add(walk)),
+            b"$or" | b"$nor" => {
+                let mut parts = Vec::new();
+                read_branches(walk, key, &mut parts);
+                let mut names = Vec::new();
+                for name in parts.iter().flat_map(Filter::names) {
+                    push_unique(&mut names, name);
                 }
-                _ if key.first() == Some(&b'$') => {
-                    if key != b"$comment" {
-                        push_unique(
-                            &mut self.operators,
-                            String::from_utf8_lossy(key).into_owned(),
-                        );
-                    }
-                }
-                _ => {
-                    let name = text(key);
-                    if !self.fields.iter().any(|field| field.name == name) {
-                        self.fields.push(Field {
-                            name,
-                            matched: match_kind(value),
-                        });
-                    }
+                let operator = String::from_utf8_lossy(key);
+                let shown = format!("{operator} [{}]", names.join(", "));
+                push_unique(&mut self.operators, shown.into());
+                if key == b"$or" && self.branches.is_empty() {
+                    self.branches = parts.into_iter().map(|part| part.fields).collect();
                 }
             }
-        }
+            [b'$', ..] => {
+                if key != b"$comment" {
+                    push_unique(&mut self.operators, String::from_utf8_lossy(key));
+                }
+                walk.value();
+            }
+            _ => {
+                let name = text(key);
+                if self.fields.iter().any(|field| field.name == name) {
+                    walk.value();
+                } else {
+                    let matched = match_kind(walk);
+                    self.fields.push(Field { name, matched });
+                }
+            }
+        });
     }
 
     /// Adds another filter that has to hold too.
@@ -195,22 +198,22 @@ impl Filter {
         }
     }
 
-    fn names(&self) -> impl Iterator<Item = String> + '_ {
+    fn names(&self) -> impl Iterator<Item = Cow<'_, str>> {
         self.fields
             .iter()
-            .map(|field| format!("{}{}", field.name, field.matched.label()))
-            .chain(self.operators.iter().cloned())
+            .map(Field::display)
+            .chain(self.operators.iter().map(|name| Cow::Borrowed(&**name)))
     }
 
     fn display(&self) -> String {
         format!("{{{}}}", self.names().collect::<Vec<_>>().join(", "))
     }
 
-    fn regex_fields(&self) -> Vec<String> {
+    fn regex_fields(&self) -> Vec<&str> {
         let mut names = Vec::new();
         for field in self.fields.iter().chain(self.branches.iter().flatten()) {
             if field.matched == Match::Regex {
-                push_unique(&mut names, field.name.clone());
+                push_unique(&mut names, &*field.name);
             }
         }
         names
@@ -218,35 +221,44 @@ impl Filter {
 }
 
 /// The branches of an `$or` or `$nor`, with one that only wraps another `$or` opened up.
-fn collect_branches<'a>(value: &'a [u8], operator: &[u8], branches: &mut Vec<&'a [u8]>) {
-    for branch in elements(value) {
-        let mut parts = members(branch);
-        match (parts.next(), parts.next()) {
-            (Some((b"$or", nested)), None) if operator == b"$or" => {
-                collect_branches(nested, operator, branches);
+fn read_branches<'a>(walk: &mut Walk<'a>, operator: &[u8], branches: &mut Vec<Filter<'a>>) {
+    walk.elements(|walk| {
+        let start = walk.clone();
+        if operator == b"$or" && walk.enter(b'{') && walk.key() == Some(b"$or") {
+            let known = branches.len();
+            read_branches(walk, operator, branches);
+            if walk.key().is_none() {
+                return;
             }
-            _ => branches.push(branch),
+            branches.truncate(known);
         }
-    }
+        *walk = start;
+        branches.push(Filter::read(walk));
+    });
 }
 
-fn push_unique(list: &mut Vec<String>, value: String) {
+fn push_unique<T: PartialEq>(list: &mut Vec<T>, value: T) {
     if !list.contains(&value) {
         list.push(value);
     }
 }
 
-fn match_kind(value: &[u8]) -> Match {
-    if value.first() != Some(&b'{') {
+fn match_kind(walk: &mut Walk) -> Match {
+    let start = walk.clone();
+    if !walk.enter(b'{') {
+        walk.value();
         return Match::Equal;
     }
     let mut found = None;
-    for (key, operand) in members(value) {
+    while let Some(key) = walk.key() {
+        let operand = walk.value();
         let kind = match key {
             b"$regularExpression" => regex_kind(operand),
             b"$regex" => match member(operand, b"$regularExpression") {
                 Some(expression) => regex_kind(expression),
-                None if operand.starts_with(b"\"^") && member(value, b"$options").is_none() => {
+                None if operand.starts_with(b"\"^")
+                    && member(start.rest(), b"$options").is_none() =>
+                {
                     Match::Prefix
                 }
                 None => Match::Regex,
@@ -259,7 +271,11 @@ fn match_kind(value: &[u8]) -> Match {
             b"$ne" | b"$nin" | b"$not" | b"$type" | b"$size" | b"$mod" => Match::Not,
             b"$options" => continue,
             // Extended JSON (`$oid`, `$date`, …) and embedded documents are plain values.
-            _ => return Match::Equal,
+            _ => {
+                *walk = start;
+                walk.value();
+                return Match::Equal;
+            }
         };
         let rank = |kind: Match| match kind {
             Match::Regex => 0,
@@ -290,9 +306,9 @@ fn regex_kind(expression: &[u8]) -> Match {
 }
 
 /// One field of a sort or index key pattern.
-type Key = (String, bool);
+type Key<'a> = (Cow<'a, str>, bool);
 
-fn sort_keys(object: &[u8]) -> Vec<Key> {
+fn sort_keys(object: &[u8]) -> Vec<Key<'_>> {
     members(object)
         .filter(|(_, direction)| direction.first() != Some(&b'{'))
         .map(|(name, direction)| (text(name), direction.first() == Some(&b'-')))
@@ -319,65 +335,64 @@ pub struct Shape {
     pub regex: String,
 }
 
-/// The shape of `command`. A `getMore` is described by the command that opened its cursor.
-pub fn describe(op: MongoOp, command: &[u8], originating: Option<&[u8]>) -> Shape {
+/// The shape of `command`, which may run on past its end. A `getMore` is described by the
+/// command that opened its cursor, found in the rest of the `line`.
+pub fn describe(op: MongoOp, command: &[u8], line: &[u8]) -> Shape {
     let mut filter = Filter::default();
     let mut sort = Vec::new();
-    let text = match op {
-        MongoOp::Find => {
-            filter = Filter::read(member(command, b"filter").unwrap_or_default());
-            sort = member(command, b"sort").map(sort_keys).unwrap_or_default();
-            with_sort(filter.display(), &sort)
-        }
-        MongoOp::FindAndModify => {
-            filter = Filter::read(member(command, b"query").unwrap_or_default());
-            sort = member(command, b"sort").map(sort_keys).unwrap_or_default();
-            with_sort(filter.display(), &sort)
-        }
-        MongoOp::Aggregate => pipeline_text(
-            member(command, b"pipeline").unwrap_or_default(),
-            &mut filter,
-            &mut sort,
-        ),
-        MongoOp::Distinct => {
-            filter = Filter::read(member(command, b"query").unwrap_or_default());
-            let field = member(command, b"key").map(text).unwrap_or_default();
-            if filter.names().next().is_none() {
-                field
-            } else {
-                format!("{field} where {}", filter.display())
+    let mut stages = String::new();
+    let mut field = Cow::default();
+    match op {
+        MongoOp::Find
+        | MongoOp::FindAndModify
+        | MongoOp::Aggregate
+        | MongoOp::Distinct
+        | MongoOp::Count
+        | MongoOp::Update
+        | MongoOp::Delete => Walk::new(command).members(|walk, key| match (op, key) {
+            (MongoOp::Find, b"filter")
+            | (MongoOp::FindAndModify | MongoOp::Distinct | MongoOp::Count, b"query")
+            | (MongoOp::Update | MongoOp::Delete, b"q") => filter = Filter::read(walk),
+            (MongoOp::Find | MongoOp::FindAndModify, b"sort") => sort = sort_keys(walk.value()),
+            (MongoOp::Aggregate, b"pipeline") => {
+                stages = pipeline_text(walk, &mut filter, &mut sort);
             }
-        }
-        MongoOp::Count => {
-            filter = Filter::read(member(command, b"query").unwrap_or_default());
-            filter.display()
-        }
-        MongoOp::Update | MongoOp::Delete => {
-            let batch: &[u8] = if op == MongoOp::Update {
-                b"updates"
-            } else {
-                b"deletes"
-            };
-            let query = member(command, b"q").or_else(|| {
-                let first = elements(member(command, batch)?).next()?;
-                member(first, b"q")
-            });
-            filter = Filter::read(query.unwrap_or_default());
-            filter.display()
-        }
+            (MongoOp::Distinct, b"key") => field = text(walk.value()),
+            (MongoOp::Update, b"updates") | (MongoOp::Delete, b"deletes") => {
+                let first = elements(walk.value()).next();
+                if let Some(query) = first.and_then(|first| member(first, b"q")) {
+                    filter = Filter::read(&mut Walk::new(query));
+                }
+            }
+            _ => {
+                walk.value();
+            }
+        }),
         MongoOp::GetMore => {
-            return match originating {
-                Some(origin) => describe(detect_op(origin), origin, None),
+            return match originating_command_of(line) {
+                Some(origin) => describe(detect_op(origin), origin, &[]),
                 None => Shape {
                     text: "cursor".into(),
                     ..Shape::default()
                 },
             };
         }
-        _ => members(command)
-            .next()
-            .map(|(name, _)| text(name))
-            .unwrap_or_default(),
+        _ => {
+            field = members(command)
+                .next()
+                .map(|(name, _)| text(name))
+                .unwrap_or_default()
+        }
+    }
+    let text = match op {
+        MongoOp::Find | MongoOp::FindAndModify => with_sort(filter.display(), &sort),
+        MongoOp::Aggregate if stages.is_empty() => "pipeline".into(),
+        MongoOp::Aggregate => stages,
+        MongoOp::Distinct if filter.names().next().is_some() => {
+            format!("{field} where {}", filter.display())
+        }
+        MongoOp::Count | MongoOp::Update | MongoOp::Delete => filter.display(),
+        _ => field.into_owned(),
     };
     Shape {
         text,
@@ -396,56 +411,66 @@ fn with_sort(filter: String, sort: &[Key]) -> String {
 
 /// The stages of a pipeline, collecting the filter and sort an index could serve: the
 /// `$match` stages at the start and a `$sort` right after them.
-fn pipeline_text(pipeline: &[u8], filter: &mut Filter, sort: &mut Vec<Key>) -> String {
-    let mut stages = Vec::new();
+fn pipeline_text<'a>(
+    walk: &mut Walk<'a>,
+    filter: &mut Filter<'a>,
+    sort: &mut Vec<Key<'a>>,
+) -> String {
+    let mut stages: Vec<String> = Vec::new();
     let mut leading = true;
-    for stage in elements(pipeline) {
-        let Some((name, body)) = members(stage).next() else {
-            continue;
+    walk.elements(|walk| {
+        if !walk.enter(b'{') {
+            walk.value();
+            return;
+        }
+        let Some(name) = walk.key() else {
+            return;
         };
-        let name = String::from_utf8_lossy(name);
-        let text = match &*name {
-            "$match" => {
-                let matched = Filter::read(body);
+        let is_match = name == b"$match";
+        let text = match name {
+            b"$match" => {
+                let matched = Filter::read(walk);
                 let text = format!("$match {}", matched.display());
                 if leading {
                     filter.merge(matched);
                 }
                 text
             }
-            "$sort" => {
-                let keys = sort_keys(body);
+            b"$sort" => {
+                let keys = sort_keys(walk.value());
                 let text = format!("$sort {}", display_keys(&keys));
                 if leading {
                     *sort = keys;
                 }
                 text
             }
-            "$group" => format!(
-                "$group {}",
-                group_key(member(body, b"_id").unwrap_or_default())
-            ),
-            "$lookup" => match member(body, b"from") {
+            b"$group" => {
+                let id = member(walk.value(), b"_id");
+                format!("$group {}", group_key(id.unwrap_or_default()))
+            }
+            b"$lookup" => match member(walk.value(), b"from") {
                 Some(from) => format!("$lookup {}", text(from)),
-                None => name.to_string(),
+                None => "$lookup".into(),
             },
-            _ => name.to_string(),
+            _ => {
+                walk.value();
+                String::from_utf8_lossy(name).into_owned()
+            }
         };
-        leading &= name == "$match";
+        while walk.key().is_some() {
+            walk.value();
+        }
+        leading &= is_match;
         stages.push(text);
-    }
-    if stages.is_empty() {
-        "pipeline".into()
-    } else {
-        stages.join(" → ")
-    }
+    });
+    stages.join(" → ")
 }
 
 fn group_key(id: &[u8]) -> String {
     match id.first() {
         Some(b'"') => text(id).trim_start_matches('$').to_string(),
         Some(b'{') => {
-            let names: Vec<String> = members(id).map(|(name, _)| text(name)).collect();
+            let names: Vec<_> = members(id).map(|(name, _)| text(name)).collect();
             format!("{{{}}}", names.join(", "))
         }
         _ => "all".into(),
@@ -476,10 +501,10 @@ fn index_patterns(filter: &Filter, sort: &[Key]) -> String {
 }
 
 fn index_pattern(fields: &[Field], sort: &[Key]) -> Option<String> {
-    let mut keys: Vec<Key> = Vec::new();
-    let add = |keys: &mut Vec<Key>, name: &str, descending: bool| {
-        if !keys.iter().any(|(known, _)| known == name) {
-            keys.push((name.to_string(), descending));
+    let mut keys: Vec<(&str, bool)> = Vec::new();
+    let mut add = |name, descending| {
+        if !keys.iter().any(|(known, _)| *known == name) {
+            keys.push((name, descending));
         }
     };
     for wanted in [Match::Equal, Match::In] {
@@ -488,17 +513,17 @@ fn index_pattern(fields: &[Field], sort: &[Key]) -> Option<String> {
             if field.name == "_id" {
                 return None;
             }
-            add(&mut keys, &field.name, false);
+            add(&field.name, false);
         }
     }
     for (name, descending) in sort {
-        add(&mut keys, name, *descending);
+        add(name, *descending);
     }
     let range = fields
         .iter()
         .find(|field| matches!(field.matched, Match::Range | Match::Prefix));
     if let Some(field) = range {
-        add(&mut keys, &field.name, false);
+        add(&field.name, false);
     }
     keys.truncate(MAX_INDEX_FIELDS);
     if keys.is_empty() || (keys.len() == 1 && keys[0].0 == "_id") {

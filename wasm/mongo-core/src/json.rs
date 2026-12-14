@@ -1,51 +1,23 @@
 //! Shared JSON byte helpers. Commands in the log can be cut short by the server, so every
 //! walk ends quietly at the end of the bytes.
 
-/// Which of 64 bytes equal `wanted`, as a bitmask with the first byte lowest.
+use std::borrow::Cow;
+
+use simd_core::{block_at, equal_mask, find_any, prefix_xor};
+
+/// The bytes of a block that follow an escaping backslash. `escaped` is 1 when the block
+/// before ended in one, and is updated for the next block.
 #[inline(always)]
-fn equal_mask(block: &[u8; 64], wanted: u8) -> u64 {
-    #[cfg(target_arch = "wasm32")]
-    use std::arch::wasm32::{i8x16_bitmask as bitmask, u8x16_eq as equal, u8x16_splat, v128_load};
-    #[cfg(target_arch = "x86_64")]
-    use std::arch::x86_64::{
-        __m128i, _mm_cmpeq_epi8 as equal, _mm_loadu_si128, _mm_movemask_epi8 as bitmask,
-        _mm_set1_epi8,
-    };
-
-    let mut mask = 0;
-    for part in 0..4 {
-        // SAFETY: each of the four 16-byte loads lies inside the 64-byte block and needs no
-        // alignment; SSE2 is part of x86-64, and the Wasm build enables SIMD.
-        #[allow(unused_unsafe)]
-        let bits = unsafe {
-            let start = block.as_ptr().add(part * 16);
-            #[cfg(target_arch = "x86_64")]
-            let (bytes, wanted) = (
-                _mm_loadu_si128(start.cast::<__m128i>()),
-                _mm_set1_epi8(wanted as i8),
-            );
-            #[cfg(target_arch = "wasm32")]
-            let (bytes, wanted) = (v128_load(start.cast()), u8x16_splat(wanted));
-            bitmask(equal(bytes, wanted)) as u16
-        };
-        mask |= u64::from(bits) << (part * 16);
-    }
-    mask
-}
-
-/// The bytes of a block that follow an escaping backslash; `escaping` carries one that
-/// ends the block over to the next.
-fn escaped_mask(backslashes: u64, escaping: &mut bool) -> u64 {
-    let mut escaped = 0;
-    for bit in 0..64 {
-        if *escaping {
-            escaped |= 1 << bit;
-            *escaping = false;
-        } else {
-            *escaping = backslashes >> bit & 1 == 1;
-        }
-    }
-    escaped
+fn escaped_mask(backslashes: u64, escaped: &mut u64) -> u64 {
+    const EVEN: u64 = 0x5555_5555_5555_5555;
+    let backslashes = backslashes & !*escaped;
+    let after = backslashes << 1 | *escaped;
+    // Adding a run of backslashes to its start carries out past its end, which leaves the
+    // runs that start on odd bits told apart from the others by the parity of that end.
+    let odd_starts = backslashes & !EVEN & !after;
+    let (carried, overflow) = odd_starts.overflowing_add(backslashes);
+    *escaped = u64::from(overflow);
+    (EVEN ^ carried << 1) & after
 }
 
 /// The balanced `open`..`close` span starting at `start`, quoted strings respected.
@@ -55,27 +27,19 @@ fn escaped_mask(backslashes: u64, escaping: &mut bool) -> u64 {
 pub(crate) fn scan_balanced(bytes: &[u8], start: usize, open: u8, close: u8) -> &[u8] {
     let mut depth = 1;
     let mut index = start + 1;
-    let mut escaping = false;
+    let mut escaped = 0;
     // All ones while a string runs on from the block before.
     let mut in_string = 0u64;
+    let mut padded = [0; 64];
     while index < bytes.len() {
-        let mut padded = [0; 64];
-        let block = bytes[index..].first_chunk().unwrap_or_else(|| {
-            let rest = &bytes[index..];
-            padded[..rest.len()].copy_from_slice(rest);
-            &padded
-        });
+        let block = block_at(bytes, index, &mut padded);
         let mut quotes = equal_mask(block, b'"');
         let backslashes = equal_mask(block, b'\\');
-        if backslashes != 0 || escaping {
-            quotes &= !escaped_mask(backslashes, &mut escaping);
+        if backslashes | escaped != 0 {
+            quotes &= !escaped_mask(backslashes, &mut escaped);
         }
         // Every bit from an opening quote up to its closing one.
-        let mut strings = quotes;
-        for shift in [1, 2, 4, 8, 16, 32] {
-            strings ^= strings << shift;
-        }
-        strings ^= in_string;
+        let strings = prefix_xor(quotes) ^ in_string;
         in_string = ((strings as i64) >> 63) as u64;
         let opens = equal_mask(block, open) & !strings;
         let closes = equal_mask(block, close) & !strings;
@@ -98,9 +62,10 @@ pub(crate) fn scan_balanced(bytes: &[u8], start: usize, open: u8, close: u8) -> 
 }
 
 /// Index just past the closing quote of the string whose first character is at `index`.
+#[inline]
 fn string_end(bytes: &[u8], mut index: usize) -> usize {
-    while let Some(offset) = memchr::memchr2(b'"', b'\\', bytes.get(index..).unwrap_or(&[])) {
-        index += offset;
+    while let Some(found) = find_any(bytes, index, [b'"', b'\\']) {
+        index = found;
         if bytes[index] == b'"' {
             return index + 1;
         }
@@ -123,11 +88,8 @@ fn value_at(bytes: &[u8], start: usize) -> &[u8] {
         Some(b'[') => scan_balanced(bytes, start, b'[', b']'),
         Some(b'"') => &bytes[start..string_end(bytes, start + 1)],
         Some(_) => {
-            let length = bytes[start..]
-                .iter()
-                .position(|byte| matches!(byte, b',' | b'}' | b']') || byte.is_ascii_whitespace())
-                .unwrap_or(bytes.len() - start);
-            &bytes[start..start + length]
+            const ENDS: [u8; 6] = [b',', b'}', b']', b' ', b'\t', b'\r'];
+            &bytes[start..find_any(bytes, start, ENDS).unwrap_or(bytes.len())]
         }
         None => &[],
     }
@@ -209,12 +171,105 @@ pub(crate) fn elements(array: &[u8]) -> impl Iterator<Item = &[u8]> {
     })
 }
 
+/// Reads nested values front to back, so none is searched for its end before it is read.
+/// The methods that read a value leave the reader right after it.
+#[derive(Clone)]
+pub(crate) struct Walk<'a> {
+    bytes: &'a [u8],
+    index: usize,
+}
+
+impl<'a> Walk<'a> {
+    pub fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, index: 0 }
+    }
+
+    pub fn rest(&self) -> &'a [u8] {
+        self.bytes.get(self.index..).unwrap_or(&[])
+    }
+
+    /// The next byte that is no separator.
+    fn peek(&mut self) -> Option<u8> {
+        loop {
+            let byte = *self.bytes.get(self.index)?;
+            if byte != b',' && !byte.is_ascii_whitespace() {
+                return Some(byte);
+            }
+            self.index += 1;
+        }
+    }
+
+    /// Steps into the object or array here, if it starts with `open`.
+    pub fn enter(&mut self, open: u8) -> bool {
+        let found = self.peek() == Some(open);
+        self.index += usize::from(found);
+        found
+    }
+
+    /// The next key of the object entered, whose value is to be read next. Steps out of the
+    /// object after its last one.
+    pub fn key(&mut self) -> Option<&'a [u8]> {
+        let first = self.peek()?;
+        if first != b'"' {
+            self.index += usize::from(first == b'}');
+            return None;
+        }
+        let start = self.index + 1;
+        self.index = string_end(self.bytes, start);
+        let key = self.bytes.get(start..self.index - 1)?;
+        self.index = skip_space(self.bytes, self.index);
+        if self.bytes.get(self.index) != Some(&b':') {
+            return None;
+        }
+        self.index += 1;
+        Some(key)
+    }
+
+    /// The whole value here.
+    pub fn value(&mut self) -> &'a [u8] {
+        self.index = skip_space(self.bytes, self.index);
+        let value = value_at(self.bytes, self.index);
+        // Broken JSON has to make progress too.
+        self.index += value.len().max(1);
+        value
+    }
+
+    /// Calls `read` for every member of the object here; it has to read the value.
+    pub fn members(&mut self, mut read: impl FnMut(&mut Self, &'a [u8])) {
+        if !self.enter(b'{') {
+            self.value();
+            return;
+        }
+        while let Some(key) = self.key() {
+            read(self, key);
+        }
+    }
+
+    /// Calls `read` for every element of the array here; it has to read the element.
+    pub fn elements(&mut self, mut read: impl FnMut(&mut Self)) {
+        if !self.enter(b'[') {
+            self.value();
+            return;
+        }
+        loop {
+            match self.peek() {
+                None => return,
+                Some(b']') => {
+                    self.index += 1;
+                    return;
+                }
+                Some(_) => read(self),
+            }
+        }
+    }
+}
+
 /// The text of a string value, with its escapes resolved.
-pub(crate) fn text(value: &[u8]) -> String {
+pub(crate) fn text(value: &[u8]) -> Cow<'_, str> {
     let inner = value.strip_prefix(b"\"").unwrap_or(value);
     let inner = inner.strip_suffix(b"\"").unwrap_or(inner);
     if !inner.contains(&b'\\') {
-        return String::from_utf8_lossy(inner).into_owned();
+        return String::from_utf8_lossy(inner);
     }
     let mut out = Vec::with_capacity(inner.len());
     let mut bytes = inner.iter();
@@ -229,7 +284,7 @@ pub(crate) fn text(value: &[u8]) -> String {
             None => {}
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8_lossy(&out).into_owned().into()
 }
 
 /// The leading digits of a number value.

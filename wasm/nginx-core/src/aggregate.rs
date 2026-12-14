@@ -510,7 +510,7 @@ impl TimingAcc {
         }
     }
 
-    fn finish(self) -> Latency {
+    fn finish(&self) -> Latency {
         if self.count == 0 {
             return Latency::default();
         }
@@ -628,18 +628,69 @@ impl ErrorAcc {
     }
 }
 
+/// Values by name, with every name in one arena instead of a string each.
+#[derive(Default)]
+pub(crate) struct Table<V> {
+    names: Intern,
+    values: Vec<V>,
+}
+
+impl<V: Default> Table<V> {
+    /// The id of `name`, which must be text.
+    pub(crate) fn id(&mut self, name: &[u8]) -> u32 {
+        let (id, new) = self.names.intern(name);
+        if new {
+            self.values.push(V::default());
+        }
+        id
+    }
+
+    pub(crate) fn value(&mut self, name: &[u8]) -> &mut V {
+        let id = self.id(name);
+        &mut self.values[id as usize]
+    }
+
+    fn name(&self, id: u32) -> &str {
+        std::str::from_utf8(self.names.get(id)).expect("names are text")
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &V)> {
+        (0..)
+            .zip(&self.values)
+            .map(|(id, value)| (self.name(id), value))
+    }
+
+    /// Adds every value of `other`; returns the ids its names have here.
+    fn merge(&mut self, other: Self, add: fn(&mut V, V)) -> Vec<u32> {
+        (0..)
+            .zip(other.values)
+            .map(|(id, value)| {
+                let id = self.id(other.names.get(id));
+                add(&mut self.values[id as usize], value);
+                id
+            })
+            .collect()
+    }
+}
+
 #[derive(Default)]
 pub struct Partial {
     pub(crate) summary: Metrics,
-    pub(crate) endpoints: HashMap<(String, String), Metrics>,
+    /// By `METHOD path`.
+    pub(crate) endpoints: Table<Metrics>,
     /// Keyed by slot, or by the hour's first slot (see `Filters::in_slots`).
     pub(crate) times: HashMap<u32, Metrics>,
-    pub(crate) clients: HashMap<String, Counts>,
-    pub(crate) referrers: HashMap<String, Counts>,
-    pub(crate) agents: HashMap<String, Counts>,
+    pub(crate) clients: Table<Counts>,
+    pub(crate) referrers: Table<Counts>,
+    pub(crate) agents: Table<Counts>,
     pub(crate) statuses: HashMap<u16, u64>,
     pub(crate) families: [u64; 6],
-    pub(crate) errors: HashMap<(u16, String, String), ErrorAcc>,
+    /// By status and id in `endpoints`.
+    pub(crate) errors: HashMap<(u16, u32), ErrorAcc>,
     /// Requests of any status per endpoint hash, only while a status filter is set.
     pub(crate) any_status: HashMap<u64, u64>,
     pub(crate) requests: Vec<Request>,
@@ -654,18 +705,16 @@ fn split_endpoint(endpoint: &str) -> (&str, &str) {
     endpoint.split_once(' ').unwrap_or((endpoint, ""))
 }
 
-/// Dense per-id counts become the shard's string-keyed map. Distinct raw values can
-/// share one canonical text, so entries merge rather than overwrite.
-fn counts_map(intern: &Intern, counts: Vec<Counts>) -> HashMap<String, Counts> {
-    let mut map = HashMap::new();
-    for (id, counts) in counts.into_iter().enumerate() {
+/// Dense per-id values become the shard's table by name. Distinct raw values can share one
+/// canonical text, so entries merge rather than overwrite.
+fn counts_table(intern: &Intern, counts: Vec<Counts>) -> Table<Counts> {
+    let mut table: Table<Counts> = Table::default();
+    for (id, counts) in (0..).zip(counts) {
         if counts.count > 0 {
-            map.entry(intern.text(id as u32).into_owned())
-                .or_insert_with(Counts::default)
-                .merge(counts);
+            table.value(intern.text(id).as_bytes()).merge(counts);
         }
     }
-    map
+    table
 }
 
 fn dense<T: Default>(len: usize) -> Vec<T> {
@@ -719,6 +768,7 @@ impl Timing {
 /// A row kept for the request list.
 struct Pick {
     rank: u64,
+    at: u64,
     row: Row,
     bytes: u64,
     timing: Option<Timing>,
@@ -748,6 +798,7 @@ impl Picks {
         }
         self.rows.push(Pick {
             rank,
+            at,
             row,
             bytes,
             timing: timing.copied(),
@@ -819,7 +870,17 @@ impl Totals {
     #[inline(never)]
     fn add_chunk(&mut self, engine: &Engine, chunk: &Chunk, first_row: usize, filter: &RowFilter) {
         let mut timings = chunk.timings.iter();
+        let mut runs = chunk.runs.iter().peekable();
+        let (mut slot, mut time_group, mut time_allowed) = (0, 0, true);
         for (offset, row) in chunk.rows.iter().enumerate() {
+            if let Some(&(_, time)) = runs.next_if(|run| run.0 as usize == offset) {
+                slot = engine.times[time as usize];
+                time_group = filter.time_groups[time as usize] as usize;
+                time_allowed = filter
+                    .time_allowed
+                    .as_ref()
+                    .is_none_or(|allowed| allowed[time as usize]);
+            }
             // Advance the sparse timing cursor before any filter skips the row.
             let timing = if row.timed() { timings.next() } else { None };
             let group = filter
@@ -836,10 +897,7 @@ impl Totals {
             if (flags & TEXT_OK == 0 && !client_matches)
                 || !exact_visitor
                 || flags & EXACT_OK == 0
-                || filter
-                    .time_allowed
-                    .as_ref()
-                    .is_some_and(|allowed| !allowed[row.time as usize])
+                || !time_allowed
             {
                 continue;
             }
@@ -867,11 +925,11 @@ impl Totals {
             };
             self.summary.add(status, bytes, timing);
             self.endpoints[group as usize].add(status, bytes, timing);
-            self.times[filter.time_groups[row.time as usize] as usize].add(status, bytes, timing);
+            self.times[time_group].add(status, bytes, timing);
             self.visitors[row.visitor as usize].add(status, bytes);
             self.statuses[status as usize] += 1;
             if status >= 400 || self.picks.limit > 0 {
-                let at = moment(engine.times[row.time as usize], row.second());
+                let at = moment(slot, row.second());
                 if status >= 400 {
                     let client = engine.visitor_fields[row.visitor as usize][0];
                     self.errors.add(status, group, client, at);
@@ -1076,7 +1134,7 @@ impl Engine {
             endpoints: dense(groups.len()),
             any_status: dense(if filter.by_status { groups.len() } else { 0 }),
             times: dense(time_keys.len()),
-            visitors: dense(self.visitors.len()),
+            visitors: dense(self.visitor_fields.len()),
             statuses: [0; 600],
             families: [0; 6],
             errors: ErrorTotals::default(),
@@ -1103,17 +1161,13 @@ impl Engine {
                 agents[agent as usize].add_counts(counts);
             }
         }
-        let mut endpoints = HashMap::new();
-        for (id, metrics) in totals.endpoints.into_iter().enumerate() {
+        let mut endpoints: Table<Metrics> = Table::default();
+        for (id, metrics) in (0..).zip(totals.endpoints) {
             if metrics.counts.count > 0 {
-                let endpoint = groups.text(id as u32);
-                let (method, path) = split_endpoint(&endpoint);
-                endpoints
-                    .entry((method.to_owned(), path.to_owned()))
-                    .or_insert_with(Metrics::default)
-                    .merge(metrics);
+                endpoints.value(groups.text(id).as_bytes()).merge(metrics);
             }
         }
+        let errors = self.error_map(totals.errors, groups, &mut endpoints);
         let mut any_status = HashMap::new();
         for (id, count) in totals.any_status.into_iter().enumerate() {
             if count > 0 {
@@ -1130,15 +1184,15 @@ impl Engine {
                 .zip(totals.times)
                 .filter(|(_, metrics)| metrics.counts.count > 0)
                 .collect(),
-            clients: counts_map(&self.clients, clients),
-            referrers: counts_map(&self.referrers, referrers),
-            agents: counts_map(&self.agents, agents),
+            clients: counts_table(&self.clients, clients),
+            referrers: counts_table(&self.referrers, referrers),
+            agents: counts_table(&self.agents, agents),
             statuses: (0u16..)
                 .zip(totals.statuses)
                 .filter(|&(_, count)| count > 0)
                 .collect(),
             families: totals.families,
-            errors: self.error_map(totals.errors, groups),
+            errors,
             any_status,
             requests: totals
                 .picks
@@ -1158,7 +1212,8 @@ impl Engine {
         &self,
         errors: ErrorTotals,
         groups: &Intern,
-    ) -> HashMap<(u16, String, String), ErrorAcc> {
+        endpoints: &mut Table<Metrics>,
+    ) -> HashMap<(u16, u32), ErrorAcc> {
         let mut accs = errors.groups;
         for pair in errors.seen {
             let client = self.clients.text(pair as u32);
@@ -1169,11 +1224,8 @@ impl Engine {
         }
         let mut map: HashMap<_, ErrorAcc> = HashMap::new();
         for (status, group, acc) in accs {
-            let endpoint = groups.text(group);
-            let (method, path) = split_endpoint(&endpoint);
-            map.entry((status, method.to_owned(), path.to_owned()))
-                .or_default()
-                .merge(acc);
+            let endpoint = endpoints.id(groups.text(group).as_bytes());
+            map.entry((status, endpoint)).or_default().merge(acc);
         }
         map
     }
@@ -1191,7 +1243,7 @@ impl Engine {
         };
         Request {
             rank: pick.rank,
-            t: moment_ms(moment(self.times[row.time as usize], row.second())),
+            t: moment_ms(pick.at),
             method: method.to_owned(),
             path: path.to_owned(),
             status: row.status,
@@ -1205,31 +1257,24 @@ impl Engine {
     }
 }
 
-fn merge_counts(into: &mut HashMap<String, Counts>, from: HashMap<String, Counts>) {
-    for (key, value) in from {
-        into.entry(key).or_default().merge(value);
-    }
-}
-
 impl Partial {
     pub(crate) fn merge(&mut self, other: Self) {
         self.summary.merge(other.summary);
-        for (key, value) in other.endpoints {
-            self.endpoints.entry(key).or_default().merge(value);
-        }
+        let endpoints = self.endpoints.merge(other.endpoints, Metrics::merge);
         for (key, value) in other.times {
             self.times.entry(key).or_default().merge(value);
         }
-        merge_counts(&mut self.clients, other.clients);
-        merge_counts(&mut self.referrers, other.referrers);
-        merge_counts(&mut self.agents, other.agents);
+        self.clients.merge(other.clients, Counts::merge);
+        self.referrers.merge(other.referrers, Counts::merge);
+        self.agents.merge(other.agents, Counts::merge);
         for (status, count) in other.statuses {
             *self.statuses.entry(status).or_default() += count;
         }
         for (total, count) in self.families.iter_mut().zip(other.families) {
             *total += count;
         }
-        for (key, value) in other.errors {
+        for ((status, endpoint), value) in other.errors {
+            let key = (status, endpoints[endpoint as usize]);
             self.errors.entry(key).or_default().merge(value);
         }
         for (key, count) in other.any_status {
@@ -1307,7 +1352,7 @@ impl Partial {
         methods.sort_unstable();
         Report {
             summary,
-            endpoints: top_endpoints(self.endpoints, filters),
+            endpoints: top_endpoints(&self.endpoints, filters),
             endpoint_count,
             errors,
             error_group_counts,
@@ -1315,10 +1360,10 @@ impl Partial {
             fine_stats: time_buckets(fine),
             hourly_stats: time_buckets(hourly),
             daily_stats: time_buckets(daily),
-            clients: breakdown(self.clients, &filters.source_sort),
-            referrers: breakdown(self.referrers, &filters.source_sort),
+            clients: breakdown(self.clients.iter(), &filters.source_sort),
+            referrers: breakdown(self.referrers.iter(), &filters.source_sort),
             sites,
-            user_agents: breakdown(self.agents, &filters.source_sort),
+            user_agents: breakdown(self.agents.iter(), &filters.source_sort),
             client_count,
             referrer_count,
             site_count,
@@ -1333,28 +1378,40 @@ impl Partial {
     }
 }
 
-fn top_endpoints(
-    endpoints: HashMap<(String, String), Metrics>,
-    filters: &Filters,
-) -> Vec<Endpoint> {
-    type Row = (String, String, Metrics, Option<f64>);
+fn top_endpoints(endpoints: &Table<Metrics>, filters: &Filters) -> Vec<Endpoint> {
+    struct Row<'a> {
+        method: &'a str,
+        path: &'a str,
+        metrics: &'a Metrics,
+        rank: u64,
+        time: Option<f64>,
+    }
+    let key = filters.sort_key.as_str();
     let mut rows: Vec<Row> = endpoints
-        .into_iter()
-        .map(|((method, path), metrics)| {
+        .iter()
+        .map(|(name, metrics)| {
+            let (method, path) = split_endpoint(name);
             let time = if filters.metric == "upstream" {
                 &metrics.upstream
             } else {
                 &metrics.request
             };
-            let sort_value = time.sort_value(&filters.sort_key);
-            (method, path, metrics, sort_value)
+            Row {
+                method,
+                path,
+                metrics,
+                rank: metrics.counts.rank(key),
+                time: time.sort_value(key),
+            }
         })
         .collect();
     let compare = |a: &Row, b: &Row| {
-        let order = match filters.sort_key.as_str() {
-            "path" => a.1.cmp(&b.1),
-            "avgMs" | "p95Ms" | "p99Ms" | "totalMs" => optional_cmp(a.3, b.3, &filters.sort_dir),
-            key => a.2.counts.rank(key).cmp(&b.2.counts.rank(key)),
+        let order = match key {
+            "path" => a.path.cmp(b.path),
+            "avgMs" | "p95Ms" | "p99Ms" | "totalMs" => {
+                optional_cmp(a.time, b.time, &filters.sort_dir)
+            }
+            _ => a.rank.cmp(&b.rank),
         };
         let order = if filters.sort_dir == "asc" {
             order
@@ -1362,40 +1419,41 @@ fn top_endpoints(
             order.reverse()
         };
         order
-            .then_with(|| a.1.cmp(&b.1))
-            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.path.cmp(b.path))
+            .then_with(|| a.method.cmp(b.method))
     };
     if filters.top_n > 0 && filters.top_n < rows.len() {
-        rows.select_nth_unstable_by(filters.top_n, &compare);
+        rows.select_nth_unstable_by(filters.top_n, compare);
         rows.truncate(filters.top_n);
     }
     rows.sort_unstable_by(compare);
     rows.into_iter()
-        .map(|(method, path, metrics, _)| Endpoint {
-            method,
-            path,
-            count: metrics.counts.count,
-            error_count: metrics.counts.errors,
-            server_error_count: metrics.counts.server_errors,
-            body_bytes: metrics.counts.bytes,
-            request_time: metrics.request.finish(),
-            upstream_time: metrics.upstream.finish(),
+        .map(|row| Endpoint {
+            method: row.method.to_owned(),
+            path: row.path.to_owned(),
+            count: row.metrics.counts.count,
+            error_count: row.metrics.counts.errors,
+            server_error_count: row.metrics.counts.server_errors,
+            body_bytes: row.metrics.counts.bytes,
+            request_time: row.metrics.request.finish(),
+            upstream_time: row.metrics.upstream.finish(),
         })
         .collect()
 }
 
 /// The most frequent 4xx and 5xx groups, and how many of each exist.
 fn error_groups(
-    errors: HashMap<(u16, String, String), ErrorAcc>,
-    endpoints: &HashMap<(String, String), Metrics>,
+    errors: HashMap<(u16, u32), ErrorAcc>,
+    endpoints: &Table<Metrics>,
     any_status: &HashMap<u64, u64>,
     filters: &Filters,
 ) -> (Vec<ErrorGroup>, [usize; 2]) {
-    type Row = ((u16, String, String), ErrorAcc);
+    type Row = ((u16, u32), ErrorAcc);
     let (mut server, mut client): (Vec<Row>, Vec<Row>) =
         errors.into_iter().partition(|(key, _)| key.0 >= 500);
     let counts = [client.len(), server.len()];
-    let compare = |a: &Row, b: &Row| b.1.count.cmp(&a.1.count).then_with(|| a.0.cmp(&b.0));
+    let key = |&((status, id), _): &Row| (status, split_endpoint(endpoints.name(id)));
+    let compare = |a: &Row, b: &Row| b.1.count.cmp(&a.1.count).then_with(|| key(a).cmp(&key(b)));
     for rows in [&mut client, &mut server] {
         if rows.len() > ERROR_GROUP_LIMIT {
             rows.select_nth_unstable_by(ERROR_GROUP_LIMIT, compare);
@@ -1406,22 +1464,22 @@ fn error_groups(
     client.sort_unstable_by(compare);
     let groups = client
         .into_iter()
-        .map(|((status, method, path), mut acc)| {
+        .map(|((status, id), mut acc)| {
             acc.clients.sort_unstable();
             acc.clients.dedup();
-            let key = (method, path);
+            let name = endpoints.name(id);
             let endpoint_count = if filters.by_status() {
-                let text = format!("{} {}", key.0, key.1);
-                any_status.get(&hash_bytes(text.as_bytes())).copied()
+                any_status[&hash_bytes(name.as_bytes())]
             } else {
-                endpoints.get(&key).map(|metrics| metrics.counts.count)
+                endpoints.values[id as usize].counts.count
             };
+            let (method, path) = split_endpoint(name);
             ErrorGroup {
                 status,
-                method: key.0,
-                path: key.1,
+                method: method.to_owned(),
+                path: path.to_owned(),
                 count: acc.count,
-                endpoint_count: endpoint_count.unwrap_or(acc.count),
+                endpoint_count,
                 clients: acc.clients.len(),
                 first: moment_ms(acc.first),
                 last: moment_ms(acc.last),
@@ -1490,23 +1548,26 @@ fn time_buckets(map: HashMap<u32, Metrics>) -> Vec<TimeBucket> {
     buckets
 }
 
-fn breakdown(map: HashMap<String, Counts>, sort: &str) -> Vec<Breakdown> {
-    type Row = (String, Counts);
-    let mut rows: Vec<Row> = map.into_iter().collect();
+fn breakdown<'a>(
+    counts: impl Iterator<Item = (&'a str, &'a Counts)>,
+    sort: &str,
+) -> Vec<Breakdown> {
+    type Row<'a> = (&'a str, &'a Counts);
+    let mut rows: Vec<Row> = counts.collect();
     let compare = |a: &Row, b: &Row| {
         b.1.rank(sort)
             .cmp(&a.1.rank(sort))
             .then_with(|| b.1.count.cmp(&a.1.count))
-            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.0.cmp(b.0))
     };
     if rows.len() > BREAKDOWN_LIMIT {
-        rows.select_nth_unstable_by(BREAKDOWN_LIMIT, &compare);
+        rows.select_nth_unstable_by(BREAKDOWN_LIMIT, compare);
         rows.truncate(BREAKDOWN_LIMIT);
     }
     rows.sort_unstable_by(compare);
     rows.into_iter()
         .map(|(value, counts)| Breakdown {
-            value,
+            value: value.to_owned(),
             count: counts.count,
             error_count: counts.errors,
             server_error_count: counts.server_errors,
@@ -1516,25 +1577,19 @@ fn breakdown(map: HashMap<String, Counts>, sort: &str) -> Vec<Breakdown> {
 }
 
 /// The highest ranked sites, and how many there are.
-fn sites(referrers: &HashMap<String, Counts>, sort: &str) -> (Vec<Site>, usize) {
+fn sites(referrers: &Table<Counts>, sort: &str) -> (Vec<Site>, usize) {
     let mut totals: HashMap<&str, (Counts, usize)> = HashMap::new();
-    for (referrer, counts) in referrers {
+    for (referrer, counts) in referrers.iter() {
         let (total, pages) = totals.entry(site(referrer)).or_default();
         total.add_counts(counts);
         *pages += 1;
     }
-    let count = totals.len();
-    let mut pages = HashMap::with_capacity(count);
-    let mut counts = HashMap::with_capacity(count);
-    for (host, (total, found)) in totals {
-        pages.insert(host, found);
-        counts.insert(host.to_owned(), total);
-    }
+    let counts = totals.iter().map(|(host, (counts, _))| (*host, counts));
     let rows = breakdown(counts, sort).into_iter().map(|total| Site {
-        pages: pages[total.value.as_str()],
+        pages: totals[total.value.as_str()].1,
         total,
     });
-    (rows.collect(), count)
+    (rows.collect(), totals.len())
 }
 
 pub fn merge_partials(partials: Vec<Partial>, filters: &Filters) -> Report {

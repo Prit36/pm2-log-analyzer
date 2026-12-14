@@ -10,7 +10,8 @@ mod wire;
 pub use aggregate::{Filters, Partial, Report, merge_partials};
 pub use parse::is_access_line;
 
-use hashbrown::{HashMap, HashTable};
+use hashbrown::HashMap;
+use simd_core::{index_bytes, same_bytes};
 use std::borrow::Cow;
 
 /// Raw-byte values in one arena. Values are canonicalized to UTF-8 text only when
@@ -19,8 +20,10 @@ use std::borrow::Cow;
 struct Intern {
     bytes: Vec<u8>,
     ends: Vec<usize>,
-    /// `(id, fingerprint)`: probes and resizes only read the arena on a likely match.
-    table: HashTable<(u32, u32)>,
+    /// Hash table with a fingerprint and an id in each slot: `fingerprint << 32 | id + 1`,
+    /// or 0 while free. Neighbours share a cache line, so a probe costs one miss, and only
+    /// a likely match reads the arena.
+    slots: Vec<u64>,
     last: Option<u32>,
 }
 
@@ -45,95 +48,90 @@ impl Intern {
         {
             return (last, false);
         }
-        let Self {
-            bytes,
-            ends,
-            table,
-            last,
-        } = self;
-        let print = fingerprint(key);
-        let hash = slot_hash(print);
-        if let Some(&(id, _)) = table.find(hash, |&(id, other)| {
-            other == print && same_bytes(value(bytes, ends, id), key)
-        }) {
-            *last = Some(id);
-            return (id, false);
+        // At most three quarters full.
+        if self.slots.len() * 3 <= self.ends.len() * 4 {
+            self.grow();
         }
-        let id = ends.len() as u32;
-        bytes.extend_from_slice(key);
-        ends.push(bytes.len());
-        table.insert_unique(hash, (id, print), |&(_, print)| slot_hash(print));
-        *last = Some(id);
+        let print = fingerprint(key);
+        let mask = self.slots.len() - 1;
+        let mut at = print as usize & mask;
+        while self.slots[at] != 0 {
+            let id = self.slots[at] as u32 - 1;
+            if (self.slots[at] >> 32) as u32 == print && same_bytes(self.get(id), key) {
+                self.last = Some(id);
+                return (id, false);
+            }
+            at = (at + 1) & mask;
+        }
+        let id = self.ends.len() as u32;
+        self.bytes.extend_from_slice(key);
+        self.ends.push(self.bytes.len());
+        self.slots[at] = u64::from(print) << 32 | u64::from(id + 1);
+        self.last = Some(id);
         (id, true)
     }
+
+    #[cold]
+    fn grow(&mut self) {
+        let mut slots = vec![0; (self.slots.len() * 2).max(64)];
+        let mask = slots.len() - 1;
+        for &slot in self.slots.iter().filter(|&&slot| slot != 0) {
+            let mut at = (slot >> 32) as usize & mask;
+            while slots[at] != 0 {
+                at = (at + 1) & mask;
+            }
+            slots[at] = slot;
+        }
+        self.slots = slots;
+    }
 }
 
-fn word(bytes: &[u8], at: usize) -> u64 {
-    u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8-byte word"))
-}
-
-/// Multiply-xorshift hash over 8-byte words. Wasm has no 64x64->128-bit multiply,
-/// so folded-multiply hashes (rapidhash, foldhash) call the `__multi3` helper there.
+/// Four lanes of xor and multiply take 32 bytes at a time, and the last read overlaps the one
+/// before instead of handling a remainder. Wasm has no 64x64->128-bit multiply, which the
+/// folded-multiply hashes (rapidhash, foldhash) need.
 fn hash_bytes(bytes: &[u8]) -> u64 {
     const K: u64 = 0x9E37_79B9_7F4A_7C15;
-    // Two independent lanes overlap the multiply latency on long keys.
-    let mut hash = (bytes.len() as u64).wrapping_mul(K);
-    let mut other = K;
-    let mut at = 0;
-    while at + 16 <= bytes.len() {
-        hash = (hash ^ word(bytes, at)).wrapping_mul(K).rotate_left(31);
-        other = (other ^ word(bytes, at + 8))
-            .wrapping_mul(K)
-            .rotate_left(27);
-        at += 16;
+    fn words<const N: usize>(bytes: &[u8; N]) -> impl Iterator<Item = u64> {
+        bytes
+            .as_chunks()
+            .0
+            .iter()
+            .map(|&word| u64::from_le_bytes(word))
     }
-    hash ^= other.rotate_left(17);
-    if at + 8 <= bytes.len() {
-        hash = (hash ^ word(bytes, at)).wrapping_mul(K).rotate_left(31);
-        at += 8;
+    let mut lanes = [bytes.len() as u64, K, !K, K.rotate_left(32)];
+    let mut mix = |lane: usize, word: u64| {
+        lanes[lane] = (lanes[lane] ^ word).wrapping_mul(K).rotate_left(31);
+    };
+    if let Some(end) = bytes.last_chunk::<32>() {
+        for part in bytes.as_chunks::<32>().0 {
+            words(part)
+                .enumerate()
+                .for_each(|(lane, word)| mix(lane, word));
+        }
+        words(end)
+            .enumerate()
+            .for_each(|(lane, word)| mix(lane, word));
+    } else if let (Some(start), Some(end)) = (bytes.first_chunk::<16>(), bytes.last_chunk::<16>()) {
+        let all = words(start).chain(words(end));
+        all.enumerate().for_each(|(lane, word)| mix(lane, word));
+    } else if let (Some(&start), Some(&end)) = (bytes.first_chunk::<8>(), bytes.last_chunk::<8>()) {
+        mix(0, u64::from_le_bytes(start));
+        mix(1, u64::from_le_bytes(end));
+    } else {
+        let word = bytes
+            .iter()
+            .fold(0, |word, &byte| word << 8 | u64::from(byte));
+        mix(0, word);
     }
-    if at < bytes.len() {
-        let mut tail = [0u8; 8];
-        tail[..bytes.len() - at].copy_from_slice(&bytes[at..]);
-        hash = (hash ^ u64::from_le_bytes(tail)).wrapping_mul(K);
-    }
-    // MurmurHash3 finalizer: hashbrown takes its control byte from the top bits.
-    hash ^= hash >> 33;
-    hash = hash.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
-    hash ^= hash >> 33;
-    hash = hash.wrapping_mul(0xC4CE_B9FE_1A85_EC53);
-    hash ^ (hash >> 33)
+    let [a, b, c, d] = lanes;
+    let hash = (a ^ b.rotate_left(17)).wrapping_mul(K) ^ (c ^ d.rotate_left(17)).rotate_left(29);
+    let hash = (hash ^ hash >> 32).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    hash ^ hash >> 32
 }
 
 /// The 32 hash bits an intern slot keeps.
 fn fingerprint(bytes: &[u8]) -> u32 {
     (hash_bytes(bytes) >> 32) as u32
-}
-
-/// Spreads a slot fingerprint over 64 bits: hashbrown takes the bucket from the low
-/// bits and the control byte from the top bits.
-fn slot_hash(print: u32) -> u64 {
-    let hash = u64::from(print).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    hash ^ (hash >> 29)
-}
-
-/// Word-at-a-time equality; slice `==` lowers to a byte-wise `memcmp` on Wasm.
-fn same_bytes(a: &[u8], b: &[u8]) -> bool {
-    let len = a.len();
-    if len != b.len() {
-        return false;
-    }
-    if len < 8 {
-        return a == b;
-    }
-    let mut at = 0;
-    while at + 8 <= len {
-        if word(a, at) != word(b, at) {
-            return false;
-        }
-        at += 8;
-    }
-    word(a, len - 8) == word(b, len - 8)
 }
 
 fn value<'a>(bytes: &'a [u8], ends: &[usize], id: u32) -> &'a [u8] {
@@ -175,13 +173,12 @@ fn canonical_text(mut bytes: &[u8]) -> Cow<'_, str> {
 }
 
 /// One request. `endpoint` is the interned `METHOD path` request target, `visitor`
-/// the interned (client, referrer, user agent) triple and `time` the interned
-/// five-minute slot. Body sizes that do not fit `u32` are kept in `Engine::large_bytes`.
+/// the interned (client, referrer, user agent) triple. Body sizes that do not fit `u32`
+/// are kept in `Engine::large_bytes`.
 #[derive(Clone, Copy)]
 struct Row {
     endpoint: u32,
     visitor: u32,
-    time: u32,
     bytes: u32,
     status: u16,
     /// Seconds into the slot, plus `TIMED` when the row has an entry in `timings`.
@@ -202,6 +199,9 @@ impl Row {
 
 const LARGE_BYTES: u32 = u32::MAX;
 
+/// An id that points at nothing.
+const NONE: u32 = u32::MAX;
+
 /// Most access logs carry no `rt`/`urt`, so timings are a sparse side column read
 /// in row order alongside `rows`.
 #[derive(Clone, Copy)]
@@ -219,6 +219,8 @@ const CHUNK_ROWS: usize = 1 << 16;
 struct Chunk {
     rows: Vec<Row>,
     timings: Vec<Timing>,
+    /// Where each run of rows in one five-minute slot starts, with the slot's time id.
+    runs: Vec<(u32, u32)>,
 }
 
 /// Endpoint groups for one normalization mode, filled incrementally as endpoints arrive.
@@ -230,6 +232,17 @@ struct Normalized {
     scratch: Vec<u8>,
 }
 
+/// The latest timestamp read; neighbouring lines share theirs.
+#[derive(Clone, Copy)]
+struct Stamp {
+    text: [u8; 26],
+    time: u32,
+    second: u16,
+}
+
+/// Bytes indexed before their lines are read, few enough for the index to stay in cache.
+const INDEX_BYTES: usize = 16 * 1024;
+
 #[derive(Default)]
 pub struct Engine {
     chunks: Vec<Chunk>,
@@ -239,19 +252,27 @@ pub struct Engine {
     clients: Intern,
     referrers: Intern,
     agents: Intern,
-    /// Length-prefixed `client referrer agent` keys; one probe per line instead of three.
-    visitors: Intern,
+    /// The referrer and agent of a line as one value: they repeat together, so one probe
+    /// finds both.
+    tails: Intern,
+    /// (referrer, agent) ids per tail.
+    tail_fields: Vec<[u32; 2]>,
+    visitors: HashMap<[u32; 2], u32>,
     /// (client, referrer, agent) ids per visitor.
     visitor_fields: Vec<[u32; 3]>,
-    visitor_key: Vec<u8>,
+    /// Tail id per visitor.
+    visitor_tails: Vec<u32>,
+    /// The two latest visitors per client: nine lines in ten repeat one of them.
+    latest: Vec<[u32; 2]>,
     methods: Intern,
     /// Slot key per time id.
     times: Vec<u32>,
     time_ids: HashMap<u32, u32>,
-    last_time: Option<(u32, u32)>,
+    last_stamp: Option<Stamp>,
     normalized: [Option<Normalized>; 2],
     ingest: Vec<u8>,
     carry: Vec<u8>,
+    marks: Vec<usize>,
     diagnostics: aggregate::Diagnostics,
 }
 
@@ -296,16 +317,44 @@ impl Engine {
                 return;
             }
         }
-        let base = start;
-        for offset in memchr::memchr_iter(b'\n', &bytes[base..]) {
-            let end = base + offset;
-            self.accept_line(&bytes[start..end]);
-            start = end + 1;
-        }
+        start = self.accept_lines(bytes, start);
         self.carry.extend_from_slice(&bytes[start..]);
         // Group this window's new endpoints for the dashboard's default mode in one
         // batch, so the first aggregate after a parse only walks rows.
         self.normalize_pending(pm2_core::NormalizeMode::CollapseIds);
+    }
+
+    /// Reads the complete lines from `start` on; returns where the last partial one starts.
+    ///
+    /// One pass finds every quote, backslash and newline. The usual line has six quotes
+    /// before its newline, whose positions lead straight to its fields.
+    fn accept_lines(&mut self, bytes: &[u8], mut start: usize) -> usize {
+        let mut marks = std::mem::take(&mut self.marks);
+        for from in (start..bytes.len()).step_by(INDEX_BYTES) {
+            let until = bytes.len().min(from + INDEX_BYTES);
+            index_bytes(bytes, from..until, [b'\n', b'"', b'\\'], &mut marks);
+            let mut read = 0;
+            loop {
+                let rest = &marks[read..];
+                let newline = match self.accept_usual(bytes, start, rest) {
+                    Some(newline) => newline,
+                    None => {
+                        let Some(newline) = rest.iter().position(|&mark| bytes[mark] == b'\n')
+                        else {
+                            break;
+                        };
+                        self.accept_line(&bytes[start..rest[newline]]);
+                        newline
+                    }
+                };
+                start = rest[newline] + 1;
+                read += newline + 1;
+            }
+            marks.drain(..read);
+        }
+        marks.clear();
+        self.marks = marks;
+        start
     }
 
     pub fn end_source(&mut self) {
@@ -315,42 +364,49 @@ impl Engine {
         }
     }
 
-    fn visitor_id(&mut self, client: &[u8], referrer: &[u8], agent: &[u8]) -> u32 {
-        let mut key = std::mem::take(&mut self.visitor_key);
-        key.clear();
-        for field in [client, referrer] {
-            key.extend_from_slice(&(field.len() as u32).to_le_bytes());
-            key.extend_from_slice(field);
-        }
-        key.extend_from_slice(agent);
-        let (id, new) = self.visitors.intern(&key);
-        self.visitor_key = key;
+    /// `tail` stands for `referrer` and `agent`, which are only read when it is new.
+    fn visitor_id(&mut self, client: &[u8], tail: &[u8], referrer: &[u8], agent: &[u8]) -> u32 {
+        let (client, new) = self.clients.intern(client);
         if new {
-            self.visitor_fields.push([
-                self.clients.intern(client).0,
+            self.latest.push([NONE; 2]);
+        }
+        let latest = self.latest[client as usize];
+        for visitor in latest {
+            if visitor != NONE
+                && same_bytes(self.tails.get(self.visitor_tails[visitor as usize]), tail)
+            {
+                self.latest[client as usize] = [visitor, latest[usize::from(visitor == latest[0])]];
+                return visitor;
+            }
+        }
+        let (tail, new) = self.tails.intern(tail);
+        if new {
+            self.tail_fields.push([
                 self.referrers.intern(referrer).0,
                 self.agents.intern(agent).0,
             ]);
         }
+        let next = self.visitor_fields.len() as u32;
+        let id = *self.visitors.entry([client, tail]).or_insert(next);
+        if id == next {
+            let [referrer, agent] = self.tail_fields[tail as usize];
+            self.visitor_fields.push([client, referrer, agent]);
+            self.visitor_tails.push(tail);
+        }
+        self.latest[client as usize] = [id, latest[0]];
         id
     }
 
     fn time_id(&mut self, key: u32) -> u32 {
-        if let Some((last_key, id)) = self.last_time
-            && last_key == key
-        {
-            return id;
-        }
         let next = self.times.len() as u32;
         let id = *self.time_ids.entry(key).or_insert(next);
         if id == next {
             self.times.push(key);
         }
-        self.last_time = Some((key, id));
         id
     }
 
-    fn push_row(&mut self, mut row: Row, bytes: u64, timing: Option<Timing>) {
+    fn push_row(&mut self, mut row: Row, time: u32, bytes: u64, timing: Option<Timing>) {
         if self
             .chunks
             .last()
@@ -359,6 +415,7 @@ impl Engine {
             self.chunks.push(Chunk {
                 rows: Vec::with_capacity(CHUNK_ROWS),
                 timings: Vec::new(),
+                runs: Vec::new(),
             });
         }
         if bytes >= u64::from(LARGE_BYTES) {
@@ -372,6 +429,9 @@ impl Engine {
         if let Some(timing) = timing {
             row.moment |= TIMED;
             chunk.timings.push(timing);
+        }
+        if chunk.runs.last().is_none_or(|&(_, last)| last != time) {
+            chunk.runs.push((chunk.rows.len() as u32, time));
         }
         chunk.rows.push(row);
         self.row_count += 1;

@@ -1,14 +1,16 @@
 //! Filtered endpoint aggregation shared by the wire and decoded reaggregate paths.
 
 use super::decoded::DecodedEndpoint;
-use super::{hash_bytes, DailyAcc, Engine, PackedEntry, INVALID_RELHIST_KEY};
+use super::{hash_bytes, Engine, PackedEntry, INVALID_RELHIST_KEY};
 use crate::normalize::NormalizeMode;
-use crate::relhist::{relhist_key, RelHist};
-use hashbrown::HashMap;
+use crate::relhist::{relhist_key, EndpointHist};
 
-/// Per-endpoint accumulators for one filtered aggregation pass.
+/// Per-endpoint accumulators for one filtered aggregation pass: one cache line each.
 pub(super) struct EndpointAcc {
-    pub(super) method: u8,
+    /// `norm_id << 3 | method`.
+    key: u32,
+    /// The same path's next method as index + 1, 0 at the end.
+    next: u32,
     pub(super) sketch: EndpointHist,
     pub(super) count: u32,
     pub(super) sum: f64,
@@ -18,9 +20,10 @@ pub(super) struct EndpointAcc {
 }
 
 impl EndpointAcc {
-    fn new(method: u8) -> Self {
+    fn new(key: u32, next: u32) -> Self {
         Self {
-            method,
+            key,
+            next,
             sketch: EndpointHist::new(),
             count: 0,
             sum: 0.0,
@@ -28,6 +31,10 @@ impl EndpointAcc {
             max: f32::NEG_INFINITY,
             error_count: 0,
         }
+    }
+
+    pub(super) fn method(&self) -> u8 {
+        (self.key & 7) as u8
     }
 
     /// Fold one hit that passed every filter into this endpoint.
@@ -50,179 +57,82 @@ impl EndpointAcc {
     }
 }
 
-/// Most endpoints have only a few duration buckets. Allocate the dense
-/// histogram only once a fifth distinct bucket is needed.
-pub(super) enum EndpointHist {
-    Small { bins: [(i16, u32); 4], len: usize },
-    Full(Box<RelHist>),
-}
-
-impl EndpointHist {
-    pub(super) fn new() -> Self {
-        Self::Small {
-            bins: [(0, 0); 4],
-            len: 0,
-        }
-    }
-
-    #[inline]
-    pub(super) fn accept_key(&mut self, key: i16) {
-        match self {
-            Self::Full(hist) => hist.accept_key(key as i32),
-            Self::Small { bins, len } => {
-                for (bucket, count) in &mut bins[..*len] {
-                    if *bucket == key {
-                        *count += 1;
-                        return;
-                    }
-                }
-                if *len < bins.len() {
-                    bins[*len] = (key, 1);
-                    *len += 1;
-                    return;
-                }
-                let mut hist = Box::new(RelHist::new());
-                for &(bucket, count) in bins.iter() {
-                    hist.accept_key_count(bucket as i32, count);
-                }
-                hist.accept_key(key as i32);
-                *self = Self::Full(hist);
-            }
-        }
-    }
-
-    /// Append a length-prefixed wire without allocating for inline buckets.
-    pub(super) fn write_wire(&self, out: &mut Vec<u8>) {
-        match self {
-            Self::Full(hist) => super::wire::write_bytes(out, &hist.to_wire()),
-            Self::Small { bins, len } => {
-                let mut bins = *bins;
-                bins[..*len].sort_unstable_by_key(|&(key, _)| key);
-                let count: u32 = bins[..*len].iter().map(|&(_, count)| count).sum();
-                out.extend_from_slice(&(8 + *len as u32 * 8).to_le_bytes());
-                out.extend_from_slice(&count.to_le_bytes());
-                out.extend_from_slice(&(*len as u32).to_le_bytes());
-                for &(key, count) in &bins[..*len] {
-                    out.extend_from_slice(&(key as i32).to_le_bytes());
-                    out.extend_from_slice(&count.to_le_bytes());
-                }
-            }
-        }
-    }
-
-    /// Add these counts to `hist`.
-    pub(super) fn merge_into(&self, hist: &mut RelHist) {
-        match self {
-            Self::Full(full) => hist.merge(full),
-            Self::Small { bins, len } => {
-                for &(key, count) in &bins[..*len] {
-                    hist.accept_key_count(key as i32, count);
-                }
-            }
-        }
-    }
-
-    fn into_hist(self) -> Box<RelHist> {
-        match self {
-            Self::Full(hist) => hist,
-            Self::Small { bins, len } => {
-                let mut hist = Box::new(RelHist::new());
-                for &(key, count) in &bins[..len] {
-                    hist.accept_key_count(key as i32, count);
-                }
-                hist
-            }
-        }
-    }
-}
-
-/// Endpoint slots: dense by `(norm_id, method)` when paths collapse, keyed otherwise.
-pub(super) enum Slots {
-    Dense(Vec<Option<Box<EndpointAcc>>>),
-    Keyed(HashMap<u64, EndpointAcc>),
+/// Endpoint accumulators in first-hit order. Each normalized path heads a list of its
+/// methods in ascending order, so a lookup is one index instead of a hash probe.
+pub(super) struct Slots {
+    /// First accumulator of each normalized path as index + 1, 0 without a hit.
+    heads: Vec<u32>,
+    accs: Vec<EndpointAcc>,
 }
 
 impl Slots {
-    fn new(mode: usize, norm_count: usize, path_count: usize) -> Self {
-        if mode == NormalizeMode::Exact as usize {
-            Slots::Keyed(HashMap::with_capacity((path_count / 4).max(64)))
-        } else {
-            let dense_len = norm_count.saturating_mul(8).saturating_add(8);
-            let mut dense = Vec::with_capacity(dense_len);
-            dense.resize_with(dense_len, || None);
-            Slots::Dense(dense)
+    fn new() -> Self {
+        Self {
+            heads: Vec::new(),
+            accs: Vec::new(),
         }
     }
 
     /// Make room for the endpoints of norms interned since the slots were sized.
     fn fit_norms(&mut self, norm_count: usize) {
-        if let Slots::Dense(dense) = self {
-            let dense_len = norm_count.saturating_mul(8).saturating_add(8);
-            if dense.len() < dense_len {
-                dense.resize_with(dense_len, || None);
-            }
-        }
+        self.heads.resize(norm_count, 0);
     }
 
-    /// Fold one filtered hit into its endpoint slot.
+    /// Fold one filtered hit into its endpoint.
     #[inline(always)]
-    fn record(&mut self, key: u64, method: u8, duration: f32, status: u16, hist_key: i16) {
-        match self {
-            Slots::Dense(dense) => {
-                let Some(slot) = dense.get_mut(key as usize) else {
+    fn record(&mut self, key: u32, duration: f32, status: u16, hist_key: i16) {
+        let mut before = 0;
+        let mut at = self.heads[(key >> 3) as usize];
+        while at != 0 {
+            let acc = &mut self.accs[at as usize - 1];
+            if acc.key >= key {
+                if acc.key == key {
+                    acc.record(duration, status, hist_key);
                     return;
-                };
-                slot.get_or_insert_with(|| Box::new(EndpointAcc::new(method)))
-                    .record(duration, status, hist_key);
+                }
+                break;
             }
-            Slots::Keyed(by_key) => by_key
-                .entry(key)
-                .or_insert_with(|| EndpointAcc::new(method))
-                .record(duration, status, hist_key),
+            before = at;
+            at = acc.next;
         }
+        self.insert(key, before, at)
+            .record(duration, status, hist_key);
     }
 
-    /// Visit accumulators in slot order without moving them into another vector.
+    /// Open the endpoint `key` between two links of its path's list.
+    #[cold]
+    fn insert(&mut self, key: u32, before: u32, next: u32) -> &mut EndpointAcc {
+        self.accs.push(EndpointAcc::new(key, next));
+        let link = self.accs.len() as u32;
+        match before {
+            0 => self.heads[(key >> 3) as usize] = link,
+            _ => self.accs[before as usize - 1].next = link,
+        }
+        &mut self.accs[link as usize - 1]
+    }
+
+    /// Visit accumulators by path, then method.
     pub(super) fn for_each(&self, mut visit: impl FnMut(u32, &EndpointAcc)) {
-        match self {
-            Slots::Dense(dense) => {
-                for (index, slot) in dense.iter().enumerate() {
-                    if let Some(acc) = slot {
-                        visit((index >> 3) as u32, acc);
-                    }
-                }
-            }
-            Slots::Keyed(by_key) => {
-                for (&key, acc) in by_key {
-                    visit((key >> 3) as u32, acc);
-                }
+        for (norm_id, &head) in self.heads.iter().enumerate() {
+            let mut at = head;
+            while at != 0 {
+                let acc = &self.accs[at as usize - 1];
+                visit(norm_id as u32, acc);
+                at = acc.next;
             }
         }
     }
 
-    /// The decoded path: build each endpoint where its accumulator lives, so the
-    /// histogram is moved once instead of through an intermediate vector.
     pub(super) fn into_decoded_endpoints(
         self,
         norm_bytes: &[u8],
         norm_off: &[u32],
         norm_len: &[u16],
     ) -> Vec<DecodedEndpoint> {
-        match self {
-            Slots::Dense(dense) => dense
-                .into_iter()
-                .enumerate()
-                .filter_map(|(index, slot)| {
-                    slot.map(|acc| decoded_endpoint((index >> 3) as u32, *acc, norm_bytes, norm_off, norm_len))
-                })
-                .collect(),
-            Slots::Keyed(by_key) => by_key
-                .into_iter()
-                .map(|(key, acc)| {
-                    decoded_endpoint((key >> 3) as u32, acc, norm_bytes, norm_off, norm_len)
-                })
-                .collect(),
-        }
+        self.accs
+            .into_iter()
+            .map(|acc| decoded_endpoint(acc, norm_bytes, norm_off, norm_len))
+            .collect()
     }
 }
 
@@ -263,78 +173,6 @@ impl SummaryRecord {
     }
 }
 
-/// The filter-independent summary being accumulated during the entry scan.
-struct SummaryAcc {
-    sum: f64,
-    max: f32,
-    errors: u32,
-    slow: u32,
-    sketch: RelHist,
-    matched: u32,
-    accumulate: bool,
-    used_cached: bool,
-}
-
-impl SummaryAcc {
-    fn new(engine: &Engine, used_cached: bool, accumulate: bool) -> Self {
-        if used_cached {
-            return Self {
-                sum: engine.summary_sum,
-                max: engine.summary_max,
-                errors: engine.summary_errors,
-                slow: engine.summary_slow,
-                sketch: RelHist::new(),
-                matched: 0,
-                accumulate: false,
-                used_cached: true,
-            };
-        }
-        Self {
-            sum: 0.0,
-            max: 0.0,
-            errors: 0,
-            slow: 0,
-            sketch: RelHist::new(),
-            matched: 0,
-            accumulate,
-            used_cached: false,
-        }
-    }
-
-    #[inline(always)]
-    fn record(&mut self, record: &SummaryRecord) {
-        if !self.accumulate {
-            return;
-        }
-        self.sum += record.duration as f64;
-        if record.duration > self.max {
-            self.max = record.duration;
-        }
-        if record.is_error {
-            self.errors += 1;
-        }
-        if record.is_slow {
-            self.slow += 1;
-        }
-        if record.hist_key != INVALID_RELHIST_KEY {
-            self.sketch.accept_key(record.hist_key as i32);
-        }
-    }
-}
-
-/// One filtered aggregation pass, ready to encode or decode.
-pub(super) struct FilteredEndpoints {
-    pub(super) slots: Slots,
-    pub(super) matched: u32,
-    pub(super) unmatched: u32,
-    pub(super) sum: f64,
-    pub(super) max: f32,
-    pub(super) errors: u32,
-    pub(super) slow: u32,
-    pub(super) sketch: RelHist,
-    pub(super) used_cached_summary: bool,
-}
-
 /// Inclusive status bounds for a status family; `(0, 0)` means "no status filter".
 pub(super) fn status_bounds(status_family: u8) -> (u16, u16) {
     match status_family {
@@ -353,69 +191,38 @@ impl Engine {
         mode: usize,
         status_family: u8,
         min_ms: f32,
-        date_filter: &[u8],
-        need_summary: bool,
-    ) -> FilteredEndpoints {
+        target_date_id: u16,
+    ) -> Slots {
         let (status_min, status_max) = status_bounds(status_family);
         let filter_status = status_min != 0;
-        let target_date_id = self.target_date_id(date_filter);
-        let use_cached_summary = target_date_id == 0 && need_summary && self.summary_ready;
-        let mut summary = SummaryAcc::new(self, use_cached_summary, need_summary);
         let settled = self.settled.take().filter(|settled| {
             settled.mode == mode && !filter_status && min_ms <= 0.0 && target_date_id == 0
         });
         let (mut slots, first) = match settled {
             Some(settled) => (settled.slots, settled.done),
-            None => (Slots::new(mode, self.norm_off[mode].len(), self.path_off.len()), 0),
+            None => (Slots::new(), 0),
         };
-        slots.fit_norms(self.norm_off[mode].len());
-        // Settled entries all match; they are only revisited to build the summary.
-        let start = if summary.accumulate { 0 } else { first };
-        summary.matched = start as u32;
+        slots.fit_norms(self.norm_count(mode));
 
-        for index in start..self.entries.len() {
-            let entry = self.entries[index];
+        for (&entry, &hist_key) in self.entries[first..].iter().zip(&self.hist_keys[first..]) {
             if target_date_id != 0 && entry.date_id() != target_date_id {
                 continue;
             }
-            summary.matched += 1;
-            let duration = entry.duration;
             let status = entry.status();
-            let hist_key = self.hist_keys[index];
-            summary.record(&SummaryRecord::of(entry, hist_key));
-            if index < first {
-                continue;
-            }
             if filter_status && (status < status_min || status > status_max) {
                 continue;
             }
-            if min_ms > 0.0 && duration < min_ms {
+            if min_ms > 0.0 && entry.duration < min_ms {
                 continue;
             }
             slots.record(
                 self.endpoint_key(mode, entry),
-                entry.method(),
-                duration,
+                entry.duration,
                 status,
                 hist_key,
             );
         }
-
-        FilteredEndpoints {
-            slots,
-            matched: summary.matched,
-            unmatched: if target_date_id == 0 {
-                self.unmatched_count
-            } else {
-                0
-            },
-            sum: summary.sum,
-            max: summary.max,
-            errors: summary.errors,
-            slow: summary.slow,
-            sketch: summary.sketch,
-            used_cached_summary: summary.used_cached,
-        }
+        slots
     }
 
     /// Fold entries added since the last settle into the unfiltered endpoints of `mode`.
@@ -424,16 +231,15 @@ impl Engine {
             Some(settled) if settled.mode == mode => settled,
             _ => SettledEndpoints {
                 mode,
-                slots: Slots::new(mode, self.norm_off[mode].len(), self.path_off.len()),
+                slots: Slots::new(),
                 done: 0,
             },
         };
-        settled.slots.fit_norms(self.norm_off[mode].len());
+        settled.slots.fit_norms(self.norm_count(mode));
         for index in settled.done..self.entries.len() {
             let entry = self.entries[index];
             settled.slots.record(
                 self.endpoint_key(mode, entry),
-                entry.method(),
                 entry.duration,
                 entry.status(),
                 self.hist_keys[index],
@@ -443,15 +249,24 @@ impl Engine {
         self.settled = Some(settled);
     }
 
-    /// The `(mode, method)` filter key of one entry.
+    /// Paths of `mode`, where exact mode uses the raw path table.
+    fn norm_count(&self, mode: usize) -> usize {
+        if mode == NormalizeMode::Exact as usize {
+            self.path_off.len()
+        } else {
+            self.norm_off[mode].len()
+        }
+    }
+
+    /// `norm_id << 3 | method` of one entry.
     #[inline(always)]
-    fn endpoint_key(&self, mode: usize, entry: PackedEntry) -> u64 {
+    fn endpoint_key(&self, mode: usize, entry: PackedEntry) -> u32 {
         let norm_id = if mode == NormalizeMode::Exact as usize {
             entry.path_id
         } else {
             self.path_to_norm[mode][entry.path_id as usize]
         };
-        ((norm_id as u64) << 3) | entry.method() as u64
+        (norm_id << 3) | entry.method() as u32
     }
 
     /// `0` for "all dates", else the 1-based date-table id (or `u16::MAX` when absent).
@@ -469,18 +284,18 @@ impl Engine {
 
 /// One decoded endpoint with its normalized path bytes and hash.
 fn decoded_endpoint(
-    norm_id: u32,
     acc: EndpointAcc,
     norm_bytes: &[u8],
     norm_off: &[u32],
     norm_len: &[u16],
 ) -> DecodedEndpoint {
-    let offset = norm_off[norm_id as usize] as usize;
-    let length = norm_len[norm_id as usize] as usize;
+    let norm_id = (acc.key >> 3) as usize;
+    let offset = norm_off[norm_id] as usize;
+    let length = norm_len[norm_id] as usize;
     let path = norm_bytes[offset..offset + length].to_vec();
     let hash = hash_bytes(&path);
     DecodedEndpoint {
-        method: acc.method,
+        method: acc.method(),
         hash,
         path,
         count: acc.count,
@@ -488,43 +303,8 @@ fn decoded_endpoint(
         min: if acc.count > 0 { acc.min } else { 0.0 },
         max: if acc.count > 0 { acc.max } else { 0.0 },
         error_count: acc.error_count,
-        sketch: acc.sketch.into_hist(),
+        sketch: acc.sketch,
     }
-}
-
-/// Filter-independent totals accumulated over every entry.
-pub(super) struct SummaryTotal {
-    pub(super) sum: f64,
-    pub(super) max: f32,
-    pub(super) errors: u32,
-    pub(super) slow: u32,
-    pub(super) sketch: RelHist,
-}
-
-impl SummaryTotal {
-    pub(super) fn record(&mut self, record: &SummaryRecord) {
-        self.sum += record.duration as f64;
-        if record.duration > self.max {
-            self.max = record.duration;
-        }
-        if record.is_error {
-            self.errors += 1;
-        }
-        if record.is_slow {
-            self.slow += 1;
-        }
-        if record.hist_key != INVALID_RELHIST_KEY {
-            self.sketch.accept_key(record.hist_key as i32);
-        }
-    }
-}
-
-/// The 1-based date accumulator for `date_id`; `0` means "no date".
-pub(super) fn daily_for(daily_accs: &mut [DailyAcc], date_id: u16) -> Option<&mut DailyAcc> {
-    if date_id == 0 {
-        return None;
-    }
-    daily_accs.get_mut((date_id - 1) as usize)
 }
 
 /// Compact an entry's duration bucket key onto `i16`, keeping `i16::MIN` invalid.

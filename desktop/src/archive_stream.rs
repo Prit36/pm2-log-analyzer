@@ -259,7 +259,9 @@ fn parse_mongo_stream(
         .map(|size| mongo_shard_plan(size, cpus))
         .unwrap_or_else(|| vec![(0, usize::MAX)]);
     let mut shards = Vec::with_capacity(plan.len());
-    let mut engine = mongo_core::MongoEngine::new();
+    let records = (plan.len() > 1).then(Arc::<mongo_core::Records>::default);
+    let next_shard = || mongo_core::MongoEngine::for_shard(records.clone());
+    let mut engine = next_shard();
     let mut shard_index = 0;
     let mut absolute = 0usize;
     for mut bytes in chunks {
@@ -269,7 +271,7 @@ fn parse_mongo_stream(
             if boundary < cursor {
                 engine.end_shard();
                 shards.push(engine);
-                engine = mongo_core::MongoEngine::new();
+                engine = next_shard();
                 shard_index += 1;
                 continue;
             }
@@ -290,7 +292,7 @@ fn parse_mongo_stream(
             engine.feed_slice(&bytes[cursor..end]);
             engine.end_shard();
             shards.push(engine);
-            engine = mongo_core::MongoEngine::new();
+            engine = next_shard();
             shard_index += 1;
             cursor = end;
         }

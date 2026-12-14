@@ -6,14 +6,10 @@
 //! range. Day totals and the hour-of-day profile are merges of these buckets, made by the
 //! caller after merging shards.
 
-use super::aggregate::{status_bounds, EndpointHist, SummaryRecord};
-use super::{hash_bytes, path_head16, Engine, INVALID_RELHIST_KEY};
+use super::aggregate::{status_bounds, SummaryRecord};
+use super::{hash_bytes, path_head16, Engine, HOURS_PER_DATE, INVALID_RELHIST_KEY};
 use crate::normalize::NormalizeMode;
-use crate::relhist::RelHist;
-
-/// Hour slots per date. Hours above 23 never come from a valid timestamp, but they are
-/// kept so day totals count every hit, as the dashboard's day rollups do.
-const SLOTS_PER_DATE: usize = 32;
+use crate::relhist::{EndpointHist, RelHist};
 
 /// One endpoint's hits in one hour of one date.
 pub struct TimelineBucket {
@@ -137,7 +133,7 @@ impl Engine {
     ) -> Vec<TimelineBucket> {
         let mut buckets: Vec<TimelineBucket> = Vec::new();
         // Slot → bucket index + 1 (0 = none yet); one entry per hour of each known date.
-        let mut index = vec![0u32; (self.dates.len() + 1) * SLOTS_PER_DATE];
+        let mut index = vec![0u32; (self.dates.len() + 1) * HOURS_PER_DATE];
         for (entry_index, &entry) in self.entries.iter().enumerate() {
             if is_endpoint(entry.path_id) && filter.accepts(entry) {
                 self.record_hit(entry_index, &mut index, &mut buckets);
@@ -151,7 +147,7 @@ impl Engine {
     fn record_hit(&self, entry_index: usize, index: &mut [u32], buckets: &mut Vec<TimelineBucket>) {
         let entry = self.entries[entry_index];
         let record = SummaryRecord::of(entry, self.hist_keys[entry_index]);
-        let slot = record.date_id as usize * SLOTS_PER_DATE + record.hour;
+        let slot = record.date_id as usize * HOURS_PER_DATE + record.hour;
         let Some(position) = index.get_mut(slot) else {
             return;
         };

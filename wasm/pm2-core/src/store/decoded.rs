@@ -2,7 +2,7 @@
 
 use super::hash_bytes;
 use super::wire::{WireReader, PARTIAL_MAGIC, WIRE_VERSION};
-use crate::relhist::RelHist;
+use crate::relhist::{EndpointHist, RelHist};
 use hashbrown::HashMap;
 
 #[derive(Clone, Debug)]
@@ -15,7 +15,7 @@ pub struct DecodedEndpoint {
     pub min: f32,
     pub max: f32,
     pub error_count: u32,
-    pub sketch: Box<RelHist>,
+    pub sketch: EndpointHist,
 }
 
 #[derive(Clone, Debug)]
@@ -60,7 +60,7 @@ struct EndpointAccumulator {
     min: f32,
     max: f32,
     error_count: u32,
-    sketch: Box<RelHist>,
+    sketch: EndpointHist,
 }
 
 impl EndpointAccumulator {
@@ -74,7 +74,7 @@ impl EndpointAccumulator {
             self.max = other.max;
         }
         self.error_count += other.error_count;
-        self.sketch.merge(&other.sketch);
+        self.sketch.merge(other.sketch);
     }
 
     fn into_decoded(self, method: u8, path: Vec<u8>) -> DecodedEndpoint {
@@ -348,6 +348,6 @@ fn decode_endpoint(reader: &mut WireReader) -> Option<DecodedEndpoint> {
         min,
         max,
         error_count,
-        sketch: Box::new(sketch),
+        sketch: EndpointHist::Full(Box::new(sketch)),
     })
 }

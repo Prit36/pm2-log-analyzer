@@ -1,13 +1,13 @@
 //! PM2 log analyzer Wasm core: parse bytes → columnar store → filter reagg.
 
-pub use relhist::RelHist;
+pub use relhist::{EndpointHist, RelHist};
 pub use normalize::{NormalizeMode, normalize_into};
 pub use relhist::{LATENCY_BINS, LATENCY_BIN_EDGES_MS, latency_bin_of_key, relhist_key};
 pub use store::{
     decode_pm2_partial, encode_cron_vec, encode_daily_vec, encode_dates_vec, encode_hourly_vec,
     encode_unmatched_vec, merge_decoded_partials, merge_pm2_columns, merge_pm2_partials,
     merge_two_decoded, CronEv,
-    DailyAcc, DecodedEndpoint, DecodedPartial, DecodedSummary, Engine, HourlyAcc, TimelineBucket,
+    DailyAcc, DecodedEndpoint, DecodedPartial, DecodedSummary, Engine, HourCell, HourlyAcc, TimelineBucket,
 };
 
 mod normalize;

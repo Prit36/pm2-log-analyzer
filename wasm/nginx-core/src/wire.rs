@@ -4,7 +4,7 @@
 use hashbrown::{HashMap, HashSet};
 
 use crate::aggregate::{
-    Counts, Diagnostics, ErrorAcc, Histogram, Metrics, Partial, Request, TimingAcc,
+    Counts, Diagnostics, ErrorAcc, Histogram, Metrics, Partial, Request, Table, TimingAcc,
 };
 
 struct Writer(Vec<u8>);
@@ -64,11 +64,11 @@ impl Writer {
             self.string(text);
         }
     }
-    fn counts_map(&mut self, map: &HashMap<String, Counts>) {
-        self.u32(map.len());
-        for (key, value) in map {
-            self.string(key);
-            self.counts(value);
+    fn table<V: Default>(&mut self, table: &Table<V>, write: fn(&mut Self, &V)) {
+        self.u32(table.len());
+        for (name, value) in table.iter() {
+            self.string(name);
+            write(self, value);
         }
     }
     fn strings(&mut self, values: &HashSet<String>) {
@@ -174,13 +174,14 @@ impl<'a> Reader<'a> {
             agent: self.string()?,
         })
     }
-    fn counts_map(&mut self) -> ReadResult<HashMap<String, Counts>> {
-        let length = self.length()?;
-        let mut map = HashMap::new();
-        for _ in 0..length {
-            map.insert(self.string()?, self.counts()?);
+    fn table<V: Default>(&mut self, read: fn(&mut Self) -> ReadResult<V>) -> ReadResult<Table<V>> {
+        let mut table = Table::default();
+        for _ in 0..self.length()? {
+            let length = self.length()?;
+            let name = self.take(length)?;
+            *table.value(name) = read(self)?;
         }
-        Ok(map)
+        Ok(table)
     }
     fn strings(&mut self) -> ReadResult<HashSet<String>> {
         let length = self.length()?;
@@ -194,22 +195,17 @@ impl<'a> Reader<'a> {
 
 impl Partial {
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Writer(b"NGX2".to_vec());
+        let mut out = Writer(b"NGX3".to_vec());
         out.metrics(&self.summary);
-        out.u32(self.endpoints.len());
-        for ((method, path), metrics) in &self.endpoints {
-            out.string(method);
-            out.string(path);
-            out.metrics(metrics);
-        }
+        out.table(&self.endpoints, Writer::metrics);
         out.u32(self.times.len());
         for (slot, metrics) in &self.times {
             out.u32(*slot as usize);
             out.metrics(metrics);
         }
-        out.counts_map(&self.clients);
-        out.counts_map(&self.referrers);
-        out.counts_map(&self.agents);
+        out.table(&self.clients, Writer::counts);
+        out.table(&self.referrers, Writer::counts);
+        out.table(&self.agents, Writer::counts);
         out.u32(self.statuses.len());
         for (status, count) in &self.statuses {
             out.0.extend_from_slice(&status.to_le_bytes());
@@ -219,10 +215,9 @@ impl Partial {
             out.u64(count);
         }
         out.u32(self.errors.len());
-        for ((status, method, path), error) in &self.errors {
+        for ((status, endpoint), error) in &self.errors {
             out.u32(usize::from(*status));
-            out.string(method);
-            out.string(path);
+            out.u32(*endpoint as usize);
             out.u64(error.count);
             out.u64(error.first);
             out.u64(error.last);
@@ -258,25 +253,19 @@ impl Partial {
 
     pub fn decode(bytes: &[u8]) -> ReadResult<Self> {
         let mut input = Reader { bytes, cursor: 0 };
-        if input.take(4)? != b"NGX2" {
+        if input.take(4)? != b"NGX3" {
             return Err("Unsupported Nginx partial version");
         }
         let summary = input.metrics()?;
-        let length = input.length()?;
-        let mut endpoints = HashMap::new();
-        for _ in 0..length {
-            let method = input.string()?;
-            let path = input.string()?;
-            endpoints.insert((method, path), input.metrics()?);
-        }
+        let endpoints = input.table(Reader::metrics)?;
         let length = input.length()?;
         let mut times = HashMap::new();
         for _ in 0..length {
             times.insert(input.u32()? as u32, input.metrics()?);
         }
-        let clients = input.counts_map()?;
-        let referrers = input.counts_map()?;
-        let agents = input.counts_map()?;
+        let clients = input.table(Reader::counts)?;
+        let referrers = input.table(Reader::counts)?;
+        let agents = input.table(Reader::counts)?;
         let length = input.length()?;
         let mut statuses = HashMap::new();
         for _ in 0..length {
@@ -291,7 +280,7 @@ impl Partial {
         let length = input.length()?;
         let mut errors = HashMap::new();
         for _ in 0..length {
-            let key = (input.u32()? as u16, input.string()?, input.string()?);
+            let key = (input.u32()? as u16, input.u32()? as u32);
             let (count, first, last) = (input.u64()?, input.u64()?, input.u64()?);
             let length = input.length()?;
             let mut clients = Vec::with_capacity(length);

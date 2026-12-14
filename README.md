@@ -55,7 +55,7 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
 - **Timing Accuracy**: Seconds become milliseconds. Missing or invalid timings remain unavailable; valid zero timings count in averages and percentiles. Upstream values sum recorded numeric attempts. Measurement coverage is shown alongside latency.
 - **Filtering**: Path search, method, status family or code, endpoint, client, referrer or user agent, logged date, normalization, timing metric, minimum duration, sort order, and Top N. Days and hours use log-local time rather than the computer timezone.
 - **Bounded Reports**: Endpoint results respect Top N; client/referrer/user-agent tables show the exact top 100 with distinct totals. Excel exports the current report with filter metadata and unavailable timings as blank cells.
-- **Shared Rust Core**: Compact retained rows, interned strings, sparse quantile buckets, and binary partial merging. Browser parsing uses up to four persistent shard workers and reusable 32 MiB ingest windows; native parsing uses mmap/Rayon shards. Append parses incoming sources only and commits after successful aggregation.
+- **Shared Rust Core**: Compact retained rows, interned strings, sparse quantile buckets, and binary partial merging. Browser parsing uses up to four persistent shard workers that copy 512 KB at a time into Wasm; native parsing uses mmap/Rayon shards. Append parses incoming sources only and commits after successful aggregation.
 - See [Nginx formats, architecture, and benchmarks](docs/nginx-analysis.md) for examples and reproduction commands.
 
 ### MongoDB Slow Query & Performance Diagnostics
@@ -82,9 +82,9 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
 | **App Shell** | TypeScript 7 (strict), Vite 8 | Fast build, scoped Tailwind styles, zero network dependencies |
 | **Desktop Shell** | WebView2 (`webview2-com`, `windows`), Rayon | Win32 window, embedded compressed frontend, native file dialogs and drops, background progress streaming, loopback payload server |
 | **Tooling** | oxlint, oxfmt, Playwright | High-speed linting, formatting, and automated browser/CDP benchmarks |
-| **PM2 Engine** | Rust → Wasm / Native (`wasm/pm2-core`) | 16-byte `PackedEntry` columnar vectors, SIMD `memchr_iter`, four inline endpoint histogram buckets promoted to dense `RelHist` when needed, direct slot-to-wire encoding, `rapidhash` |
-| **MongoDB Engine** | Rust → Wasm / Native (`wasm/mongo-core`) | Zero-alloc JSON scanners, cascading forward metric cursors, string intern arenas, query shape normalizer |
-| **Nginx Engine** | Rust → Wasm / Native (`wasm/nginx-core`) | Byte scanner, interned fields, compact retained rows, sparse quantile buckets, binary shard reports |
+| **PM2 Engine** | Rust → Wasm / Native (`wasm/pm2-core`) | 16-byte `PackedEntry` columnar vectors, SIMD line templates (`wasm/simd-core`), cache-line endpoint accumulators whose inline histogram buckets grow into a dense `RelHist` when needed, `rapidhash` |
+| **MongoDB Engine** | Rust → Wasm / Native (`wasm/mongo-core`) | SIMD JSON scanner that skips 64 bytes at a time, one forward walk per command, cascading forward metric cursors, string intern arenas, query shape normalizer |
+| **Nginx Engine** | Rust → Wasm / Native (`wasm/nginx-core`) | SIMD index of every quote and newline that leads straight to a line's fields, interned fields, 16-byte retained rows, sparse quantile buckets, binary shard reports |
 | **ZIP Engine** | Rust → Wasm / Native (`wasm/zip-core`) | Pure-Rust `sirocco` (browser streaming `InflateStream` windows and whole-entry inflate, about 17% faster than `zlib-rs` in Wasm), `flate2`/`zlib-rs` (browser TAR.GZ streams), and `libdeflater` (native), zero-copy slice extraction |
 | **Browser TAR / 7z / Bzip2 / XZ** | Rust → Wasm (`wasm/zip-core`) | `tar`, `sevenz-rust2`, `pbz2-core`, `lzma-rust2`; bounded streaming and block parallelism |
 | **Browser RAR** | Rust → Wasm (`wasm/rar-core`) | Reduced `unrar-rs` 0.11.0; separate lazy Wasm asset, bounded 8 MiB reader |
@@ -256,12 +256,12 @@ File Drop / Pick (logs, archives, folders)
   → Decoded logs streamed in 8 MiB transferable chunks to parser workers while decoding
   → Nginx: 4 shard workers fed whole lines round-robin from each stream
   → PM2: 4 Persistent Shard Workers
-       32 MiB reusable Wasm ingest window (ingest_ptr + feed)
+       512 KB reusable Wasm ingest window (ingest_ptr + feed), file chunks freed after use
        16-byte PackedEntry struct vectors
-       SIMD memchr newline batching & fast first-byte probe gate
+       SIMD newline scan & first-byte dispatch to 16-byte line templates
        Early shards run ENSURE_MODE(collapseIds) while siblings feed
   → Mongo: Sharded Wasm Workers
-       Cascading forward JSON metric cursors (extract_forward_*)
+       Cascading forward JSON metric cursors
        Compact binary wire format (encode_shard + merge_shard_bytes)
        Immediate post-parse worker termination (reclaims 50% RSS)
   → RelHist logarithmic histogram sketch merge
@@ -414,6 +414,7 @@ Benchmark histories and stage breakdowns are appended to `scripts/bench/*_histor
 │   ├── pm2-core/          # Rust crate: PM2 parsing, normalization, RelHist
 │   ├── mongo-core/        # Rust crate: MongoDB JSON parsing, query fingerprinting
 │   ├── nginx-core/        # Rust crate: Nginx combined parsing and aggregation
+│   ├── simd-core/         # Rust crate: AVX2 / SSE2 / SIMD128 byte scanning for the log cores
 │   ├── zip-core/          # Rust crate: ZIP, Gzip, TAR, 7z, Bzip2, XZ decoding
 │   ├── rar-core/          # Rust crate: bounded browser RAR extraction
 │   ├── xlsx-core/         # Rust crate: streaming XLSX sheet writer

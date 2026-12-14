@@ -32,14 +32,60 @@ pub fn latency_bin_of_value(value_ms: f64) -> usize {
     LATENCY_BIN_EDGES_MS.partition_point(|&edge| edge <= value_ms)
 }
 
+/// Sketch bucket of a value, `None` unless it is positive and finite.
 #[inline(always)]
 pub fn relhist_key(value: f32) -> Option<i32> {
-    let value_f64 = value as f64;
-    if !(value_f64 > 0.0) || !value_f64.is_finite() {
-        None
-    } else {
-        Some((value_f64.ln() * INV_LOG_GAMMA).ceil() as i32)
+    static CELLS: std::sync::OnceLock<Box<[Cell]>> = std::sync::OnceLock::new();
+    let bits = value.to_bits();
+    match CELLS
+        .get_or_init(key_cells)
+        .get((bits >> CELL_BITS).wrapping_sub(FIRST_CELL) as usize)
+    {
+        Some(cell) => Some(cell.key + (bits >= cell.step) as i32),
+        None => logarithmic_key(value),
     }
+}
+
+/// `ceil(ln(value) / ln(GAMMA))`.
+#[cold]
+fn logarithmic_key(value: f32) -> Option<i32> {
+    (value > 0.0 && value.is_finite()).then(|| ((value as f64).ln() * INV_LOG_GAMMA).ceil() as i32)
+}
+
+/// A run of neighbouring floats: buckets are wider than a run, so at most one starts in it.
+struct Cell {
+    /// Bucket of the first float.
+    key: i32,
+    /// Bits of the first float past that bucket.
+    step: u32,
+}
+
+/// Floats per cell as a power of two: 64 cells per doubling, where buckets come 34.7.
+const CELL_BITS: u32 = 17;
+/// Cells cover 2^-10 (a microsecond, in milliseconds) up to 2^24 (4.6 hours).
+const FIRST_CELL: u32 = (127 - 10) << (23 - CELL_BITS);
+const CELL_COUNT: u32 = 34 << (23 - CELL_BITS);
+
+fn key_cells() -> Box<[Cell]> {
+    let key_of = |bits: u32| logarithmic_key(f32::from_bits(bits)).expect("cells are positive");
+    let mut step = 0;
+    (FIRST_CELL..FIRST_CELL + CELL_COUNT)
+        .map(|cell| {
+            let first = cell << CELL_BITS;
+            let key = key_of(first);
+            if step <= first {
+                // The bucket ends near GAMMA^key; walk to the exact float.
+                step = ((key as f64 / INV_LOG_GAMMA).exp() as f32).to_bits();
+                while key_of(step) > key {
+                    step -= 1;
+                }
+                while key_of(step) == key {
+                    step += 1;
+                }
+            }
+            Cell { key, step }
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug)]
@@ -91,51 +137,32 @@ impl RelHist {
         }
     }
 
+    /// Non-empty `(key, count)` buckets in ascending key order.
+    fn buckets(&self) -> impl Iterator<Item = (i32, u32)> + '_ {
+        let mut low: Vec<(i32, u32)> = self
+            .sparse
+            .iter()
+            .map(|(&key, &count)| (key, count))
+            .collect();
+        low.sort_unstable_by_key(|&(key, _)| key);
+        let high = low.split_off(low.partition_point(|&(key, _)| key < 0));
+        let dense = (self.min_key as usize..(self.max_key as usize).min(DENSE_LIMIT))
+            .map(|key| (key as i32, self.dense[key]))
+            .filter(|&(_, count)| count > 0);
+        low.into_iter().chain(dense).chain(high)
+    }
+
     /// Encode as [count:u32][n:u32][key:i32, cnt:u32]×n little-endian (keys sorted).
     pub fn to_wire(&self) -> Vec<u8> {
-        let mut neg_keys: Vec<i32> = self.sparse.keys().copied().filter(|&k| k < 0).collect();
-        neg_keys.sort_unstable();
-
-        let mut high_keys: Vec<i32> = self
-            .sparse
-            .keys()
-            .copied()
-            .filter(|&k| k >= DENSE_LIMIT as i32)
-            .collect();
-        high_keys.sort_unstable();
-
-        let mut dense_count = 0usize;
-        let start = self.min_key as usize;
-        let end = (self.max_key as usize).min(DENSE_LIMIT);
-        for i in start..end {
-            if self.dense[i] > 0 {
-                dense_count += 1;
-            }
-        }
-
-        let total_n = neg_keys.len() + dense_count + high_keys.len();
-        let mut out = Vec::with_capacity(8 + total_n * 8);
+        let mut out = Vec::with_capacity(8 + 64 * 8);
         out.extend_from_slice(&self.count.to_le_bytes());
-        out.extend_from_slice(&(total_n as u32).to_le_bytes());
-
-        for key in neg_keys {
-            let count = self.sparse[&key];
+        out.extend_from_slice(&[0; 4]); // Patched after visiting the buckets.
+        for (key, count) in self.buckets() {
             out.extend_from_slice(&key.to_le_bytes());
             out.extend_from_slice(&count.to_le_bytes());
         }
-        for index in start..end {
-            let count = self.dense[index];
-            if count > 0 {
-                let key = index as i32;
-                out.extend_from_slice(&key.to_le_bytes());
-                out.extend_from_slice(&count.to_le_bytes());
-            }
-        }
-        for key in high_keys {
-            let count = self.sparse[&key];
-            out.extend_from_slice(&key.to_le_bytes());
-            out.extend_from_slice(&count.to_le_bytes());
-        }
+        let buckets = (out.len() as u32 - 8) / 8;
+        out[4..8].copy_from_slice(&buckets.to_le_bytes());
         out
     }
 
@@ -205,40 +232,6 @@ impl RelHist {
         })
     }
 
-    /// Ascending keys that carry a non-zero count.
-    fn ordered_keys(&self) -> Vec<i32> {
-        let mut neg: Vec<i32> = self.sparse.keys().copied().filter(|&k| k < 0).collect();
-        neg.sort_unstable();
-        let mut high: Vec<i32> = self
-            .sparse
-            .keys()
-            .copied()
-            .filter(|&k| k >= DENSE_LIMIT as i32)
-            .collect();
-        high.sort_unstable();
-
-        let mut keys = Vec::with_capacity(neg.len() + high.len() + 64);
-        keys.extend_from_slice(&neg);
-        let start = self.min_key as usize;
-        let end = (self.max_key as usize).min(DENSE_LIMIT);
-        for i in start..end {
-            if self.dense[i] > 0 {
-                keys.push(i as i32);
-            }
-        }
-        keys.extend_from_slice(&high);
-        keys
-    }
-
-    #[inline]
-    fn count_at(&self, key: i32) -> u32 {
-        if key >= 0 && (key as usize) < DENSE_LIMIT {
-            self.dense[key as usize]
-        } else {
-            self.sparse.get(&key).copied().unwrap_or(0)
-        }
-    }
-
     /// Counts per latency histogram bin ([`LATENCY_BIN_EDGES_MS`]).
     pub fn latency_bins(&self) -> [u32; LATENCY_BINS] {
         let mut bins = [0u32; LATENCY_BINS];
@@ -255,57 +248,163 @@ impl RelHist {
         bins
     }
 
-    /// Approximate quantile in milliseconds (parity with the JS `RelHist.quantile`).
-    pub fn quantile_ms(&self, quantile: f64) -> f32 {
-        if self.count == 0 {
-            return 0.0;
-        }
-        let keys = self.ordered_keys();
-        let last = *keys.last().expect("count > 0 implies keys");
-        if quantile <= 0.0 {
-            return bucket_value(keys[0]);
-        }
-        if quantile >= 1.0 {
-            return bucket_value(last);
-        }
-        let target = quantile * (self.count as f64 - 1.0);
-        let mut rank = 0u32;
-        for &k in &keys {
-            if (rank + self.count_at(k)) as f64 > target {
-                return bucket_value(k);
-            }
-            rank += self.count_at(k);
-        }
-        bucket_value(last)
-    }
-
     /// p50/p90/p95/p99 in a single pass (parity with the JS `RelHist.quantiles4`).
     pub fn quantiles4_ms(&self) -> [f32; 4] {
-        if self.count == 0 {
-            return [0.0; 4];
+        quantiles4(self.count, self.buckets())
+    }
+}
+
+/// The p50/p90/p95/p99 bucket values of `count` samples, whose `(key, count)` buckets come
+/// in ascending key order.
+fn quantiles4(count: u32, buckets: impl Iterator<Item = (i32, u32)>) -> [f32; 4] {
+    let targets = [0.5, 0.9, 0.95, 0.99].map(|quantile| quantile * (count as f64 - 1.0));
+    let mut out = [0.0; 4];
+    let mut found = 0;
+    let mut rank = 0u32;
+    for (key, count) in buckets {
+        rank += count;
+        while rank as f64 > targets[found] {
+            out[found] = bucket_value(key);
+            found += 1;
+            if found == out.len() {
+                return out;
+            }
         }
-        let keys = self.ordered_keys();
-        let last_value = bucket_value(*keys.last().expect("count > 0 implies keys"));
-        let count = self.count as f64;
-        let targets = [
-            0.5 * (count - 1.0),
-            0.9 * (count - 1.0),
-            0.95 * (count - 1.0),
-            0.99 * (count - 1.0),
-        ];
-        let mut out = [-1.0f32; 4];
-        let mut rank = 0u32;
-        for &key in &keys {
-            let next_rank = rank + self.count_at(key);
-            let value = bucket_value(key);
-            for (slot, target) in out.iter_mut().zip(targets) {
-                if *slot < 0.0 && next_rank as f64 > target {
-                    *slot = value;
+    }
+    out
+}
+
+const INLINE_BUCKETS: usize = 4;
+
+/// Latency counts of one endpoint. Most endpoints only ever fill a few buckets, so those
+/// stay inline and the 2 KB histogram is allocated once a fifth bucket is needed.
+#[derive(Clone, Debug)]
+pub enum EndpointHist {
+    Small {
+        keys: [i16; INLINE_BUCKETS],
+        counts: [u32; INLINE_BUCKETS],
+        len: u8,
+    },
+    Full(Box<RelHist>),
+}
+
+impl EndpointHist {
+    pub(crate) fn new() -> Self {
+        Self::Small {
+            keys: [0; INLINE_BUCKETS],
+            counts: [0; INLINE_BUCKETS],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn accept_key(&mut self, key: i16) {
+        self.accept_key_count(key, 1);
+    }
+
+    #[inline(always)]
+    fn accept_key_count(&mut self, key: i16, count: u32) {
+        match self {
+            Self::Full(hist) => hist.accept_key_count(key as i32, count),
+            Self::Small { keys, counts, len } => {
+                let used = *len as usize;
+                if let Some(bucket) = keys[..used].iter().position(|&known| known == key) {
+                    counts[bucket] += count;
+                } else if used < INLINE_BUCKETS {
+                    keys[used] = key;
+                    counts[used] = count;
+                    *len += 1;
+                } else {
+                    let mut hist = Box::new(RelHist::new());
+                    self.merge_into(&mut hist);
+                    hist.accept_key_count(key as i32, count);
+                    *self = Self::Full(hist);
                 }
             }
-            rank = next_rank;
         }
-        out.map(|value| if value < 0.0 { last_value } else { value })
+    }
+
+    /// Add these counts to `hist`.
+    pub(crate) fn merge_into(&self, hist: &mut RelHist) {
+        match self {
+            Self::Full(full) => hist.merge(full),
+            Self::Small { keys, counts, len } => {
+                for bucket in 0..*len as usize {
+                    hist.accept_key_count(keys[bucket] as i32, counts[bucket]);
+                }
+            }
+        }
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        match (&mut *self, other) {
+            (_, Self::Small { keys, counts, len }) => {
+                for bucket in 0..len as usize {
+                    self.accept_key_count(keys[bucket], counts[bucket]);
+                }
+            }
+            (Self::Full(hist), Self::Full(other)) => hist.merge(&other),
+            (Self::Small { .. }, Self::Full(mut hist)) => {
+                self.merge_into(&mut hist);
+                *self = Self::Full(hist);
+            }
+        }
+    }
+
+    /// The inline buckets in ascending key order, the rest zeroed.
+    fn sorted_buckets(
+        keys: &[i16; INLINE_BUCKETS],
+        counts: &[u32; INLINE_BUCKETS],
+        len: u8,
+    ) -> [(i32, u32); INLINE_BUCKETS] {
+        let mut buckets = std::array::from_fn(|at| (keys[at] as i32, counts[at]));
+        buckets[..len as usize].sort_unstable_by_key(|&(key, _)| key);
+        buckets
+    }
+
+    /// Append the length-prefixed [`RelHist::to_wire`] encoding.
+    pub(crate) fn write_wire(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Full(hist) => {
+                let wire = hist.to_wire();
+                out.extend_from_slice(&(wire.len() as u32).to_le_bytes());
+                out.extend_from_slice(&wire);
+            }
+            Self::Small { keys, counts, len } => {
+                out.extend_from_slice(&(8 + *len as u32 * 8).to_le_bytes());
+                out.extend_from_slice(&counts.iter().sum::<u32>().to_le_bytes());
+                out.extend_from_slice(&(*len as u32).to_le_bytes());
+                for (key, count) in &Self::sorted_buckets(keys, counts, *len)[..*len as usize] {
+                    out.extend_from_slice(&key.to_le_bytes());
+                    out.extend_from_slice(&count.to_le_bytes());
+                }
+            }
+        }
+    }
+
+    /// Counts per latency histogram bin ([`LATENCY_BIN_EDGES_MS`]).
+    pub fn latency_bins(&self) -> [u32; LATENCY_BINS] {
+        match self {
+            Self::Full(hist) => hist.latency_bins(),
+            Self::Small { keys, counts, len } => {
+                let mut bins = [0; LATENCY_BINS];
+                for bucket in 0..*len as usize {
+                    bins[latency_bin_of_key(keys[bucket] as i32)] += counts[bucket];
+                }
+                bins
+            }
+        }
+    }
+
+    /// See [`RelHist::quantiles4_ms`].
+    pub fn quantiles4_ms(&self) -> [f32; 4] {
+        match self {
+            Self::Full(hist) => hist.quantiles4_ms(),
+            Self::Small { keys, counts, len } => {
+                let buckets = Self::sorted_buckets(keys, counts, *len);
+                quantiles4(counts.iter().sum(), buckets.into_iter().take(*len as usize))
+            }
+        }
     }
 }
 
@@ -326,4 +425,3 @@ fn bucket_value(key: i32) -> f32 {
         GAMMA.powf(key as f64 - 0.5) as f32
     }
 }
-

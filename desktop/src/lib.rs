@@ -993,10 +993,11 @@ fn parse_mongo_mmap_shards(
     completed_bytes: &AtomicU64,
     total_bytes: u64,
 ) -> Vec<mongo_core::MongoEngine> {
+    let records = (ranges.len() > 1).then(Arc::<mongo_core::Records>::default);
     ranges
         .par_iter()
         .map(|&(file_index, start, end, file_size)| {
-            let mut engine = mongo_core::MongoEngine::new();
+            let mut engine = mongo_core::MongoEngine::for_shard(records.clone());
             engine.parse_shard(
                 shard_bytes(&mmaps[file_index], start, end, mongo_core::MONGO_LINE_EXTEND),
                 start as f64,
@@ -1201,10 +1202,11 @@ fn parse_mongo_item_shards(
     tasks: &[ShardTaskRef],
     progress: &SharedProgress<'_>,
 ) -> Vec<mongo_core::MongoEngine> {
+    let records = (tasks.len() > 1).then(Arc::<mongo_core::Records>::default);
     tasks
         .par_iter()
         .map(|task| {
-            let mut engine = mongo_core::MongoEngine::new();
+            let mut engine = mongo_core::MongoEngine::for_shard(records.clone());
             engine.parse_shard(
                 shard_bytes(task.data, task.start, task.end, mongo_core::MONGO_LINE_EXTEND),
                 task.start as f64,
@@ -1630,9 +1632,10 @@ fn parse_mongo_slice(
     cpus: usize,
 ) -> Vec<mongo_core::MongoEngine> {
     let plan = mongo_shard_plan(data.len(), cpus);
+    let records = (plan.len() > 1).then(Arc::<mongo_core::Records>::default);
     plan.par_iter()
         .map(|&(start, end)| {
-            let mut engine = mongo_core::MongoEngine::new();
+            let mut engine = mongo_core::MongoEngine::for_shard(records.clone());
             engine.parse_shard(
                 shard_bytes(data, start, end, mongo_core::MONGO_LINE_EXTEND),
                 start as f64,

@@ -4,6 +4,7 @@
  * and encodes columnar shard data into a compact ArrayBuffer for zero-copy transfer.
  */
 
+import { FEED_BYTES, freeChunk } from "../utils/wasmFeed";
 import init, { MongoEngine } from "../wasm/pkg_mongo/mongo_core.js";
 
 export type MongoShardRequest =
@@ -78,25 +79,25 @@ const READ_CHUNK = 8 * 1024 * 1024;
 const READ_AHEAD = 3;
 
 /**
- * Parse the lines `parse_shard` would own in `[start, end)`, reading the file in
- * pipelined chunks instead of one range-sized buffer: skip to the first line that
+ * Parse the lines `parse_shard` would own in `[start, end)`, reading the log in
+ * pipelined chunks instead of copying the whole range into Wasm: skip to the first line that
  * starts in the range (the byte before `start` tells whether one starts there), feed through `end`, then finish a line that crosses
  * `end` from the lookahead, dropping it when it runs past the lookahead before EOF.
  */
-async function parseFileRange(file: File, start: number, end: number, totalSize: number) {
+async function parseRange(
+  read: (from: number, to: number) => Promise<Uint8Array<ArrayBuffer>>,
+  start: number,
+  end: number,
+  totalSize: number,
+) {
   const readEnd = Math.min(totalSize, end + LINE_EXTEND);
-  const reads: Promise<Uint8Array>[] = [];
+  const reads: Promise<Uint8Array<ArrayBuffer>>[] = [];
   const readStart = Math.max(0, start - 1);
   let next = readStart;
   const fill = () => {
     while (reads.length < READ_AHEAD && next < readEnd) {
       const stop = Math.min(readEnd, next + READ_CHUNK);
-      reads.push(
-        file
-          .slice(next, stop)
-          .arrayBuffer()
-          .then((buf) => new Uint8Array(buf)),
-      );
+      reads.push(read(next, stop));
       next = stop;
     }
   };
@@ -104,8 +105,10 @@ async function parseFileRange(file: File, start: number, end: number, totalSize:
   let offset = readStart;
   let skipping = start > 0;
   let lastFed = -1;
+  let bytes = new Uint8Array();
   while (reads.length > 0) {
-    const bytes = await reads.shift()!;
+    freeChunk(bytes);
+    bytes = await reads.shift()!;
     fill();
     const chunkStart = offset;
     offset += bytes.length;
@@ -138,9 +141,9 @@ async function parseFileRange(file: File, start: number, end: number, totalSize:
 }
 
 function feedBytes(bytes: Uint8Array) {
-  if (bytes.length === 0) return;
-  writeIngest(bytes);
-  engine!.feed(bytes.length, 0);
+  for (let offset = 0; offset < bytes.length; offset += FEED_BYTES) {
+    engine!.feed(writeIngest(bytes.subarray(offset, offset + FEED_BYTES)), 0);
+  }
 }
 
 async function ensureInit(module: WebAssembly.Module): Promise<void> {
@@ -171,7 +174,9 @@ self.onmessage = async (e: MessageEvent<MongoShardRequest>) => {
 
     if (msg.type === "PARSE_SHARD") {
       const { file, start, end, shardIndex, epoch, totalSize } = msg;
-      await parseFileRange(file, start, end, totalSize);
+      const read = async (from: number, to: number) =>
+        new Uint8Array(await file.slice(from, to).arrayBuffer());
+      await parseRange(read, start, end, totalSize);
 
       const wire = engine.encode_shard();
       const wireBuf = transferableBuffer(wire);
@@ -191,10 +196,11 @@ self.onmessage = async (e: MessageEvent<MongoShardRequest>) => {
 
     if (msg.type === "PARSE_SHARD_BUFFER") {
       const { buf, start, end, shardIndex, epoch, totalSize } = msg;
-      const bytes = new Uint8Array(buf);
-
-      writeIngest(bytes);
-      engine.parse_shard_ingest(bytes.length, start, end, totalSize);
+      // The buffer starts at the byte before `start`, like `parseRange`'s first read.
+      const bufStart = Math.max(0, start - 1);
+      const read = async (from: number, to: number) =>
+        new Uint8Array(buf, from - bufStart, to - from);
+      await parseRange(read, start, end, totalSize);
 
       const wire = engine.encode_shard();
       const wireBuf = transferableBuffer(wire);

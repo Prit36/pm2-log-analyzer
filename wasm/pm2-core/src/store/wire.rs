@@ -1,7 +1,7 @@
 //! PM2P partial wire format: encoding and partial merging.
 
 use super::aggregate::Slots;
-use super::{CronEv, DailyAcc, HourlyAcc};
+use super::{CronEv, DailyAcc, DecodedSummary, HourlyAcc};
 use crate::relhist::{LATENCY_BINS, RelHist, latency_bin_of_key};
 
 pub(super) const PARTIAL_MAGIC: u32 = 0x504D3250;
@@ -103,11 +103,7 @@ pub(super) struct PartialWire<'a> {
     pub(super) norm_bytes: &'a [u8],
     pub(super) norm_off: &'a [u32],
     pub(super) norm_len: &'a [u16],
-    pub(super) summary: Option<&'a RelHist>,
-    pub(super) sum: f64,
-    pub(super) max: f32,
-    pub(super) errors: u32,
-    pub(super) slow: u32,
+    pub(super) summary: Option<&'a DecodedSummary>,
     pub(super) matched: u32,
     pub(super) unmatched: u32,
 }
@@ -124,18 +120,18 @@ impl PartialWire<'_> {
         out.extend_from_slice(&self.matched.to_le_bytes());
         out.extend_from_slice(&self.unmatched.to_le_bytes());
 
-        if let Some(sketch) = self.summary {
-            out.extend_from_slice(&self.sum.to_le_bytes());
-            out.extend_from_slice(&self.max.to_le_bytes());
-            out.extend_from_slice(&self.errors.to_le_bytes());
-            out.extend_from_slice(&self.slow.to_le_bytes());
-            write_bytes(&mut out, &sketch.to_wire());
+        if let Some(summary) = self.summary {
+            out.extend_from_slice(&summary.sum.to_le_bytes());
+            out.extend_from_slice(&summary.max.to_le_bytes());
+            out.extend_from_slice(&summary.errors.to_le_bytes());
+            out.extend_from_slice(&summary.slow.to_le_bytes());
+            write_bytes(&mut out, &summary.sketch.to_wire());
         }
 
         let mut endpoint_count = 0u32;
         self.endpoints.for_each(|norm_id, endpoint| {
             endpoint_count += 1;
-            out.push(endpoint.method);
+            out.push(endpoint.method());
             out.extend_from_slice(&[0, 0, 0]);
             out.extend_from_slice(&endpoint.count.to_le_bytes());
             out.extend_from_slice(&endpoint.sum.to_le_bytes());
