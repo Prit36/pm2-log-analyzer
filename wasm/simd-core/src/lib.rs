@@ -42,11 +42,6 @@ mod lanes {
             _mm_movemask_epi8(found) as u16
         }
     }
-
-    #[inline(always)]
-    pub fn fold_case(bytes: Half) -> Half {
-        unsafe { _mm_or_si128(bytes, splat(0x20)) }
-    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -85,14 +80,9 @@ mod lanes {
         });
         i8x16_bitmask(found)
     }
-
-    #[inline(always)]
-    pub fn fold_case(bytes: Half) -> Half {
-        v128_or(bytes, splat(0x20))
-    }
 }
 
-use lanes::{equal, equal_any, fold_case, load, splat, within};
+use lanes::{equal, equal_any, load, splat, within};
 
 /// A 16-byte layout: `0` stands for any digit, `?` for any byte, the others for themselves.
 pub struct Template {
@@ -128,15 +118,6 @@ pub fn leading_digits(bytes: &[u8; 16]) -> usize {
     (!u32::from(within(load(bytes), splat(b'0'), splat(9)))).trailing_zeros() as usize
 }
 
-/// Whether all of `bytes` are hex digits in either case.
-#[inline(always)]
-pub fn is_hex(bytes: &[u8; 16]) -> bool {
-    let bytes = load(bytes);
-    // Folding the case maps `A-F` onto `a-f` and nothing else.
-    within(bytes, splat(b'0'), splat(9)) | within(fold_case(bytes), splat(b'a'), splat(5))
-        == u16::MAX
-}
-
 /// One bit per byte of a 64-byte block, the first byte lowest.
 #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
 mod blocks {
@@ -166,6 +147,12 @@ mod blocks {
     #[inline(always)]
     pub fn at_most_mask(block: &[u8; 64], limit: u8) -> u64 {
         bits(block, |bytes| within(bytes, splat(0), splat(limit)))
+    }
+
+    /// Which of 64 bytes lie in `low..=low + span`.
+    #[inline(always)]
+    pub fn within_mask(block: &[u8; 64], low: u8, span: u8) -> u64 {
+        bits(block, |bytes| within(bytes, splat(low), splat(span)))
     }
 }
 
@@ -218,9 +205,21 @@ mod blocks {
             _mm256_cmpeq_epi8(_mm256_max_epu8(bytes, limit), limit)
         })
     }
+
+    /// Which of 64 bytes lie in `low..=low + span`.
+    #[inline(always)]
+    pub fn within_mask(block: &[u8; 64], low: u8, span: u8) -> u64 {
+        bits(block, |bytes| unsafe {
+            let offset = _mm256_sub_epi8(bytes, _mm256_set1_epi8(low as i8));
+            _mm256_cmpeq_epi8(
+                _mm256_min_epu8(offset, _mm256_set1_epi8(span as i8)),
+                offset,
+            )
+        })
+    }
 }
 
-pub use blocks::{any_mask, at_most_mask, equal_mask};
+pub use blocks::{any_mask, at_most_mask, equal_mask, within_mask};
 
 /// The 64 bytes at `at`, taken from `padded` past the end of `bytes`.
 #[inline(always)]

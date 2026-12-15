@@ -43,7 +43,7 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
 - **Noise Filtering**: Automatically drops `OPTIONS` preflight requests (typically ~25.9% of corpus) and Socket.IO/websocket tracking frames (~10.8%) at parse time.
 - **KPI Summary**: Total requests, matched HTTP lines, unmatched lines, error rate, p95 duration, slow call count, unique endpoints, and active cron jobs.
 - **Dynamic Filtering**: Filter by HTTP method (`GET`, `POST`, `PUT`, `DELETE`, etc.), HTTP status family (`2xx`, `3xx`, `4xx`, `5xx`), minimum duration threshold, path search (substring/regex), and time ranges.
-- **Path Normalization**: Three modes—`exact` (verbatim URL), `strip query` (removes query strings), or `collapse IDs` (normalizes numeric and UUID path segments).
+- **Path Normalization**: Three modes—`exact` (verbatim URL), `strip query` (removes query strings), or `collapse IDs` (replaces each path segment that holds a value, anywhere in the path, with `:id`: numbers, dates, codes such as `P202697642`, hashes, UUIDs, ObjectIds, random tokens and e-mail addresses, so `/api/download/123/file` and `/api/download/456/file` are one endpoint).
 - **Virtualized API Table**: Sort by hits, avg duration, p50, p90, p95, p99, error count, and error rate. One-click copy for endpoint paths and status code breakdowns.
 - **Latency Distribution Chart**: Logarithmic histogram powered by `RelHist` sketches with interactive bucket inspection and wide/side-by-side layout toggles.
 - **Cron Job Monitor**: Tracks schedules, execution counts, completions, failures, run durations, and copy-as-TSV export.
