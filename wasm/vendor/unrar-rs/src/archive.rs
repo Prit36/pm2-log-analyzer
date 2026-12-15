@@ -3,10 +3,11 @@
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 use crate::DecodeMode;
+use crate::decompress::lz::split::SplitMember;
 use crate::decompress::lz::{self, LzDecoder};
 use crate::decompress::rar4_old::{self, Rar4Decoder};
 use crate::error::{RarError, RarResult};
-use crate::hash::HashingWriter;
+use crate::hash::{Checksums, HashingWriter};
 use crate::limits::{MAX_DICT_SIZE, MAX_MEMBER_DATA_SIZE, RAR_PPMD_MAX_ARENA_SIZE};
 use crate::types::{ArchiveFormat, Checksum, CompressionMethod, FileHeader, MemberInfo};
 use crate::{rar4, rar5, signature};
@@ -106,6 +107,58 @@ impl RarArchive {
         })
     }
 
+    /// Where the packed data of a member is, when its blocks can be decoded by
+    /// several workers ([`SegmentDecoder`](crate::SegmentDecoder)): a
+    /// compressed RAR5 member of known size outside a solid archive.
+    pub fn split_range(&self, index: usize) -> Option<SplitRange> {
+        let member = self.members.get(index)?;
+        let info = &member.compression;
+        let splits = info.format == ArchiveFormat::Rar5
+            && !self.is_solid
+            && !info.solid
+            && info.method != CompressionMethod::Store
+            && !member.is_encrypted
+            && !member.is_directory
+            && member.unpacked_size.is_some()
+            && check_limits(member).is_ok();
+        splits.then_some(SplitRange {
+            offset: member.data_offset,
+            len: member.data_size,
+            version: info.version,
+        })
+    }
+
+    /// Starts decoding a member from [`split_range`](Self::split_range) in
+    /// segments. Hand it to [`finish_split`](Self::finish_split) at the end.
+    pub fn split_member(&mut self, index: usize) -> RarResult<SplitMember> {
+        let range = self.split_range(index).ok_or(RarError::CorruptArchive {
+            detail: "RAR member cannot be decoded in segments".into(),
+        })?;
+        let member = self.members[index].clone();
+        let dict_size = window_size(&member) as usize;
+        let decoder = match self.rar5_decoder.take() {
+            Some(mut decoder) => {
+                decoder.prepare_reuse(dict_size, range.version)?;
+                decoder
+            }
+            None => LzDecoder::try_new(dict_size, range.version)?,
+        };
+        let unpacked_size = member.unpacked_size.unwrap_or(0);
+        Ok(SplitMember::new(decoder, member, unpacked_size))
+    }
+
+    /// Writes the rest of a split member and checks its checksum. Returns the
+    /// bytes written for it, like [`Entry::copy_to`].
+    pub fn finish_split<W: Write + ?Sized>(
+        &mut self,
+        mut split: SplitMember,
+        writer: &mut W,
+    ) -> RarResult<u64> {
+        let result = split.finish(writer);
+        self.rar5_decoder = Some(split.decoder);
+        result
+    }
+
     /// Acquire the member at `index` (the order of [`entries`](Self::entries)).
     pub fn by_index(&mut self, index: usize) -> RarResult<Entry<'_>> {
         if index >= self.members.len() {
@@ -142,9 +195,10 @@ impl RarArchive {
             }
         }
 
-        let mut hashing = HashingWriter::new(writer, &member);
-        let written = self.decode(&member, &mut hashing)?;
-        hashing.verify(&member)?;
+        let mut sums = Checksums::new(&member);
+        let written = self.decode(&member, &mut HashingWriter::new(writer, &mut sums))?;
+        writer.flush()?;
+        sums.verify(&member)?;
         if continues_dictionary {
             self.solid_next_index = index + 1;
         }
@@ -219,6 +273,16 @@ impl RarArchive {
         }
         Ok(written)
     }
+}
+
+/// The packed data of a member that decodes in segments.
+#[derive(Clone, Copy, Debug)]
+pub struct SplitRange {
+    /// Where the data starts in the archive.
+    pub offset: u64,
+    pub len: u64,
+    /// The member's unpack version, for [`SegmentDecoder::decode`](crate::SegmentDecoder::decode).
+    pub version: u8,
 }
 
 /// One member of an archive, ready to be consumed.

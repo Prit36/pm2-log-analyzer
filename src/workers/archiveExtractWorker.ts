@@ -282,6 +282,11 @@ function entryInfo(path: string, size: number, isFile = true): ArchiveEntryInfo 
   };
 }
 
+/** RAR members from this size decode with a helper worker; below it the helper costs more than it saves. */
+const SEGMENTS_MIN_BYTES = 32 * 1024 * 1024;
+/** Smaller RAR files cannot hold such a member of logs, so they start no helper. */
+const HELPER_MIN_FILE_BYTES = 1024 * 1024;
+
 /** Decode time of a RAR member: in the browser a stored member copies at about twice decode speed. */
 const rarCost = (entry: RarManifestEntry) => (entry.stored ? entry.size / 2 : entry.size);
 
@@ -361,11 +366,18 @@ self.onmessage = async ({ data }) => {
     };
     let totalBytes: number | undefined;
     if (suffix === ".rar" || /\.rar$/i.test(file.name)) {
-      const [{ compileRarCoreModule }, { default: initRar, RarExtractor }] = await Promise.all([
-        import("../wasm/loadRarCore"),
-        import("../wasm/pkg_rar/rar_core.js"),
-      ]);
-      const rar = await initRar({ module_or_path: await compileRarCoreModule() });
+      const [{ compileRarCoreModule }, { default: initRar, RarExtractor }, rarSegments] =
+        await Promise.all([
+          import("../wasm/loadRarCore"),
+          import("../wasm/pkg_rar/rar_core.js"),
+          // Only this first decoder gets a helper, as it holds the largest member.
+          !members && decoderWorkers > 1 && file.size >= HELPER_MIN_FILE_BYTES
+            ? import("./rarSegments")
+            : undefined,
+        ]);
+      const module = await compileRarCoreModule();
+      const rar = await initRar({ module_or_path: module });
+      let helper = rarSegments?.startRarHelper(module);
       const reader = new FileReaderSync();
       const extractor = new RarExtractor(
         file.size,
@@ -391,6 +403,7 @@ self.onmessage = async ({ data }) => {
         let indices = members ?? entries.map((_, index) => index);
         if (!members) {
           onManifest(entries);
+          let decoders = 1;
           if (!pass && !extractor.solid()) {
             // Members of a non-solid archive decode independently, so siblings take some.
             const wanted = indices.filter((index) => extractable(entries[index]!));
@@ -398,6 +411,13 @@ self.onmessage = async ({ data }) => {
             const groups = rarDecodeGroups(entries, wanted, Math.min(decoderWorkers, 4));
             if (groups.length > 1) self.postMessage({ type: "SPLIT", payload: groups.slice(1) });
             indices = groups[0]!;
+            decoders = groups.length;
+          }
+          // The helper is one more decoder. With nested archives the parsers are the limit,
+          // so it would only take their processor time.
+          if (decoders >= decoderWorkers || entries.some((entry) => isArchiveName(entry.name))) {
+            helper?.worker.terminate();
+            helper = undefined;
           }
         }
         for (const index of indices) {
@@ -413,7 +433,7 @@ self.onmessage = async ({ data }) => {
           // Ids follow the manifest, so entries keep archive order across decoders.
           entrySeq = index;
           sink.begin(entry.name, entry.size, entry.crc32);
-          extractor.extract(index, (pointer: number, length: number) => {
+          const write = (pointer: number, length: number) => {
             sink.write(new Uint8Array(rar.memory.buffer, pointer, length));
             progressDone += length;
             const percent = Math.floor((progressDone * 100) / progressTotal);
@@ -424,12 +444,17 @@ self.onmessage = async ({ data }) => {
                 payload: { stage: `Extracting ${entry.name}`, percent },
               });
             }
-          });
+          };
+          const range = helper ? extractor.split_range(index) : [];
+          if (rarSegments && helper && range.length > 0 && entry.size >= SEGMENTS_MIN_BYTES) {
+            await rarSegments.decodeRarSegments(file, extractor, helper, index, range, write);
+          } else extractor.extract(index, write);
           totalBytes += entry.size;
           sink.end();
         }
       } finally {
         extractor.free();
+        helper?.worker.terminate();
       }
     }
     if (suffix === ".7z") {

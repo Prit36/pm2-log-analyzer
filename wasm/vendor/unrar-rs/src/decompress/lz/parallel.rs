@@ -64,81 +64,92 @@ const MAX_FILTER_BLOCK_SIZE: u32 = 0x400000;
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
-/// A decoded Huffman item — one logical operation extracted from the bitstream.
-///
-/// Everything needed from the bitstream is fully resolved; only sequential
-/// state (window, dist_cache, last_length) is deferred to the apply phase.
-#[derive(Clone, Copy)]
-pub enum DecodedItem {
-    /// Byte range in this block's packed literal storage.
-    LiteralRun { start: u32, len: u32 },
-    /// Inline match (sym >= 262): length and distance fully resolved.
-    /// Distance is 1-based. Length includes distance-based adjustment.
-    /// Distance must be u64: RAR7 (`extra_dist`) match distances exceed 4 GiB.
-    Match { length: u32, distance: u64 },
-    /// Repeat previous match (sym 257), using `last_length` and `dist_cache[0]`.
-    RepeatPrev,
-    /// Cache reference (sym 258–261). Distance resolved from cache during apply.
-    CacheRef { cache_idx: u8, length: u32 },
-    /// Filter marker (sym 256). `block_start_delta` is relative to output_size
-    /// at the point this item is applied (NOT an absolute offset).
-    Filter {
-        filter_type: u8,
-        block_start_delta: u64,
-        block_length: u32,
-        channels: u8,
-    },
-}
-
 /// Recycled operation tape with byte-native literal runs. A worker only
 /// accepts blocks up to LARGE_BLOCK_BITS, and each symbol consumes at least
 /// one bit, bounding both vectors even for hostile Huffman tables. Two batches
 /// retain at most the existing bounded worker/block count.
+///
+/// Each operation is one `u32` word, `length << 3 | tag`, plus the words its
+/// tag adds: [`TAG_LITERALS`] takes its bytes in order from `literals`,
+/// [`TAG_MATCH`] is followed by its distance, [`TAG_REPEAT`] stands alone,
+/// `TAG_CACHE + i` names distance cache entry `i`, and [`TAG_ESCAPE`] holds
+/// the rare long match or filter in four more words.
 #[derive(Default)]
 pub(super) struct DecodedItems {
-    ops: Vec<DecodedItem>,
+    words: Vec<u32>,
     literals: Vec<u8>,
 }
+
+const TAG_LITERALS: u32 = 0;
+const TAG_MATCH: u32 = 1;
+const TAG_REPEAT: u32 = 2;
+const TAG_CACHE: u32 = 3;
+const TAG_ESCAPE: u32 = 7;
+const ESCAPE_LONG_MATCH: u32 = 0;
+const ESCAPE_FILTER: u32 = 1;
 
 impl DecodedItems {
     fn with_capacity(capacity: usize) -> Self {
         Self {
-            ops: Vec::with_capacity(capacity),
+            words: Vec::with_capacity(capacity * 2),
             literals: Vec::new(),
         }
     }
-    fn clear(&mut self) {
-        self.ops.clear();
+    pub(super) fn clear(&mut self) {
+        self.words.clear();
         self.literals.clear();
+    }
+    pub(super) fn words(&self) -> &[u32] {
+        &self.words
+    }
+    pub(super) fn literals(&self) -> &[u8] {
+        &self.literals
+    }
+    fn capacity(&self) -> usize {
+        self.words.capacity() / 2
+    }
+    fn reserve(&mut self, additional: usize) {
+        self.words.reserve(additional * 2);
     }
     fn finish_literals(&mut self, start: &mut usize) {
         let len = self.literals.len() - *start;
         if len != 0 {
-            self.ops.push(DecodedItem::LiteralRun {
-                start: *start as u32,
-                len: len as u32,
-            });
+            self.words.push((len as u32) << 3 | TAG_LITERALS);
             *start = self.literals.len();
         }
     }
-}
-
-impl std::ops::Deref for DecodedItems {
-    type Target = Vec<DecodedItem>;
-    fn deref(&self) -> &Self::Target {
-        &self.ops
+    #[inline(always)]
+    fn push_match(&mut self, length: usize, distance: usize) {
+        if let Ok(short) = u32::try_from(distance) {
+            self.words.push((length as u32) << 3 | TAG_MATCH);
+            self.words.push(short);
+        } else {
+            let distance = distance as u64;
+            self.words.extend_from_slice(&[
+                ESCAPE_LONG_MATCH << 3 | TAG_ESCAPE,
+                length as u32,
+                distance as u32,
+                (distance >> 32) as u32,
+                0,
+            ]);
+        }
     }
-}
-impl std::ops::DerefMut for DecodedItems {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.ops
+    #[inline(always)]
+    fn push_repeat(&mut self) {
+        self.words.push(TAG_REPEAT);
     }
-}
-impl<'a> IntoIterator for &'a DecodedItems {
-    type Item = &'a DecodedItem;
-    type IntoIter = std::slice::Iter<'a, DecodedItem>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.ops.iter()
+    #[inline(always)]
+    fn push_cache_ref(&mut self, cache_idx: u8, length: usize) {
+        self.words.push((length as u32) << 3 | (TAG_CACHE + u32::from(cache_idx)));
+    }
+    fn push_filter(&mut self, filter_type: u8, block_start_delta: u64, block_length: u32, channels: u8) {
+        self.words.extend_from_slice(&[
+            ESCAPE_FILTER << 3 | TAG_ESCAPE,
+            u32::from(filter_type) | u32::from(channels) << 8,
+            block_length,
+            block_start_delta as u32,
+            (block_start_delta >> 32) as u32,
+        ]);
     }
 }
 
@@ -388,6 +399,55 @@ fn scan_complete_blocks(
     has_inherited_tables: bool,
 ) -> RarResult<ScannedBlocks> {
     scan_block_headers(input, header_limit, has_inherited_tables, true)
+}
+
+/// The blocks of one segment: whole blocks that fill `input[..len]` exactly,
+/// the first one carrying Huffman tables. See [`super::split`].
+fn scan_segment(input: &[u8], len: usize) -> RarResult<Vec<BlockInfo>> {
+    let logical = input.get(..len).ok_or_else(|| RarError::CorruptArchive {
+        detail: "RAR5 segment exceeds its buffer".into(),
+    })?;
+    let scanned = scan_block_headers(logical, len, false, false)?;
+    if scanned.consumed_bytes != len {
+        return Err(RarError::CorruptArchive {
+            detail: "RAR5 segment does not end at a block boundary".into(),
+        });
+    }
+    Ok(scanned.blocks)
+}
+
+/// Decodes one segment into `items` without a dictionary. Blocks above the
+/// worker limit are refused, which bounds the tape as it does for workers.
+pub(super) fn decode_segment(
+    input: &[u8],
+    len: usize,
+    extra_dist: bool,
+    code_lengths: &mut [u8],
+    items: &mut DecodedItems,
+    padded: &mut Vec<u8>,
+) -> RarResult<()> {
+    items.clear();
+    let mut tables = None;
+    let mut counters = WorkerCounters::new();
+    for block in &scan_segment(input, len)? {
+        if block.is_large {
+            return Err(RarError::CorruptArchive {
+                detail: "RAR5 segment block is too large to decode apart".into(),
+            });
+        }
+        let prepared = prepare_block(input, block, &mut tables, code_lengths, extra_dist)?;
+        decode_block_symbols_counted(
+            input,
+            &prepared,
+            tables.as_ref().expect("prepared block has tables"),
+            extra_dist,
+            false,
+            items,
+            &mut counters,
+            padded,
+        )?;
+    }
+    Ok(())
 }
 
 // ─── Phase 1: Sequential generic-header scan ─────────────────────────────────
@@ -692,10 +752,7 @@ fn decode_block_symbols_inner<R: DecodeBits, const DIAGNOSTICS: bool>(
                 counters,
             )?;
             let length = adjust_length_for_distance(length, distance);
-            items.push(DecodedItem::Match {
-                length: length as u32,
-                distance: distance as u64,
-            });
+            items.push_match(length, distance);
             continue;
         }
 
@@ -705,12 +762,7 @@ fn decode_block_symbols_inner<R: DecodeBits, const DIAGNOSTICS: bool>(
             }
             let (filter_type, block_start_delta, block_length, channels) =
                 read_filter_descriptor(reader)?;
-            items.push(DecodedItem::Filter {
-                filter_type,
-                block_start_delta,
-                block_length,
-                channels,
-            });
+            items.push_filter(filter_type, block_start_delta, block_length, channels);
             continue;
         }
 
@@ -718,7 +770,7 @@ fn decode_block_symbols_inner<R: DecodeBits, const DIAGNOSTICS: bool>(
             counters.record_symbol(SymbolKind::Repeat);
         }
         if sym == 257 {
-            items.push(DecodedItem::RepeatPrev);
+            items.push_repeat();
             continue;
         }
 
@@ -732,10 +784,7 @@ fn decode_block_symbols_inner<R: DecodeBits, const DIAGNOSTICS: bool>(
             }
         }
         let length = slot_to_length(reader, slot as usize)?;
-        items.push(DecodedItem::CacheRef {
-            cache_idx,
-            length: length as u32,
-        });
+        items.push_cache_ref(cache_idx, length);
     }
 
     items.finish_literals(&mut literal_start);
@@ -933,10 +982,7 @@ fn decode_block_symbols_fast_body<'a, const DIAGNOSTICS: bool>(
                 }
             };
             let length = adjust_length_for_distance(length, distance);
-            items.push(DecodedItem::Match {
-                length: length as u32,
-                distance: distance as u64,
-            });
+            items.push_match(length, distance);
             continue;
         }
 
@@ -946,12 +992,7 @@ fn decode_block_symbols_fast_body<'a, const DIAGNOSTICS: bool>(
             }
             let (filter_type, block_start_delta, block_length, channels) =
                 read_filter_descriptor_cursor(&mut cur, data, end);
-            items.push(DecodedItem::Filter {
-                filter_type,
-                block_start_delta,
-                block_length,
-                channels,
-            });
+            items.push_filter(filter_type, block_start_delta, block_length, channels);
             continue;
         }
 
@@ -959,7 +1000,7 @@ fn decode_block_symbols_fast_body<'a, const DIAGNOSTICS: bool>(
             counters.record_symbol(SymbolKind::Repeat);
         }
         if sym == 257 {
-            items.push(DecodedItem::RepeatPrev);
+            items.push_repeat();
             continue;
         }
 
@@ -973,10 +1014,7 @@ fn decode_block_symbols_fast_body<'a, const DIAGNOSTICS: bool>(
             }
         }
         let length = slot_to_length_cursor(&mut cur, data, end, slot as usize);
-        items.push(DecodedItem::CacheRef {
-            cache_idx,
-            length: length as u32,
-        });
+        items.push_cache_ref(cache_idx, length);
     }
 
     items.finish_literals(&mut literal_start);
@@ -2307,6 +2345,32 @@ impl LzDecoder {
         )))
     }
 
+    /// Applies a segment's tape from [`decode_segment`]. See [`super::split`].
+    pub(super) fn apply_segment<W: std::io::Write + ?Sized>(
+        &mut self,
+        words: &[u32],
+        literals: &[u8],
+        output_size: &mut u64,
+        writer: &mut W,
+    ) -> RarResult<()> {
+        let mut decode_limit = self.decode_limit();
+        self.apply_tape(words, literals, &mut decode_limit, output_size, writer)?;
+        Ok(())
+    }
+
+    /// Decodes a segment straight into the window. See [`super::split`].
+    pub(super) fn decode_segment_inline<W: std::io::Write + ?Sized>(
+        &mut self,
+        input: &[u8],
+        len: usize,
+        output_size: &mut u64,
+        writer: &mut W,
+    ) -> RarResult<()> {
+        let blocks = scan_segment(input, len)?;
+        let unpacked_size = self.current_file_unpacked_size;
+        self.decode_span_inline(input, &blocks, unpacked_size, output_size, writer)
+    }
+
     fn has_current_tables(&self) -> bool {
         self.nc_table.is_some()
             && self.dc_table.is_some()
@@ -2503,73 +2567,114 @@ impl LzDecoder {
     ) -> RarResult<()> {
         let mut decode_limit = self.decode_limit();
         for block_items in all_items {
-            for item in block_items {
-                if *output_size >= decode_limit {
-                    return Ok(());
+            if !self.apply_tape(
+                &block_items.words,
+                &block_items.literals,
+                &mut decode_limit,
+                output_size,
+                writer,
+            )? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies one tape in order. Returns false once the output reached the
+    /// decode limit. A tape from another worker is checked as it is read, so
+    /// a damaged one fails instead of reading past its ends.
+    fn apply_tape<W: std::io::Write + ?Sized>(
+        &mut self,
+        words: &[u32],
+        literals: &[u8],
+        decode_limit: &mut u64,
+        output_size: &mut u64,
+        writer: &mut W,
+    ) -> RarResult<bool> {
+        let mut index = 0usize;
+        let mut literal = 0usize;
+        while index < words.len() {
+            if self.pending_filters.is_empty() {
+                (index, literal) =
+                    self.apply_words_fast(words, literals, index, literal, *decode_limit, output_size);
+                if index == words.len() {
+                    break;
                 }
-                // One comparison per item against the precomputed border, the
-                // same gate the serial symbol loop uses, so both engines write
-                // at identical output offsets.
-                if self.window.total_written() >= self.flush_at {
-                    self.flush_stream_output(writer)?;
+            }
+            if *output_size >= *decode_limit {
+                return Ok(false);
+            }
+            // One comparison per item against the precomputed border, the
+            // same gate the serial symbol loop uses, so both engines write
+            // at identical output offsets.
+            if self.window.total_written() >= self.flush_at {
+                self.flush_stream_output(writer)?;
+            }
+
+            let word = words[index];
+            let length = (word >> 3) as usize;
+            match word & 7 {
+                TAG_LITERALS => {
+                    let mut bytes = literals
+                        .get(literal..literal + length)
+                        .ok_or_else(corrupt_tape)?;
+                    literal += length;
+                    index += 1;
+                    while !bytes.is_empty() && *output_size < *decode_limit {
+                        if self.window.total_written() >= self.flush_at {
+                            self.flush_stream_output(writer)?;
+                        }
+                        let room = literal_run_room(
+                            self.flush_at,
+                            self.window.total_written(),
+                            self.window.total_flushed(),
+                            self.window.dict_size(),
+                        );
+                        if room == 0 {
+                            return Err(RarError::CorruptArchive {
+                                detail: "RAR5 literal replay cannot advance within dictionary window".into(),
+                            });
+                        }
+                        let take = bytes
+                            .len()
+                            .min(room)
+                            .min((*decode_limit - *output_size).min(usize::MAX as u64) as usize);
+                        self.window.put_bytes(&bytes[..take]);
+                        *output_size += take as u64;
+                        bytes = &bytes[take..];
+                    }
                 }
-
-                match *item {
-                    DecodedItem::LiteralRun { start, len } => {
-                        let mut bytes = &block_items.literals[start as usize..][..len as usize];
-                        while !bytes.is_empty() && *output_size < decode_limit {
-                            if self.window.total_written() >= self.flush_at {
-                                self.flush_stream_output(writer)?;
-                            }
-                            let room = literal_run_room(
-                                self.flush_at,
-                                self.window.total_written(),
-                                self.window.total_flushed(),
-                                self.window.dict_size(),
-                            );
-                            if room == 0 {
-                                return Err(RarError::CorruptArchive {
-                                    detail: "RAR5 literal replay cannot advance within dictionary window".into(),
-                                });
-                            }
-                            let take = bytes
-                                .len()
-                                .min(room)
-                                .min((decode_limit - *output_size).min(usize::MAX as u64) as usize);
-                            self.window.put_bytes(&bytes[..take]);
-                            *output_size += take as u64;
-                            bytes = &bytes[take..];
-                        }
-                    }
-                    DecodedItem::Match { length, distance } => {
-                        let full_len = length as usize;
-
-                        self.insert_old_dist(distance as usize);
-
-                        self.last_length = full_len;
-                        self.replay_match(distance as usize, full_len, output_size, writer)?;
-                    }
-                    DecodedItem::RepeatPrev => {
-                        if self.last_length != 0 {
-                            let distance = self.dist_cache[0];
-                            let full_len = self.last_length;
-                            self.replay_match(distance, full_len, output_size, writer)?;
-                        }
-                    }
-                    DecodedItem::CacheRef { cache_idx, length } => {
-                        let idx = cache_idx as usize;
-                        let distance = self.promote_old_dist(idx)?;
-
-                        let full_len = length as usize;
-                        self.last_length = full_len;
+                TAG_MATCH => {
+                    let distance = *words.get(index + 1).ok_or_else(corrupt_tape)? as usize;
+                    index += 2;
+                    self.insert_old_dist(distance);
+                    self.last_length = length;
+                    self.replay_match(distance, length, output_size, writer)?;
+                }
+                TAG_REPEAT => {
+                    index += 1;
+                    if self.last_length != 0 {
+                        let distance = self.dist_cache[0];
+                        let full_len = self.last_length;
                         self.replay_match(distance, full_len, output_size, writer)?;
                     }
-                    DecodedItem::Filter {
-                        filter_type,
-                        block_start_delta,
-                        block_length,
-                        channels,
-                    } => {
+                }
+                TAG_ESCAPE => {
+                    let extra = words.get(index + 1..index + 5).ok_or_else(corrupt_tape)?;
+                    index += 5;
+                    if word >> 3 == ESCAPE_LONG_MATCH {
+                        let length = extra[0] as usize;
+                        let distance = u64::from(extra[1]) | u64::from(extra[2]) << 32;
+                        let distance = usize::try_from(distance)
+                            .map_err(|_| super::distance_out_of_range_error(distance))?;
+                        self.insert_old_dist(distance);
+                        self.last_length = length;
+                        self.replay_match(distance, length, output_size, writer)?;
+                    } else if word >> 3 == ESCAPE_FILTER {
+                        let filter_type = extra[0] as u8;
+                        let channels = (extra[0] >> 8) as u8;
+                        let block_length = extra[1];
+                        let block_start_delta = u64::from(extra[2]) | u64::from(extra[3]) << 32;
                         // Registration is a queue push, exactly as in the serial
                         // path; only an overflowing queue forces a write.
                         let block_start =
@@ -2585,13 +2690,120 @@ impl LzDecoder {
                         )?;
                         // Same refresh as the serial loop's filter arm: only a
                         // newly queued block can move the bound.
-                        decode_limit = self.decode_limit();
+                        *decode_limit = self.decode_limit();
+                    } else {
+                        return Err(corrupt_tape());
                     }
+                }
+                tag => {
+                    index += 1;
+                    let distance = self.promote_old_dist((tag - TAG_CACHE) as usize)?;
+                    self.last_length = length;
+                    self.replay_match(distance, length, output_size, writer)?;
                 }
             }
         }
 
-        Ok(())
+        Ok(true)
+    }
+
+    /// Applies operations from `index` while nothing can need the exact path:
+    /// no filter is queued, every byte lands before the flush border, the
+    /// decode limit and the end of the ring, and every match reads bytes this
+    /// member already wrote in the current lap of the ring. Returns where it
+    /// stopped; the caller applies that operation the exact way.
+    #[inline(never)]
+    fn apply_words_fast(
+        &mut self,
+        words: &[u32],
+        literals: &[u8],
+        mut index: usize,
+        mut literal: usize,
+        decode_limit: u64,
+        output_size: &mut u64,
+    ) -> (usize, usize) {
+        let (base, start, dict_size) = self.window.fast_begin();
+        let flush_room = self.flush_at.saturating_sub(self.window.total_written());
+        let limit_room = decode_limit.saturating_sub(*output_size);
+        let end = start + flush_room.min(limit_room).min((dict_size - start) as u64) as usize;
+        let mut pos = start;
+        let mut cache = self.dist_cache;
+        let mut last_length = self.last_length;
+        while index < words.len() {
+            let word = words[index];
+            let length = (word >> 3) as usize;
+            let distance;
+            match word & 7 {
+                TAG_LITERALS => {
+                    if length > end - pos || length > literals.len() - literal {
+                        break;
+                    }
+                    // SAFETY: `pos + length <= end <= dict_size`, the window's
+                    // allocated length, and the literal run is inside `literals`.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            literals.as_ptr().add(literal),
+                            base.add(pos),
+                            length,
+                        );
+                    }
+                    pos += length;
+                    literal += length;
+                    index += 1;
+                    continue;
+                }
+                TAG_MATCH => {
+                    let Some(&next) = words.get(index + 1) else {
+                        break;
+                    };
+                    distance = next as usize;
+                    // A zero length only comes from a damaged tape.
+                    if length.wrapping_sub(1) >= end - pos || distance.wrapping_sub(1) >= pos {
+                        break;
+                    }
+                    cache = [distance, cache[0], cache[1], cache[2]];
+                    last_length = length;
+                    index += 2;
+                }
+                TAG_REPEAT => {
+                    if last_length != 0 {
+                        if last_length > end - pos || cache[0].wrapping_sub(1) >= pos {
+                            break;
+                        }
+                        // SAFETY: as for the match arm below.
+                        unsafe { super::window::fast_match_copy(base, pos, cache[0], last_length) };
+                        pos += last_length;
+                    }
+                    index += 1;
+                    continue;
+                }
+                TAG_ESCAPE => break,
+                tag => {
+                    let slot = (tag - TAG_CACHE) as usize;
+                    distance = cache[slot];
+                    if length.wrapping_sub(1) >= end - pos || distance.wrapping_sub(1) >= pos {
+                        break;
+                    }
+                    match slot {
+                        0 => {}
+                        1 => cache = [distance, cache[0], cache[2], cache[3]],
+                        2 => cache = [distance, cache[0], cache[1], cache[3]],
+                        _ => cache = [distance, cache[0], cache[1], cache[2]],
+                    }
+                    last_length = length;
+                    index += 1;
+                }
+            }
+            // SAFETY: `1 <= distance <= pos`, `1 <= length` and `pos + length <= end <= dict_size`,
+            // which is within the window allocation.
+            unsafe { super::window::fast_match_copy(base, pos, distance, length) };
+            pos += length;
+        }
+        self.window.fast_commit(pos, pos - start);
+        *output_size += (pos - start) as u64;
+        self.dist_cache = cache;
+        self.last_length = last_length;
+        (index, literal)
     }
 
     // Literal replay may enter the soft border's match slack while a filter is
@@ -2625,6 +2837,12 @@ impl LzDecoder {
             }
         }
         Ok(())
+    }
+}
+
+fn corrupt_tape() -> RarError {
+    RarError::CorruptArchive {
+        detail: "RAR5 decoded segment is damaged".into(),
     }
 }
 

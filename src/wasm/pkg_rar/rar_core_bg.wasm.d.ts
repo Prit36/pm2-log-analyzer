@@ -2,11 +2,24 @@
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
 export const __wbg_rarextractor_free: (a: number, b: number) => void;
+export const __wbg_rarsegmentdecoder_free: (a: number, b: number) => void;
+export const rar_segment_padding: () => number;
 export const rarextractor_extract: (a: number, b: number, c: any) => [number, number, number];
 export const rarextractor_manifest: (a: number) => [number, number];
 export const rarextractor_new: (a: number, b: any) => [number, number, number];
 export const rarextractor_skip: (a: number, b: number) => [number, number];
 export const rarextractor_solid: (a: number) => number;
+export const rarextractor_split_apply: (a: number, b: number, c: number, d: number, e: number, f: any) => [number, number];
+export const rarextractor_split_begin: (a: number, b: number) => [number, number];
+export const rarextractor_split_decode: (a: number, b: number, c: number, d: number, e: any) => [number, number];
+export const rarextractor_split_end: (a: number, b: any) => [number, number, number];
+export const rarextractor_split_range: (a: number, b: number) => [number, number];
+export const rarsegmentdecoder_decode: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+export const rarsegmentdecoder_literals_len: (a: number) => number;
+export const rarsegmentdecoder_literals_ptr: (a: number) => number;
+export const rarsegmentdecoder_new: () => number;
+export const rarsegmentdecoder_words_len: (a: number) => number;
+export const rarsegmentdecoder_words_ptr: (a: number) => number;
 export const __wbindgen_malloc: (a: number, b: number) => number;
 export const __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
 export const __wbindgen_free: (a: number, b: number, c: number) => void;

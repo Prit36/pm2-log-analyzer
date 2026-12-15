@@ -151,6 +151,49 @@ unsafe fn copy_chunked(src: *const u8, dst: *mut u8, gap: usize, length: usize) 
     }
 }
 
+/// Copy a match whose source and destination lie in `[0, pos + length)` of
+/// one allocation, exactly as [`Window::copy`] would: no byte past
+/// `pos + length` is touched.
+///
+/// # Safety
+///
+/// `1 <= distance <= pos`, `length >= 1`, and `base + pos + length` is inside
+/// the allocation `base` points into.
+#[inline(always)]
+pub(super) unsafe fn fast_match_copy(base: *mut u8, pos: usize, distance: usize, length: usize) {
+    unsafe {
+        let src = base.add(pos - distance);
+        let dst = base.add(pos);
+        if distance >= 8 {
+            if length <= 16 {
+                copy_short_exact(src, dst, length);
+            } else if distance >= length && length > INLINE_COPY_MAX {
+                ptr::copy_nonoverlapping(src, dst, length);
+            } else {
+                copy_chunked(src, dst, distance, length);
+            }
+        } else if distance == 1 {
+            ptr::write_bytes(dst, *src, length);
+        } else if length <= 16 {
+            for i in 0..length {
+                *dst.add(i) = *src.add(i);
+            }
+        } else {
+            let mut copied = distance;
+            copy_short_exact(src, dst, copied);
+            while copied < length {
+                let chunk = copied.min(length - copied);
+                if chunk <= 16 {
+                    copy_short_exact(dst, dst.add(copied), chunk);
+                } else {
+                    ptr::copy_nonoverlapping(dst, dst.add(copied), chunk);
+                }
+                copied += chunk;
+            }
+        }
+    }
+}
+
 // Weaver only targets 64-bit, so the dictionary is always one contiguous
 // allocation; the fragmented-window fallback for 32-bit address spaces is
 // intentionally not ported.
@@ -730,6 +773,27 @@ impl Window {
         self.pos = dst;
         self.total_written += length as u64;
         Ok(())
+    }
+
+    /// Base pointer, write position and dictionary size for the tape apply
+    /// fast path, which then writes only inside `[pos, dict_size)`.
+    #[inline(always)]
+    pub(super) fn fast_begin(&mut self) -> (*mut u8, usize, usize) {
+        (self.buf.as_mut_ptr(), self.pos, self.dict_size)
+    }
+
+    /// Records what the fast path wrote: it advanced the cursor from the
+    /// position [`Self::fast_begin`] returned to `pos`, without wrapping.
+    #[inline(always)]
+    pub(super) fn fast_commit(&mut self, pos: usize, advanced: usize) {
+        debug_assert!(pos <= self.dict_size);
+        self.total_written += advanced as u64;
+        if pos == self.dict_size {
+            self.pos = 0;
+            self.first_win_done = true;
+        } else {
+            self.pos = pos;
+        }
     }
 
     /// Copy `length` bytes from `distance` bytes back and expose all copied bytes.

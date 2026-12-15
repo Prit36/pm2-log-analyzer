@@ -71,8 +71,158 @@ export class RarExtractor {
         const ret = wasm.rarextractor_solid(this.__wbg_ptr);
         return ret !== 0;
     }
+    /**
+     * Applies the next segment's tape from `RarSegmentDecoder`.
+     * @param {Uint32Array | number[]} words
+     * @param {Uint8Array | number[]} literals
+     * @param {Function} callback
+     */
+    split_apply(words, literals, callback) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArray32ToWasm0(words, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray8ToWasm0(literals, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+            throw e;
+        }
+        const ret = wasm.rarextractor_split_apply(this.__wbg_ptr, ptr0, len0, ptr1, len1, callback);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Starts a member from `split_range`: its segments follow in order through
+     * `split_apply` or `split_decode`, then `split_end`.
+     * @param {number} index
+     */
+    split_begin(index) {
+        const ret = wasm.rarextractor_split_begin(this.__wbg_ptr, index);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Decodes the next segment here: whole blocks `input[..length]`, then padding.
+     * @param {Uint8Array | number[]} input
+     * @param {number} length
+     * @param {Function} callback
+     */
+    split_decode(input, length, callback) {
+        const val2 = +length;
+        const ptr0 = passArray8ToWasm0(input, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.rarextractor_split_decode(this.__wbg_ptr, ptr0, len0, val2, callback);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Writes the rest of the member and checks its size and checksum.
+     * @param {Function} callback
+     * @returns {number}
+     */
+    split_end(callback) {
+        const ret = wasm.rarextractor_split_end(this.__wbg_ptr, callback);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0];
+    }
+    /**
+     * `[offset, length, version]` of a member's packed data when other workers can
+     * decode its blocks (`RarSegmentDecoder`), else nothing.
+     * @param {number} index
+     * @returns {Float64Array}
+     */
+    split_range(index) {
+        const ret = wasm.rarextractor_split_range(this.__wbg_ptr, index);
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v1;
+    }
 }
 if (Symbol.dispose) RarExtractor.prototype[Symbol.dispose] = RarExtractor.prototype.free;
+
+/**
+ * Turns segments of a member into tapes for `RarExtractor.split_apply`.
+ */
+export class RarSegmentDecoder {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        RarSegmentDecoderFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_rarsegmentdecoder_free(ptr, 0);
+    }
+    /**
+     * Decodes whole blocks `input[..length]`, then padding; `version` is from `split_range`.
+     * The tape stays readable at `words_ptr` and `literals_ptr` until the next call.
+     * @param {Uint8Array | number[]} input
+     * @param {number} length
+     * @param {number} version
+     */
+    decode(input, length, version) {
+        const val2 = +length;
+        const val3 = +version;
+        const ptr0 = passArray8ToWasm0(input, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.rarsegmentdecoder_decode(this.__wbg_ptr, ptr0, len0, val2, val3);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * @returns {number}
+     */
+    literals_len() {
+        const ret = wasm.rarsegmentdecoder_literals_len(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    literals_ptr() {
+        const ret = wasm.rarsegmentdecoder_literals_ptr(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    constructor() {
+        const ret = wasm.rarsegmentdecoder_new();
+        this.__wbg_ptr = ret;
+        RarSegmentDecoderFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * @returns {number}
+     */
+    words_len() {
+        const ret = wasm.rarsegmentdecoder_words_len(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    words_ptr() {
+        const ret = wasm.rarsegmentdecoder_words_ptr(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+}
+if (Symbol.dispose) RarSegmentDecoder.prototype[Symbol.dispose] = RarSegmentDecoder.prototype.free;
+
+/**
+ * Bytes of any value that follow a segment's blocks in its buffer.
+ * @returns {number}
+ */
+export function rar_segment_padding() {
+    const ret = wasm.rar_segment_padding();
+    return ret >>> 0;
+}
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
@@ -131,11 +281,19 @@ function __wbg_get_imports() {
 const RarExtractorFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_rarextractor_free(ptr, 1));
+const RarSegmentDecoderFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_rarsegmentdecoder_free(ptr, 1));
 
 function addToExternrefTable0(obj) {
     const idx = wasm.__externref_table_alloc();
     wasm.__wbindgen_externrefs.set(idx, obj);
     return idx;
+}
+
+function getArrayF64FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getFloat64ArrayMemory0().subarray(ptr / 8, ptr / 8 + len);
 }
 
 let cachedDataViewMemory0 = null;
@@ -146,9 +304,25 @@ function getDataViewMemory0() {
     return cachedDataViewMemory0;
 }
 
+let cachedFloat64ArrayMemory0 = null;
+function getFloat64ArrayMemory0() {
+    if (cachedFloat64ArrayMemory0 === null || cachedFloat64ArrayMemory0.byteLength === 0) {
+        cachedFloat64ArrayMemory0 = new Float64Array(wasm.memory.buffer);
+    }
+    return cachedFloat64ArrayMemory0;
+}
+
 function getStringFromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return decodeText(getUint8ArrayMemory0().subarray(ptr, ptr + len));
+}
+
+let cachedUint32ArrayMemory0 = null;
+function getUint32ArrayMemory0() {
+    if (cachedUint32ArrayMemory0 === null || cachedUint32ArrayMemory0.byteLength === 0) {
+        cachedUint32ArrayMemory0 = new Uint32Array(wasm.memory.buffer);
+    }
+    return cachedUint32ArrayMemory0;
 }
 
 let cachedUint8ArrayMemory0 = null;
@@ -170,6 +344,20 @@ function handleError(f, args) {
 
 function isLikeNone(x) {
     return x === undefined || x === null;
+}
+
+function passArray32ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 4, 4) >>> 0;
+    getUint32ArrayMemory0().set(arg, ptr / 4);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
+}
+
+function passArray8ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 1, 1) >>> 0;
+    getUint8ArrayMemory0().set(arg, ptr / 1);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
 }
 
 function passStringToWasm0(arg, malloc, realloc) {
@@ -250,6 +438,8 @@ function __wbg_finalize_init(instance, module) {
     wasm = instance.exports;
     wasmModule = module;
     cachedDataViewMemory0 = null;
+    cachedFloat64ArrayMemory0 = null;
+    cachedUint32ArrayMemory0 = null;
     cachedUint8ArrayMemory0 = null;
     wasm.__wbindgen_start();
     return wasm;

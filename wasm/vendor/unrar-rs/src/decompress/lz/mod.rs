@@ -27,6 +27,7 @@ pub mod huffman;
 mod no_threads;
 mod parallel;
 pub(super) mod phase_diagnostics;
+pub(crate) mod split;
 pub(super) mod staged_input;
 pub mod window;
 
@@ -891,7 +892,12 @@ impl LzDecoder {
             return Ok(0);
         }
 
-        if !parallel::parallel_enabled() {
+        // Serial decoding stages its input too: its block reader is faster than
+        // the streaming one (about 15% in the browser), which Wasm builds leave out.
+        if !cfg!(target_family = "wasm")
+            && !parallel::parallel_enabled()
+            && !crate::decompress::policy::serial()
+        {
             return self.decompress_reader_to_writer_single_thread(input, unpacked_size, writer, 0);
         }
 

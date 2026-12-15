@@ -30,6 +30,21 @@ for other platforms was removed.
   `wasm/simd-core`, which is about 5x faster than `crc32fast` in Wasm; BLAKE2sp runs on its own thread for members of 8 MiB or more.
 - `blake2sp.rs`: replaces `blake2s_simd`, whose only browser path is scalar.
 
+## Added
+
+- `decompress/lz/split.rs`: one RAR5 member decoded by workers that share no
+  memory, for the browser, which has no threads. RAR5 blocks start at byte
+  boundaries with their sizes in their headers, and a block with Huffman
+  tables needs nothing from earlier blocks to be read, so `SegmentDecoder`
+  turns runs of whole blocks into operation tapes anywhere, and `SplitMember`
+  (from `RarArchive::split_member`) applies them in order, or decodes a run
+  itself, and checks the member's checksum in `RarArchive::finish_split`.
+- Decoded blocks are a compact tape of `u32` words with byte-native literal
+  runs instead of one enum per operation, and the apply loop copies without
+  per-operation checks while nothing can need them: no filter queued, and
+  room before the flush border, the decode limit and the end of the ring. A
+  tape from another worker is bounds-checked as it is read.
+
 ## Removed
 
 Passwords and decryption, split volumes, recovery records, writing files and
@@ -46,6 +61,9 @@ error.
 - A header cut off inside its first seven bytes is an error.
 - Single-threaded RAR5 decoding stops when the input ends inside a block.
   Upstream loops forever there, so a damaged file froze the browser import.
+- `DecodeMode::Serial` stages its input like the parallel decoder and decodes
+  blocks with the bounded block reader, which is about 15% faster in Wasm than
+  upstream's streaming reader. Wasm builds leave that reader out for RAR5.
 - Skipping a member of a solid archive decodes it without checking its
   checksum, and links in solid archives can be skipped.
 - RAR 1.4 checksums are verified in solid archives too.

@@ -14,19 +14,17 @@ const WORKER_MIN_BYTES: u64 = 8 * 1024 * 1024;
 const WORKER_CHUNK_BYTES: usize = 1024 * 1024;
 const WORKER_CHUNKS_IN_FLIGHT: usize = 4;
 
-/// Passes writes on and checksums what the inner writer accepted.
-pub struct HashingWriter<'a, W: Write + ?Sized> {
-    inner: &'a mut W,
+/// Checksums of one member's unpacked bytes.
+pub struct Checksums {
     expected: Option<Checksum>,
     crc32: u32,
     rar14: u16,
     blake2sp: Option<Blake2spStream>,
 }
 
-impl<'a, W: Write + ?Sized> HashingWriter<'a, W> {
-    pub fn new(inner: &'a mut W, member: &FileHeader) -> Self {
+impl Checksums {
+    pub fn new(member: &FileHeader) -> Self {
         Self {
-            inner,
             expected: member.checksum,
             crc32: 0,
             rar14: 0,
@@ -36,9 +34,22 @@ impl<'a, W: Write + ?Sized> HashingWriter<'a, W> {
         }
     }
 
-    /// Flush, and compare with the checksums in the member's header.
-    pub fn verify(self, member: &FileHeader) -> RarResult<()> {
-        self.inner.flush()?;
+    fn update(&mut self, bytes: &[u8]) {
+        match self.expected {
+            Some(Checksum::Crc32(_)) => self.crc32 = simd_core::crc32(bytes, self.crc32),
+            Some(Checksum::Rar14(_)) => {
+                self.rar14 = crate::rar4::checksum14_update(self.rar14, bytes);
+            }
+            None => {}
+        }
+        if let Some(blake2sp) = &mut self.blake2sp {
+            blake2sp.update(bytes);
+        }
+    }
+
+    /// Compare with the checksums in the member's header, once every byte
+    /// was written.
+    pub fn verify(&mut self, member: &FileHeader) -> RarResult<()> {
         let sums = match self.expected {
             Some(Checksum::Crc32(expected)) => Some((expected, self.crc32)),
             Some(Checksum::Rar14(expected)) => Some((expected.into(), self.rar14.into())),
@@ -53,7 +64,7 @@ impl<'a, W: Write + ?Sized> HashingWriter<'a, W> {
                 actual,
             });
         }
-        if self.blake2sp.map(Blake2spStream::finish) != member.blake2sp {
+        if self.blake2sp.take().map(Blake2spStream::finish) != member.blake2sp {
             return Err(RarError::Blake2Mismatch {
                 member: member.name.clone(),
             });
@@ -62,20 +73,22 @@ impl<'a, W: Write + ?Sized> HashingWriter<'a, W> {
     }
 }
 
+/// Passes writes on and checksums what the inner writer accepted.
+pub struct HashingWriter<'a, W: Write + ?Sized> {
+    inner: &'a mut W,
+    sums: &'a mut Checksums,
+}
+
+impl<'a, W: Write + ?Sized> HashingWriter<'a, W> {
+    pub fn new(inner: &'a mut W, sums: &'a mut Checksums) -> Self {
+        Self { inner, sums }
+    }
+}
+
 impl<W: Write + ?Sized> Write for HashingWriter<'_, W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let written = self.inner.write(buf)?;
-        let bytes = &buf[..written];
-        match self.expected {
-            Some(Checksum::Crc32(_)) => self.crc32 = simd_core::crc32(bytes, self.crc32),
-            Some(Checksum::Rar14(_)) => {
-                self.rar14 = crate::rar4::checksum14_update(self.rar14, bytes);
-            }
-            None => {}
-        }
-        if let Some(blake2sp) = &mut self.blake2sp {
-            blake2sp.update(bytes);
-        }
+        self.sums.update(&buf[..written]);
         Ok(written)
     }
 
