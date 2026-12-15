@@ -31,6 +31,7 @@
     "scripts/bench/history.json",
     "scripts/bench/mongo_history.json",
     "scripts/bench/native_mongo_history.json",
-    "scripts/bench/zip_history.json"
+    "scripts/bench/zip_history.json",
+    "docs/performance-journey.html"
   ]
 }
