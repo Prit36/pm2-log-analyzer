@@ -69,35 +69,58 @@ const MAX_FILTER_BLOCK_SIZE: u32 = 0x400000;
 /// one bit, bounding both vectors even for hostile Huffman tables. Two batches
 /// retain at most the existing bounded worker/block count.
 ///
-/// Each operation is one `u32` word, `length << 3 | tag`, plus the words its
-/// tag adds: [`TAG_LITERALS`] takes its bytes in order from `literals`,
-/// [`TAG_MATCH`] is followed by its distance, [`TAG_REPEAT`] stands alone,
-/// `TAG_CACHE + i` names distance cache entry `i`, and [`TAG_ESCAPE`] holds
-/// the rare long match or filter in four more words.
+/// Each operation is a head word, `lits | length << 16 | kind << 29`, plus
+/// the words its kind adds: first `lits` literal bytes taken in order from
+/// `literals`, then the action. [`KIND_LITERALS`] has none (a literal run
+/// longer than a head holds, or the literals that end a block),
+/// [`KIND_MATCH`] is followed by its distance, [`KIND_REPEAT`] repeats the
+/// last match, `KIND_CACHE + i` names distance cache entry `i`, and
+/// [`KIND_ESCAPE`] holds the rare long match or filter in four more words, its
+/// `length` field naming which. One head per match instead of a separate
+/// literal word keeps the apply loop to one dispatch per match.
 #[derive(Default)]
 pub(super) struct DecodedItems {
     words: Vec<u32>,
     literals: Vec<u8>,
+    /// Literals from here on belong to the next operation.
+    pending: usize,
 }
 
-const TAG_LITERALS: u32 = 0;
-const TAG_MATCH: u32 = 1;
-const TAG_REPEAT: u32 = 2;
-const TAG_CACHE: u32 = 3;
-const TAG_ESCAPE: u32 = 7;
+const KIND_LITERALS: u32 = 0;
+const KIND_MATCH: u32 = 1;
+const KIND_REPEAT: u32 = 2;
+const KIND_CACHE: u32 = 3;
+const KIND_ESCAPE: u32 = 7;
 const ESCAPE_LONG_MATCH: u32 = 0;
 const ESCAPE_FILTER: u32 = 1;
+const LITS_MASK: u32 = 0xFFFF;
+const LENGTH_SHIFT: u32 = 16;
+/// RAR5 match lengths stay below 0x1005, so 13 bits hold every one.
+const LENGTH_MASK: u32 = 0x1FFF;
+const KIND_SHIFT: u32 = 29;
+
+#[inline(always)]
+fn head_lits(word: u32) -> usize {
+    (word & LITS_MASK) as usize
+}
+
+#[inline(always)]
+fn head_length(word: u32) -> usize {
+    (word >> LENGTH_SHIFT & LENGTH_MASK) as usize
+}
 
 impl DecodedItems {
     fn with_capacity(capacity: usize) -> Self {
         Self {
             words: Vec::with_capacity(capacity * 2),
             literals: Vec::new(),
+            pending: 0,
         }
     }
     pub(super) fn clear(&mut self) {
         self.words.clear();
         self.literals.clear();
+        self.pending = 0;
     }
     pub(super) fn words(&self) -> &[u32] {
         &self.words
@@ -111,22 +134,37 @@ impl DecodedItems {
     fn reserve(&mut self, additional: usize) {
         self.words.reserve(additional * 2);
     }
-    fn finish_literals(&mut self, start: &mut usize) {
-        let len = self.literals.len() - *start;
-        if len != 0 {
-            self.words.push((len as u32) << 3 | TAG_LITERALS);
-            *start = self.literals.len();
+    /// The head of the next operation, which takes the literals pushed since
+    /// the previous one.
+    #[inline(always)]
+    fn head(&mut self, kind: u32, length: usize) -> u32 {
+        let mut lits = self.literals.len() - self.pending;
+        self.pending = self.literals.len();
+        while lits > LITS_MASK as usize {
+            self.words.push(LITS_MASK | KIND_LITERALS << KIND_SHIFT);
+            lits -= LITS_MASK as usize;
+        }
+        debug_assert!(length <= LENGTH_MASK as usize);
+        lits as u32 | (length as u32 & LENGTH_MASK) << LENGTH_SHIFT | kind << KIND_SHIFT
+    }
+    /// Ends the tape of a block with the literals no operation took.
+    fn finish_literals(&mut self) {
+        if self.literals.len() != self.pending {
+            let head = self.head(KIND_LITERALS, 0);
+            self.words.push(head);
         }
     }
     #[inline(always)]
     fn push_match(&mut self, length: usize, distance: usize) {
         if let Ok(short) = u32::try_from(distance) {
-            self.words.push((length as u32) << 3 | TAG_MATCH);
+            let head = self.head(KIND_MATCH, length);
+            self.words.push(head);
             self.words.push(short);
         } else {
             let distance = distance as u64;
+            let head = self.head(KIND_ESCAPE, ESCAPE_LONG_MATCH as usize);
             self.words.extend_from_slice(&[
-                ESCAPE_LONG_MATCH << 3 | TAG_ESCAPE,
+                head,
                 length as u32,
                 distance as u32,
                 (distance >> 32) as u32,
@@ -136,15 +174,24 @@ impl DecodedItems {
     }
     #[inline(always)]
     fn push_repeat(&mut self) {
-        self.words.push(TAG_REPEAT);
+        let head = self.head(KIND_REPEAT, 0);
+        self.words.push(head);
     }
     #[inline(always)]
     fn push_cache_ref(&mut self, cache_idx: u8, length: usize) {
-        self.words.push((length as u32) << 3 | (TAG_CACHE + u32::from(cache_idx)));
+        let head = self.head(KIND_CACHE + u32::from(cache_idx), length);
+        self.words.push(head);
     }
-    fn push_filter(&mut self, filter_type: u8, block_start_delta: u64, block_length: u32, channels: u8) {
+    fn push_filter(
+        &mut self,
+        filter_type: u8,
+        block_start_delta: u64,
+        block_length: u32,
+        channels: u8,
+    ) {
+        let head = self.head(KIND_ESCAPE, ESCAPE_FILTER as usize);
         self.words.extend_from_slice(&[
-            ESCAPE_FILTER << 3 | TAG_ESCAPE,
+            head,
             u32::from(filter_type) | u32::from(channels) << 8,
             block_length,
             block_start_delta as u32,
@@ -715,8 +762,6 @@ fn decode_block_symbols_inner<R: DecodeBits, const DIAGNOSTICS: bool>(
     items: &mut DecodedItems,
     counters: &mut WorkerCounters,
 ) -> RarResult<()> {
-    let mut literal_start = items.literals.len();
-
     while reader.position() < block_end_bits && reader.has_bits() {
         let (sym, quick) = reader.decode_symbol::<DIAGNOSTICS>(&tables.nc)?;
         let sym = u32::from(sym);
@@ -735,8 +780,6 @@ fn decode_block_symbols_inner<R: DecodeBits, const DIAGNOSTICS: bool>(
             items.literals.push(sym as u8);
             continue;
         }
-
-        items.finish_literals(&mut literal_start);
 
         if sym >= 262 {
             if DIAGNOSTICS {
@@ -787,7 +830,7 @@ fn decode_block_symbols_inner<R: DecodeBits, const DIAGNOSTICS: bool>(
         items.push_cache_ref(cache_idx, length);
     }
 
-    items.finish_literals(&mut literal_start);
+    items.finish_literals();
 
     reader.validate_end(block_end_bits)
 }
@@ -937,8 +980,6 @@ fn decode_block_symbols_fast_body<'a, const DIAGNOSTICS: bool>(
     debug_assert_eq!(reader.end(), block_end_bits);
     let mut cur = reader.export_cursor();
 
-    let mut literal_start = items.literals.len();
-
     while cur.pos < end {
         let (sym, quick) = tables.nc.decode_cursor(&mut cur, data, end);
         let sym = u32::from(sym);
@@ -957,8 +998,6 @@ fn decode_block_symbols_fast_body<'a, const DIAGNOSTICS: bool>(
             items.literals.push(sym as u8);
             continue;
         }
-
-        items.finish_literals(&mut literal_start);
 
         if sym >= 262 {
             if DIAGNOSTICS {
@@ -1017,7 +1056,7 @@ fn decode_block_symbols_fast_body<'a, const DIAGNOSTICS: bool>(
         items.push_cache_ref(cache_idx, length);
     }
 
-    items.finish_literals(&mut literal_start);
+    items.finish_literals();
 
     reader.import_cursor(cur);
     DecodeBits::validate_end(reader, block_end_bits)
@@ -2595,74 +2634,95 @@ impl LzDecoder {
         let mut literal = 0usize;
         while index < words.len() {
             if self.pending_filters.is_empty() {
-                (index, literal) =
-                    self.apply_words_fast(words, literals, index, literal, *decode_limit, output_size);
+                (index, literal) = self.apply_words_fast(
+                    words,
+                    literals,
+                    index,
+                    literal,
+                    *decode_limit,
+                    output_size,
+                );
                 if index == words.len() {
                     break;
                 }
             }
+            // The operation the fast path left: its literals, then its
+            // action, each checked against the decode limit and preceded by a
+            // flush once the border is reached, as the serial symbol loop
+            // does, so both engines write at identical output offsets.
+            let word = words[index];
+            let lits = head_lits(word);
+            let length = head_length(word);
+            let kind = word >> KIND_SHIFT;
+            let extra_words = match kind {
+                KIND_MATCH => 1,
+                KIND_ESCAPE => 4,
+                _ => 0,
+            };
+            let extra = words
+                .get(index + 1..index + 1 + extra_words)
+                .ok_or_else(corrupt_tape)?;
+            let mut bytes = literals
+                .get(literal..literal + lits)
+                .ok_or_else(corrupt_tape)?;
+            index += 1 + extra_words;
+            literal += lits;
+
+            if lits != 0 {
+                if *output_size >= *decode_limit {
+                    return Ok(false);
+                }
+                while !bytes.is_empty() && *output_size < *decode_limit {
+                    if self.window.total_written() >= self.flush_at {
+                        self.flush_stream_output(writer)?;
+                    }
+                    let room = literal_run_room(
+                        self.flush_at,
+                        self.window.total_written(),
+                        self.window.total_flushed(),
+                        self.window.dict_size(),
+                    );
+                    if room == 0 {
+                        return Err(RarError::CorruptArchive {
+                            detail: "RAR5 literal replay cannot advance within dictionary window"
+                                .into(),
+                        });
+                    }
+                    let take = bytes
+                        .len()
+                        .min(room)
+                        .min((*decode_limit - *output_size).min(usize::MAX as u64) as usize);
+                    self.window.put_bytes(&bytes[..take]);
+                    *output_size += take as u64;
+                    bytes = &bytes[take..];
+                }
+            }
+            if kind == KIND_LITERALS {
+                continue;
+            }
             if *output_size >= *decode_limit {
                 return Ok(false);
             }
-            // One comparison per item against the precomputed border, the
-            // same gate the serial symbol loop uses, so both engines write
-            // at identical output offsets.
             if self.window.total_written() >= self.flush_at {
                 self.flush_stream_output(writer)?;
             }
 
-            let word = words[index];
-            let length = (word >> 3) as usize;
-            match word & 7 {
-                TAG_LITERALS => {
-                    let mut bytes = literals
-                        .get(literal..literal + length)
-                        .ok_or_else(corrupt_tape)?;
-                    literal += length;
-                    index += 1;
-                    while !bytes.is_empty() && *output_size < *decode_limit {
-                        if self.window.total_written() >= self.flush_at {
-                            self.flush_stream_output(writer)?;
-                        }
-                        let room = literal_run_room(
-                            self.flush_at,
-                            self.window.total_written(),
-                            self.window.total_flushed(),
-                            self.window.dict_size(),
-                        );
-                        if room == 0 {
-                            return Err(RarError::CorruptArchive {
-                                detail: "RAR5 literal replay cannot advance within dictionary window".into(),
-                            });
-                        }
-                        let take = bytes
-                            .len()
-                            .min(room)
-                            .min((*decode_limit - *output_size).min(usize::MAX as u64) as usize);
-                        self.window.put_bytes(&bytes[..take]);
-                        *output_size += take as u64;
-                        bytes = &bytes[take..];
-                    }
-                }
-                TAG_MATCH => {
-                    let distance = *words.get(index + 1).ok_or_else(corrupt_tape)? as usize;
-                    index += 2;
+            match kind {
+                KIND_MATCH => {
+                    let distance = extra[0] as usize;
                     self.insert_old_dist(distance);
                     self.last_length = length;
                     self.replay_match(distance, length, output_size, writer)?;
                 }
-                TAG_REPEAT => {
-                    index += 1;
+                KIND_REPEAT => {
                     if self.last_length != 0 {
                         let distance = self.dist_cache[0];
                         let full_len = self.last_length;
                         self.replay_match(distance, full_len, output_size, writer)?;
                     }
                 }
-                TAG_ESCAPE => {
-                    let extra = words.get(index + 1..index + 5).ok_or_else(corrupt_tape)?;
-                    index += 5;
-                    if word >> 3 == ESCAPE_LONG_MATCH {
+                KIND_ESCAPE => {
+                    if length == ESCAPE_LONG_MATCH as usize {
                         let length = extra[0] as usize;
                         let distance = u64::from(extra[1]) | u64::from(extra[2]) << 32;
                         let distance = usize::try_from(distance)
@@ -2670,7 +2730,7 @@ impl LzDecoder {
                         self.insert_old_dist(distance);
                         self.last_length = length;
                         self.replay_match(distance, length, output_size, writer)?;
-                    } else if word >> 3 == ESCAPE_FILTER {
+                    } else if length == ESCAPE_FILTER as usize {
                         let filter_type = extra[0] as u8;
                         let channels = (extra[0] >> 8) as u8;
                         let block_length = extra[1];
@@ -2695,9 +2755,8 @@ impl LzDecoder {
                         return Err(corrupt_tape());
                     }
                 }
-                tag => {
-                    index += 1;
-                    let distance = self.promote_old_dist((tag - TAG_CACHE) as usize)?;
+                kind => {
+                    let distance = self.promote_old_dist((kind - KIND_CACHE) as usize)?;
                     self.last_length = length;
                     self.replay_match(distance, length, output_size, writer)?;
                 }
@@ -2709,9 +2768,10 @@ impl LzDecoder {
 
     /// Applies operations from `index` while nothing can need the exact path:
     /// no filter is queued, every byte lands before the flush border, the
-    /// decode limit and the end of the ring, and every match reads bytes this
-    /// member already wrote in the current lap of the ring. Returns where it
-    /// stopped; the caller applies that operation the exact way.
+    /// decode limit and the end of the ring, and every match reads bytes that
+    /// do not wrap around the ring (see [`super::window::fast_source`]).
+    /// Returns where it stopped, always at the start of an operation; the
+    /// caller applies that one the exact way.
     #[inline(never)]
     fn apply_words_fast(
         &mut self,
@@ -2722,82 +2782,101 @@ impl LzDecoder {
         decode_limit: u64,
         output_size: &mut u64,
     ) -> (usize, usize) {
-        let (base, start, dict_size) = self.window.fast_begin();
+        let (base, start, ring, dict_size, wrapped) = self.window.fast_begin();
         let flush_room = self.flush_at.saturating_sub(self.window.total_written());
         let limit_room = decode_limit.saturating_sub(*output_size);
-        let end = start + flush_room.min(limit_room).min((dict_size - start) as u64) as usize;
+        let end = start + flush_room.min(limit_room).min((ring - start) as u64) as usize;
         let mut pos = start;
         let mut cache = self.dist_cache;
         let mut last_length = self.last_length;
         while index < words.len() {
             let word = words[index];
-            let length = (word >> 3) as usize;
+            let lits = head_lits(word);
+            let mut length = head_length(word);
+            if lits > end - pos || lits > literals.len() - literal {
+                break;
+            }
+            let at = pos + lits;
             let distance;
-            match word & 7 {
-                TAG_LITERALS => {
-                    if length > end - pos || length > literals.len() - literal {
-                        break;
-                    }
-                    // SAFETY: `pos + length <= end <= dict_size`, the window's
-                    // allocated length, and the literal run is inside `literals`.
-                    unsafe {
-                        std::ptr::copy_nonoverlapping(
-                            literals.as_ptr().add(literal),
-                            base.add(pos),
-                            length,
-                        );
-                    }
-                    pos += length;
-                    literal += length;
-                    index += 1;
-                    continue;
-                }
-                TAG_MATCH => {
+            let mut next_cache = cache;
+            let step;
+            match word >> KIND_SHIFT {
+                KIND_MATCH => {
                     let Some(&next) = words.get(index + 1) else {
                         break;
                     };
                     distance = next as usize;
-                    // A zero length only comes from a damaged tape.
-                    if length.wrapping_sub(1) >= end - pos || distance.wrapping_sub(1) >= pos {
-                        break;
-                    }
-                    cache = [distance, cache[0], cache[1], cache[2]];
-                    last_length = length;
-                    index += 2;
+                    next_cache = [distance, cache[0], cache[1], cache[2]];
+                    step = 2;
                 }
-                TAG_REPEAT => {
-                    if last_length != 0 {
-                        if last_length > end - pos || cache[0].wrapping_sub(1) >= pos {
-                            break;
-                        }
-                        // SAFETY: as for the match arm below.
-                        unsafe { super::window::fast_match_copy(base, pos, cache[0], last_length) };
-                        pos += last_length;
-                    }
-                    index += 1;
-                    continue;
+                KIND_LITERALS => {
+                    distance = 0;
+                    length = 0;
+                    step = 1;
                 }
-                TAG_ESCAPE => break,
-                tag => {
-                    let slot = (tag - TAG_CACHE) as usize;
-                    distance = cache[slot];
-                    if length.wrapping_sub(1) >= end - pos || distance.wrapping_sub(1) >= pos {
-                        break;
-                    }
-                    match slot {
-                        0 => {}
-                        1 => cache = [distance, cache[0], cache[2], cache[3]],
-                        2 => cache = [distance, cache[0], cache[1], cache[3]],
-                        _ => cache = [distance, cache[0], cache[1], cache[2]],
-                    }
-                    last_length = length;
-                    index += 1;
+                KIND_REPEAT => {
+                    distance = cache[0];
+                    length = last_length;
+                    step = 1;
+                }
+                KIND_ESCAPE => break,
+                3 => {
+                    distance = cache[0];
+                    step = 1;
+                }
+                4 => {
+                    distance = cache[1];
+                    next_cache = [distance, cache[0], cache[2], cache[3]];
+                    step = 1;
+                }
+                5 => {
+                    distance = cache[2];
+                    next_cache = [distance, cache[0], cache[1], cache[3]];
+                    step = 1;
+                }
+                _ => {
+                    distance = cache[3];
+                    next_cache = [distance, cache[0], cache[1], cache[2]];
+                    step = 1;
                 }
             }
-            // SAFETY: `1 <= distance <= pos`, `1 <= length` and `pos + length <= end <= dict_size`,
-            // which is within the window allocation.
-            unsafe { super::window::fast_match_copy(base, pos, distance, length) };
-            pos += length;
+            let mut src = 0;
+            if length != 0 {
+                if length > end - at {
+                    break;
+                }
+                // Otherwise the exact path applies this operation.
+                let Some(source) =
+                    super::window::fast_source(at, distance, length, ring, dict_size, wrapped)
+                else {
+                    break;
+                };
+                src = source;
+            } else if word >> KIND_SHIFT != KIND_LITERALS && word >> KIND_SHIFT != KIND_REPEAT {
+                // A zero-length match only comes from a damaged tape.
+                break;
+            }
+            debug_assert!(at <= ring && lits <= literals.len() - literal);
+            // SAFETY: `pos + lits <= end <= ring`, the allocation holds
+            // `COPY_OVERRUN` more bytes, and the literal run is inside
+            // `literals`.
+            unsafe { super::window::fast_literals(base, pos, literals, literal, lits) };
+            literal += lits;
+            index += step;
+            pos = at;
+            if word >> KIND_SHIFT != KIND_REPEAT {
+                cache = next_cache;
+                last_length = if length != 0 { length } else { last_length };
+            }
+            if length != 0 {
+                // SAFETY: `fast_source` accepted this source for `at` and
+                // `length`, `at + length <= end <= ring`, and the source ends
+                // inside the ring as well; the allocation holds
+                // `COPY_OVERRUN` bytes past it.
+                debug_assert!(pos + length <= ring && src + length <= ring);
+                unsafe { super::window::fast_copy(base, src, pos, length) };
+                pos += length;
+            }
         }
         self.window.fast_commit(pos, pos - start);
         *output_size += (pos - start) as u64;

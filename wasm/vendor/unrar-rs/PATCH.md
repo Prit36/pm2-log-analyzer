@@ -44,6 +44,15 @@ for other platforms was removed.
   per-operation checks while nothing can need them: no filter queued, and
   room before the flush border, the decode limit and the end of the ring. A
   tape from another worker is bounds-checked as it is read.
+- The RAR5 apply loop uses techniques from
+  [rarchive](https://github.com/gelenmedya/rarchive) (no code is copied). Each
+  head word carries the literal count before its match, so a match costs one
+  dispatch. Matches that read the previous lap of the ring stay on the fast
+  path. The ring is 64 bytes longer than the dictionary and the allocation 16
+  bytes longer than the ring, so the fast path can copy matches and short
+  literal runs 16 bytes at a time: the extra bytes it writes lie more than a
+  dictionary behind every later match and are overwritten before they are
+  flushed. Validity checks still use the dictionary size.
 
 ## Removed
 
@@ -69,6 +78,8 @@ error.
 - RAR 1.4 checksums are verified in solid archives too.
 - A member of unknown size reports the bytes written, not the size limit.
 - Header checksum mismatches are ignored. Upstream only logged them.
+- Decoded output is flushed every 256 KiB instead of 4 MiB, while it is
+  still in the CPU cache. Writers get smaller pieces; the bytes are the same.
 - Member names are not converted to Unicode NFC.
 
 The complete upstream license is preserved in `LICENSE`: Apache-2.0 plus the

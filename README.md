@@ -245,6 +245,18 @@ Medians of five fresh headless Chromium runs per build, alternating with `3c8340
 
 Medians of five (RAR) or three (others) fresh headless Chromium runs per build, alternating with `0aebbd1` on one machine; memory is the page process's peak working set, and every count is unchanged. Each single-log RAR used to decode on one worker while the parsers waited. Now one helper decodes its blocks into tapes and the archive worker applies them (dictionary copies, CRC-32, copying chunks out), which is the slower half, so a second or third helper measured no faster. The serial decoder also switched to the staged block reader (whole-member decode 269 → 225 ms in Node), and the RAR reader buffers 256 KiB instead of 8 MiB (each decoder's Wasm memory 45 → 38 MiB). The helper costs 16–21 MB of peak memory. The nested RAR gets no helper, because its parsers are the limit. The same logs uncompressed take 217 ms (PM2) and 322 ms (Nginx), and the ZIP's log 278 ms, so ZIP and GZIP imports are within about 10% of parsing alone. Damaged, garbled and truncated RARs give the same message and partial counts as before. The desktop app already decodes RAR5 blocks on every core and measured the same within noise (UI ready, medians of nine: 215 → 204, 240 → 242 and 888 → 870 ms).
 
+### 4f. Faster RAR5 Dictionary Copies (December 15, 2026)
+
+The RAR5 apply loop took techniques from [rarchive](https://github.com/gelenmedya/rarchive), which decoded the same archives 1.6–2.4x faster natively but cannot run in the browser: one dispatch per match, previous-lap matches on the fast path, 16-byte over-copies into a ring 64 bytes longer than the dictionary, and output flushed every 256 KiB instead of 4 MiB.
+
+| Archive | Desktop UI ready | Browser upload → ready | Applying tapes (Wasm, Node) |
+|---|---:|---:|---:|
+| RAR, PM2 (14 MB) | 196 → 156 ms | 406 → 390 ms | 146 → 102 ms |
+| RAR, Nginx (13 MB) | 234 → 209 ms | 368 → 354 ms | 146 → 113 ms |
+| RAR with nested GZIP logs (224 MB) | 859 → 852 ms | 1,557 → 1,540 ms | 313 → 214 ms |
+
+Desktop: fastest of four imports in each of three launches alternating with `9c1a3ba`, median of the three. Browser: medians of seven fresh headless Chromium runs per build, alternating, including the harness's waits; peak memory unchanged (387 → 383, 484 → 483, 894 → 898 MB). Request counts are unchanged. Natively the decoder alone went 126 → 87, 131 → 83 and 380 → 267 ms. In the browser the import gains less: applying tapes, copying chunks out and parsing set the pace there, and a second helper worker measured no faster (PM2 357 → 363 ms, Nginx 338 → 338 ms, although it took 17 of the PM2 log's 44 segments); the nested archive decodes serially there and did not change. Output was compared with the previous decoder on the three corpora and 34 generated archives (RAR 1.5 to 7, solid, stored, filters, PPMd, BLAKE2sp, dictionaries from 128 KB), in parallel, serial and segment mode; 2,700 damaged archives gave the same messages, and 15,000 damaged tapes only produced errors.
+
 ### 5. Browser Archive Optimization (October 17–18, 2026)
 
 Each archive expands to the same 693.76 MiB of PM2 and MongoDB logs. Values are means of three fresh Chromium processes per format and phase, using production builds and warm OS file caches. UI-ready includes extraction, parsing, KPI DOM updates, and two animation frames.
@@ -272,7 +284,7 @@ The [subsequent RAR migration](docs/browser-rar-rust-migration.md) uses a differ
 
 RAR whole-import peak memory remained effectively unchanged. The final build's ZIP diagnostic averaged 1,160 ms versus 1,083 ms in the preceding pass (+7.2%); the measurements do not establish zero regression. See both reports for extraction timings, throughput, memory, output hashes, and every raw run. Desktop code was unchanged in these passes.
 
-The separate RAR Wasm asset is 618,567 bytes (203,556 bytes with gzip level 9), and the RAR helper worker instantiates the same compiled module. Since December 14, 2026 it is fetched once the page is idle. The other cores are separate `.wasm` assets too, fetched by the workers that use them.
+The separate RAR Wasm asset is 618,489 bytes (203,390 bytes with gzip level 9), and the RAR helper worker instantiates the same compiled module. Since December 14, 2026 it is fetched once the page is idle. The other cores are separate `.wasm` assets too, fetched by the workers that use them.
 
 ---
 
