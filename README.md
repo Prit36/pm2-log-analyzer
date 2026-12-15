@@ -88,7 +88,7 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
 | **Nginx Engine** | Rust → Wasm / Native (`wasm/nginx-core`) | SIMD index of every quote and newline that leads straight to a line's fields, interned fields, 16-byte retained rows, sparse quantile buckets, binary shard reports |
 | **ZIP Engine** | Rust → Wasm / Native (`wasm/zip-core`) | Pure-Rust `sirocco` (browser streaming `InflateStream` windows and whole-entry inflate, about 17% faster than `zlib-rs` in Wasm), `wasm/inflate-core` (one browser log on several workers), `flate2`/`zlib-rs` (browser TAR.GZ streams), and `libdeflater` (native), zero-copy slice extraction |
 | **Browser TAR / 7z / Bzip2 / XZ** | Rust → Wasm (`wasm/zip-core`) | `tar`, `sevenz-rust2`, `pbz2-core`, `lzma-rust2`; bounded streaming and block parallelism |
-| **Browser RAR** | Rust → Wasm (`wasm/rar-core`) | Reduced `unrar-rs` 0.11.0; separate Wasm asset loaded at idle, staged block reader, one helper worker decodes the blocks of a large RAR5 member |
+| **Browser RAR** | Rust → Wasm (`wasm/rar-core`) | Reduced `unrar-rs` 0.11.0; separate Wasm asset loaded at idle, staged block reader, one helper worker, started at idle, decodes the blocks of a large RAR5 member |
 | **Excel Export** | Rust → Wasm (`wasm/xlsx-core`) | In-house XLSX writer (`src/utils/xlsx.ts`): sorted rows stream in 4,096-row batches to a short-lived worker, which writes sheet XML into a 256 KiB window and deflates it with a built-in encoder that takes match positions from the sheet layout |
 
 ---
@@ -256,6 +256,20 @@ The RAR5 apply loop took techniques from [rarchive](https://github.com/gelenmedy
 | RAR with nested GZIP logs (224 MB) | 859 → 852 ms | 1,557 → 1,540 ms | 313 → 214 ms |
 
 Desktop: fastest of four imports in each of three launches alternating with `9c1a3ba`, median of the three. Browser: medians of seven fresh headless Chromium runs per build, alternating, including the harness's waits; peak memory unchanged (387 → 383, 484 → 483, 894 → 898 MB). Request counts are unchanged. Natively the decoder alone went 126 → 87, 131 → 83 and 380 → 267 ms. In the browser the import gains less: applying tapes, copying chunks out and parsing set the pace there, and a second helper worker measured no faster (PM2 357 → 363 ms, Nginx 338 → 338 ms, although it took 17 of the PM2 log's 44 segments); the nested archive decodes serially there and did not change. Output was compared with the previous decoder on the three corpora and 34 generated archives (RAR 1.5 to 7, solid, stored, filters, PPMd, BLAKE2sp, dictionaries from 128 KB), in parallel, serial and segment mode; 2,700 damaged archives gave the same messages, and 15,000 damaged tapes only produced errors.
+
+### 4g. RAR Helper Started at Idle (December 15, 2026)
+
+The RAR helper worker used to start with each import and was ready about 60 ms in, after the archive worker had already decoded the first five segments of a log itself. The idle warm-up of the first archive worker now starts the helper too, so a large RAR5 member hands its segments to a ready helper from the start. An archive that needs no helper ends it, and so does the end of the import.
+
+| Archive | Upload → ready (in page) |
+|---|---:|
+| RAR, PM2 (14 MB) | 339 → 320 ms |
+| RAR, Nginx (13 MB) | 408 → 386 ms |
+| RAR with nested GZIP logs (224 MB) | 1,396 → 1,389 ms |
+
+Medians of nine fresh headless Chromium runs per build, alternating with `3c8d3b0`, timed from the file input's `change` to the result plus two frames. Counts and error messages are unchanged, including a RAR whose stored CRC-32 is wrong. The idle page uses 2 MB more (284 → 286 MB, medians of seven). The PM2 import's peak memory is unchanged (383 MB). The Nginx import's peak is unchanged in most runs (482 MB), but in 2 to 5 of every nine runs it was 40 MB higher (about 523 MB); the previous build never did in 18 runs. The nested archive gets no helper, so it did not change.
+
+Moving the CRC-32 to the helper was measured and not kept. In that version the helper checksummed each 8 MiB window on its way to the parsers, and Rust skipped it. The archive worker spent the same time applying tapes (217 ms on the Nginx log), and the PM2 log's applying then waited 43 ms for tapes, because the helper was busy checksumming. Times were 328 ms (PM2) and 382 ms (Nginx), against 320 and 386 ms with the idle helper alone.
 
 ### 5. Browser Archive Optimization (October 17–18, 2026)
 

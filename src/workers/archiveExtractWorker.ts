@@ -6,6 +6,7 @@ import init, {
   extract_archive_stream,
   inspect_tar_blob,
 } from "../wasm/pkg_zip/zip_core.js";
+import type { RarHelper } from "./rarSegments";
 import type { ZipWorkerResponse } from "./zipExtractWorker";
 
 export type ArchiveEntryInfo = {
@@ -319,17 +320,27 @@ function rarDecodeGroups(entries: RarManifestEntry[], wanted: number[], cap: num
 }
 
 let uploadArrived = false;
+/** A helper started while idle, so a large RAR member never waits ~60 ms for one. */
+let warmHelper: RarHelper | undefined;
 
 /** Compiles the decoders and runs the RAR one, so the next archive starts at full speed. */
 async function warmUp(): Promise<void> {
-  const [{ compileRarCoreModule }, { default: initRar, RarExtractor }, { warmUpRar }] =
-    await Promise.all([
-      import("../wasm/loadRarCore"),
-      import("../wasm/pkg_rar/rar_core.js"),
-      import("./rarWarmUp"),
-      compileZipCoreModule().then((module) => init({ module_or_path: module })),
-    ]);
-  const rar = await initRar({ module_or_path: await compileRarCoreModule() });
+  const [
+    { compileRarCoreModule },
+    { default: initRar, RarExtractor },
+    { warmUpRar },
+    { startRarHelper },
+  ] = await Promise.all([
+    import("../wasm/loadRarCore"),
+    import("../wasm/pkg_rar/rar_core.js"),
+    import("./rarWarmUp"),
+    import("./rarSegments"),
+    compileZipCoreModule().then((module) => init({ module_or_path: module })),
+  ]);
+  const module = await compileRarCoreModule();
+  if (uploadArrived) return;
+  warmHelper = startRarHelper(module);
+  const rar = await initRar({ module_or_path: module });
   if (uploadArrived) return;
   await warmUpRar(
     RarExtractor,
@@ -377,7 +388,9 @@ self.onmessage = async ({ data }) => {
         ]);
       const module = await compileRarCoreModule();
       const rar = await initRar({ module_or_path: module });
-      let helper = rarSegments?.startRarHelper(module);
+      let helper = rarSegments && (warmHelper ?? rarSegments.startRarHelper(module));
+      if (!rarSegments) warmHelper?.worker.terminate();
+      warmHelper = undefined;
       const reader = new FileReaderSync();
       const extractor = new RarExtractor(
         file.size,
