@@ -9,8 +9,8 @@ import { createIso, type Faces, type World } from "./isometric";
  * printout of the picked log type take the mode colour.
  *
  * Drawing units are CSS pixels at a 1440 × 900 window; the floor's origin is 100 units below the
- * card's bottom edge. Nothing but the mode changes, so the drawing is written once as markup; motion
- * is CSS (index.css, `.iso-scene`). Light comes from the upper left: tops are brightest, faces that
+ * card's bottom edge. Nothing but the mode changes, so the drawing is written once as markup, split
+ * into layers so that its motion (CSS in index.css) runs on the compositor. Light comes from the upper left: tops are brightest, faces that
  * look along +y are lit, faces that look along +x are in shade, and shadows fall to the right. Each
  * part is made of a material (steel, graphite, paper) whose three tones live in index.css.
  */
@@ -97,9 +97,17 @@ const screw = (x: number, y: number, z: number) => k.ring("z", [x, y, z], 1.3, 1
 /** Negative delays, so the first frame is already mid-motion. */
 const delay = (at: number, period: number) =>
   `animation-delay:${(-(((at % period) + period) % period)).toFixed(2)}s`;
+/** How a moving part moves; `layers` gives each one a layer of its own. */
+type Move = "feed" | "restart" | "light" | "blink" | "sync";
+/** A moving path. Its style (timing, travel) goes to its layer, which the compositor animates. */
+const moving = (move: Move, cls: string, d: string, css = "") =>
+  `<path class="${cls}" d="${d}" data-move="${move}"${css ? ` style="${css}"` : ""}/>`;
+/** Distances across and down the drawing, as shares of its box: layers move by these. */
+const across = (x: number) => `${((x / VIEW.w) * 100).toFixed(4)}%`;
+const down = (y: number) => `${((y / VIEW.h) * 100).toFixed(4)}%`;
 /** An LED that blinks on its own rhythm. */
 const led = (d: string, seconds: number, at: number) =>
-  path("iso-led", d, `animation-duration:${seconds.toFixed(2)}s;${delay(at, seconds)}`);
+  moving("blink", "iso-led", d, `animation-duration:${seconds.toFixed(2)}s;${delay(at, seconds)}`);
 
 // ── Shadows ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -302,12 +310,11 @@ function feed(n: number, sx: number, sy: number, [ux, uy]: [number, number], len
   const move = k.shift(ux * PERIOD, uy * PERIOD);
   const seconds = PERIOD / FEED;
   return (
-    `<defs><clipPath id="ID-paper-${n}"><path d="${sheet}"/></clipPath></defs>` +
     path("iso-paper-shadow", sheet, `translate:${lift.x}px ${lift.y}px`) +
     path("iso-paper", sheet) +
-    `<g clip-path="url(#ID-paper-${n})"><g class="iso-feed" style="--fx:${move.x}px;--fy:${move.y}px;animation-duration:${seconds}s;${delay(n * 1.7, seconds)}">` +
+    `<g data-move="feed" data-clip="${sheet}" style="--fx:${across(move.x)};--fy:${down(move.y)};animation-duration:${seconds}s;${delay(n * 1.7, seconds)}">` +
     print(at, -PERIOD, length) +
-    `</g></g>`
+    `</g>`
   );
 }
 
@@ -490,24 +497,25 @@ function cluster(cx: number, cy: number): Machine {
           [7, 10, 13]
             .map((u) => line([box.x + u, box.y + 5, top], [box.x + u, box.y + 29, top]))
             .join("") + k.quad(box.x + 4, box.y + box.d - 6, box.w - 8, 3, top),
-        ) +
-        path(
-          "iso-strip",
-          line([box.x + 10, box.y + 35, top], [box.x + 10, box.y + box.d - 10, top]),
         ),
+      strip: line([box.x + 10, box.y + 35, top], [box.x + 10, box.y + box.d - 10, top]),
+      restart: i === 1 ? "-11s" : i === 3 ? "-3.5s" : "",
     };
   });
+  // A restarting blade sinks into its slot, clipped by its layer's wrapper; the rest sit still.
   const slots = blades
-    .map(({ part, body }, i) => {
-      const restart = i === 1 ? "-11s" : i === 3 ? "-3.5s" : "";
-      const sink = restart
-        ? ` class="iso-restart" style="--drop:${part.drop}px;animation-delay:${restart}"`
-        : "";
-      return `<g clip-path="url(#ID-slot-${i})"><g${sink}>${body}</g></g>${path("iso-edges", part.base)}`;
-    })
+    .map(
+      ({ part, body, strip, restart }, i) =>
+        (restart
+          ? `<g data-move="restart" data-clip="${part.silhouette}" style="--drop:${down(part.drop)};animation-delay:${restart}">${body}${moving("light", "iso-strip", strip)}</g>`
+          : `<g clip-path="url(#ID-slot-${i})">${body}${path("iso-strip", strip)}</g>`) +
+        path("iso-edges", part.base),
+    )
     .join("");
   const clips = blades
-    .map(({ part }, i) => `<clipPath id="ID-slot-${i}"><path d="${part.silhouette}"/></clipPath>`)
+    .map(({ part, restart }, i) =>
+      restart ? "" : `<clipPath id="ID-slot-${i}"><path d="${part.silhouette}"/></clipPath>`,
+    )
     .join("");
   // Carry handles at both ends of the front.
   const handle = (hx: number) =>
@@ -677,13 +685,20 @@ function replicaSet(cx: number, cy: number): Machine {
     art:
       mat("graphite", links.map((l) => l.art).join("")) +
       secondaries
-        .map(([sx, sy], i) =>
-          path(
+        .map(([sx, sy], i) => {
+          // A write is a dot on the link, moved by the link's length on the floor. That is longer
+          // than the line on screen, so the dot runs on under the secondary's platters.
+          const len = Math.round(Math.hypot(cx - sx, cy - sy));
+          const [a, b] = [k.iso(cx, cy, 1.6), k.iso(sx, sy, 1.6)];
+          const reach = len / Math.hypot(b[0] - a[0], b[1] - a[1]);
+          const [dx, dy] = [(b[0] - a[0]) * reach, (b[1] - a[1]) * reach];
+          return moving(
+            "sync",
             "iso-sync",
             line([cx, cy, 1.6], [sx, sy, 1.6]),
-            `--len:${Math.hypot(cx - sx, cy - sy).toFixed(0)}px;${delay(i * 1.6, 3.2)}`,
-          ),
-        )
+            `--len:${len}px;--dx:${across(dx)};--dy:${down(dy)};${delay(i * 1.6, 3.2)}`,
+          );
+        })
         .join("") +
       secondaries
         .map(
@@ -1023,9 +1038,11 @@ function cart(cx: number, cy: number): Machine {
           path("iso-screen", onLeft(screen.y, screen.x0, screen.x1, screen.z0, screen.z1)) +
           path("iso-screen-faint", lines.map((l) => l.time).join("")) +
           path("iso-screen-ink", lines.map((l) => l.text).join("")) +
-          path(
+          moving(
+            "blink",
             "iso-cursor",
             onLeft(screen.y, screen.x0 + 3, screen.x0 + 6, cursorZ - 1.2, cursorZ + 1.2),
+            "animation-duration:1.1s",
           ) +
           solid(k.slab({ x: cx - 15, y: y + 18, z: deck, w: 30, d: 11, h: 1.5, r: 1 })) +
           path(
@@ -1136,8 +1153,8 @@ const MACHINES: Machine[] = [
 
 const VIEW_BOX = `${VIEW.x} ${VIEW.y} ${VIEW.w} ${VIEW.h}`;
 
-/** The drawing's markup; ids are per instance, as a hidden mode view can hold a second one. */
-function scene(id: string) {
+/** The drawing's markup in painting order, its ids still to be made unique (`ID-`). */
+function scene() {
   const group = (cls: string, body: string) => `<g class="${cls}">${body}</g>`;
   return (
     path("iso-seam", SEAMS) +
@@ -1152,8 +1169,120 @@ function scene(id: string) {
       ),
     ).join("") +
     MACHINES.map((m) => group(m.cls, m.art)).join("")
-  ).replaceAll("ID-", `${id}-`);
+  );
 }
+
+// ── Layers ──────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * An element of the drawing's markup: its opening tag, children and whole markup, and whether a
+ * moving part is in it. A tag without children is just its text.
+ */
+type Tag = { name: string; open: string; kids: (Tag | string)[]; moves: boolean; text: string };
+
+/** Reads the drawing's own markup (tags only, no `>` in attributes) into a tree. */
+function parse(markup: string) {
+  const root: Tag = { name: "", open: "", kids: [], moves: false, text: "" };
+  const open = [root];
+  const starts = [0];
+  for (const match of markup.matchAll(/<(\/?)([a-zA-Z]+)[^>]*?(\/?)>/g)) {
+    const [text, end, name, empty] = match;
+    if (end) open.pop()!.text = markup.slice(starts.pop(), match.index + text.length);
+    else if (empty) open.at(-1)!.kids.push(text);
+    else {
+      const tag: Tag = { name: name!, open: text, kids: [], moves: false, text: "" };
+      open.at(-1)!.kids.push(tag);
+      open.push(tag);
+      starts.push(match.index);
+    }
+    if (text.includes("data-move")) for (const tag of open) tag.moves = true;
+  }
+  return root.kids;
+}
+
+const attr = (tag: string, name: string) => tag.match(new RegExp(` ${name}="([^"]*)"`))?.[1] ?? "";
+
+/** A clip of straight lines, as a CSS polygon in shares of the drawing's box. */
+function polygon(d: string) {
+  const n = d.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
+  const points = [];
+  for (let i = 0; i < n.length; i += 2) {
+    points.push(`${across(n[i]! - VIEW.x)} ${down(n[i + 1]! - VIEW.y)}`);
+  }
+  return `polygon(${points.join(",")})`;
+}
+
+/**
+ * Splits the drawing into layers in painting order, so motion never repaints it: each run of still
+ * parts is one SVG, and each moving part a layer of its own that the compositor animates. A layer
+ * reopens the groups its parts sit in, for their material, mode colour and breakpoint. A part that
+ * moves under a clip (a printout under its sheet, a blade in its slot and the chassis round it)
+ * moves inside wrappers that hold the clips still, and its layer reopens its groups without theirs.
+ */
+function layers(nodes: (Tag | string)[], groups: Tag[] = []): string {
+  const svg = (body: string, around = groups) =>
+    `<svg class="iso-layer" viewBox="${VIEW_BOX}">` +
+    around.map((g) => g.open).join("") +
+    body +
+    around
+      .map((g) => `</${g.name}>`)
+      .reverse()
+      .join("") +
+    "</svg>";
+  // A moving part's layer hides with its machine, which also stops its motion.
+  const hides = groups
+    .flatMap((g) => attr(g.open, "class").split(" "))
+    .filter((c) => c === "iso-wide" || c === "iso-mid")
+    .map((c) => ` ${c}`)
+    .join("");
+  let out = "";
+  let still = "";
+  for (const node of nodes) {
+    if (typeof node === "string" ? !node.includes("data-move") : !node.moves) {
+      still += typeof node === "string" ? node : node.text;
+      continue;
+    }
+    if (still) out += svg(still);
+    still = "";
+    const open = typeof node === "string" ? node : node.open;
+    const [move, css] = [attr(open, "data-move"), attr(open, "style")];
+    if (!move) {
+      out += layers((node as Tag).kids, [...groups, node as Tag]);
+      continue;
+    }
+    const clips = groups.flatMap((g) => CLIPS.get(attr(g.open, "clip-path").slice(5, -1)) ?? []);
+    if (attr(open, "data-clip")) clips.push(attr(open, "data-clip"));
+    const free = groups.map((g) => ({ ...g, open: g.open.replace(/ clip-path="[^"]*"/, "") }));
+    // The moving element is a div: Chrome does not composite translate on an SVG element. The
+    // outermost div hides with the machine.
+    let layer =
+      `<div class="iso-layer iso-move-${move}${clips.length ? "" : hides}" style="${css}">` +
+      (typeof node === "string"
+        ? svg(node.replace(/ (data-move|style)="[^"]*"/g, ""), free)
+        : layers(node.kids, free)) +
+      "</div>";
+    for (let i = clips.length - 1; i >= 0; i--) {
+      layer = `<div class="iso-layer${i ? "" : hides}" style="clip-path:${polygon(clips[i]!)}">${layer}</div>`;
+    }
+    out += layer;
+  }
+  if (still) out += svg(still);
+  return out;
+}
+
+/**
+ * The layers, built once, then the veil: over the page's own colour, fading toward it equals the
+ * drawing at 0.4 opacity under a radial mask, without the offscreen buffers those take.
+ */
+const MARKUP = scene();
+/** The drawing's clip shapes by id (`ID-` and its name), each a single path. */
+const CLIPS = new Map(
+  Array.from(MARKUP.matchAll(/<clipPath id="([^"]+)"><path d="([^"]+)"\/><\/clipPath>/g), (m) => [
+    m[1]!,
+    m[2]!,
+  ]),
+);
+const LAYERS = layers(parse(MARKUP)) + `<div class="iso-layer iso-veil"></div>`;
 
 /** Width that keeps the drawing at its designed size beside the card, within limits. */
 const WIDTH = `clamp(${VIEW.w * 0.6}px, min(${((VIEW.w / DESIGN_WIDTH) * 100).toFixed(2)}cqw, ${((VIEW.w / DESIGN_HEIGHT) * 100).toFixed(2)}vh), ${VIEW.w * 1.4}px)`;
@@ -1165,15 +1294,19 @@ const LIFT = `${(((CARD_BOTTOM - VIEW.y) / VIEW.h) * 100).toFixed(2)}%`;
  */
 export function WelcomeScene(props: { mode: AppMode; still: boolean }) {
   // Built here, not in the attribute: an expression there would share the mode's effect and
-  // redraw the whole scene (restarting its motion) on every mode switch.
-  const markup = scene(createUniqueId());
+  // redraw the whole scene (restarting its motion) on every mode switch. Ids are per instance, as
+  // a hidden mode view can hold a second one.
+  const markup = LAYERS.replaceAll("ID-", `${createUniqueId()}-`);
   return (
-    <svg
-      class="iso-scene pointer-events-none absolute top-full left-1/2 -z-10 h-auto max-w-none"
+    <div
+      class="iso-scene pointer-events-none absolute top-full left-1/2 -z-10"
       data-mode={props.mode}
       data-still={props.still ? "" : undefined}
-      viewBox={VIEW_BOX}
-      style={{ width: WIDTH, translate: `-50% -${LIFT}` }}
+      style={{
+        width: WIDTH,
+        "aspect-ratio": `${VIEW.w} / ${VIEW.h}`,
+        translate: `-50% -${LIFT}`,
+      }}
       aria-hidden="true"
       innerHTML={markup}
     />

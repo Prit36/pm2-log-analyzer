@@ -281,8 +281,8 @@
 /* The start page's drawing (ui/WelcomeScene.tsx). Light comes from the upper left: each material
    has a top, a lit left face, a right face in shade, an edge and a cavity tone (openings, bezels,
    insides). Everything stays near white and the shadows soft, so the drawing never draws the eye
-   from the card. The server and the printout of the picked log type take the mode colour. The
-   mask fades the drawing out toward the window's edges, so nothing ends at a hard cut. */
+   from the card. The server and the printout of the picked log type take the mode colour. The veil
+   fades the drawing out toward the window's edges, so nothing ends at a hard cut. */
 .iso-scene,
 .iso-steel {
   --iso-top: #fff;
@@ -342,12 +342,27 @@
   --iso-hot-cavity: color-mix(in oklab, #fff, var(--iso-accent) 28%);
   --iso-hot-band: color-mix(in oklab, #fff, var(--iso-accent) 9%);
   --iso-hot-page: color-mix(in oklab, #fff, var(--iso-accent) 4%);
+  /* The page's colour behind the drawing, which the veil fades toward. */
+  --iso-ground: var(--color-canvas);
   fill: none;
   stroke-width: 1;
   stroke-linecap: round;
   stroke-linejoin: round;
-  opacity: 0.4;
-  mask-image: radial-gradient(ellipse 40% 44% at 50% 51.5%, #000 70%, transparent);
+}
+.iso-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+/* The drawing at 0.4 opacity under a radial mask, done as a veil of the page's colour on top: the
+   same pixels over a plain page, without offscreen buffers or repaints when a layer moves. */
+.iso-veil {
+  background: radial-gradient(
+    ellipse 40% 44% at 50% 51.5%,
+    color-mix(in srgb, var(--iso-ground) 60%, transparent) 70%,
+    var(--iso-ground)
+  );
 }
 html.dark :is(.iso-scene, .iso-steel) {
   --iso-top: #1a2436;
@@ -406,6 +421,7 @@ html.dark .iso-scene {
   --iso-hot-cavity: color-mix(in oklab, #0d131e, var(--iso-accent) 12%);
   --iso-hot-band: color-mix(in oklab, #1b2437, var(--iso-accent) 7%);
   --iso-hot-page: color-mix(in oklab, #182133, var(--iso-accent) 4%);
+  --iso-ground: #0b0f19;
 }
 .iso-scene[data-mode="pm2"] {
   --iso-accent: var(--color-blue-500);
@@ -514,7 +530,6 @@ html.dark .iso-scene[data-mode="nginx"] {
 }
 .iso-cursor {
   fill: var(--iso-screen-ink);
-  animation: iso-blink 1.1s steps(1, end) infinite;
 }
 .iso-coffee {
   fill: var(--iso-coffee);
@@ -608,8 +623,10 @@ html.dark .iso-scene[data-mode="nginx"] {
 }
 
 /* Motion: the printouts feed in under the card, LEDs blink, writes travel to the secondaries and
-   PM2 blades restart now and then. */
-.iso-feed {
+   PM2 blades restart now and then. Each moving part is a layer of its own (`layers` in
+   WelcomeScene.tsx) that moves only by translate and opacity, so the compositor runs it without
+   the main thread and nothing is painted again. */
+.iso-move-feed {
   animation: iso-feed linear infinite;
 }
 @keyframes iso-feed {
@@ -622,6 +639,8 @@ html.dark .iso-scene[data-mode="nginx"] {
 }
 .iso-led {
   fill: var(--iso-led);
+}
+.iso-move-blink {
   animation: iso-blink 2s steps(1, end) infinite;
 }
 @keyframes iso-blink {
@@ -636,31 +655,34 @@ html.dark .iso-scene[data-mode="nginx"] {
     opacity: 1;
   }
 }
+/* A write: a dot at the start of its link, carried along it. */
 .iso-sync {
   stroke: var(--iso-led);
   stroke-width: 3.5;
   stroke-dasharray: 0 calc(var(--len) * 2);
+}
+.iso-move-sync {
   animation: iso-sync 3.2s linear infinite;
 }
 @keyframes iso-sync {
   0% {
-    stroke-dashoffset: 0;
+    translate: 0 0;
     opacity: 0;
   }
   10% {
     opacity: 1;
   }
   60% {
-    stroke-dashoffset: calc(var(--len) * -1);
+    translate: var(--dx) var(--dy);
     opacity: 1;
   }
   61%,
   100% {
-    stroke-dashoffset: calc(var(--len) * -1);
+    translate: var(--dx) var(--dy);
     opacity: 0;
   }
 }
-.iso-restart {
+.iso-move-restart {
   animation: iso-restart 16s infinite;
 }
 @keyframes iso-restart {
@@ -676,7 +698,7 @@ html.dark .iso-scene[data-mode="nginx"] {
     translate: 0 0;
   }
 }
-.iso-restart .iso-strip {
+.iso-move-light {
   animation: iso-restart-light 16s infinite;
   animation-delay: inherit;
 }
