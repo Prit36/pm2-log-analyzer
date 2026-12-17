@@ -711,8 +711,10 @@ html.dark .iso-scene[data-mode="nginx"] {
     opacity: 1;
   }
 }
-.iso-scene[data-still] * {
-  animation-play-state: paused;
+/* While a log parses the drawing leaves the page: pausing it still left its layers to tear down when
+   the dashboard replaced it, about 25 ms on the MongoDB and Nginx imports. */
+.iso-scene[data-still] {
+  display: none;
 }
 
 /* The light and dark themes cross-fade as one picture, without each button's own colour change. */
