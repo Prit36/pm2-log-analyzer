@@ -8,12 +8,15 @@ import { nginxState } from "../../store/nginxStore";
 import { cn } from "../../utils/cn";
 import { FileSheets } from "./FileSheets";
 import { MODE_THEME, type ModeTheme } from "./theme";
+import { WelcomeScene } from "./WelcomeScene";
 import { ghostButtonClass, solidButtonBase } from "./primitives";
 import { cancelParse, chooseFiles, openPaste } from "../shell/actions";
 import { anyLoaded, ModeTabs } from "../shell/Overlays";
 import { Brand } from "../shell/Sidebar";
 
 const STATE = { pm2: analysisState, mongo: mongoState, nginx: nginxState } as const;
+/** An import can feed any log type, whichever page is showing. */
+const parsing = () => analysisState.isParsing || mongoState.isParsing || nginxState.isParsing;
 
 const TITLES = {
   pm2: "PM2 API logs",
@@ -42,8 +45,9 @@ export function Welcome(props: { mode: AppMode }) {
     launched = true;
   });
   return (
-    <div class="flex min-h-full flex-col items-center justify-center px-4 pt-6 pb-[12vh]">
-      <div class={cn("w-full max-w-2xl", enter)}>
+    <div class="@container flex min-h-full flex-col items-center justify-center overflow-clip px-4 pt-6 pb-[12vh]">
+      <div class={cn("relative isolate w-full max-w-2xl", enter)}>
+        <WelcomeScene mode={props.mode} still={parsing()} />
         <h1 class="sr-only">{TITLES[props.mode]}</h1>
         {/* Once a log is loaded the sidebar has them. */}
         <Show when={!anyLoaded()}>

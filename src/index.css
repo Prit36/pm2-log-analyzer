@@ -278,6 +278,305 @@
   }
 }
 
+/* The start page's drawing (ui/WelcomeScene.tsx). Faces are shaded by role with light from the
+   left; the server and the printout of the picked log type take the mode colour. */
+.iso-scene {
+  --iso-top: #fff;
+  --iso-left: #eef2f7;
+  --iso-right: #dde4ed;
+  --iso-edge: #9aa8bb;
+  --iso-etch: #c6d0dc;
+  --iso-led: #b3bfcd;
+  --iso-grid: #cdd5e0;
+  --iso-shadow: rgb(15 23 42 / 0.08);
+  --iso-paper: #fff;
+  --iso-paper-edge: #b9c4d2;
+  --iso-band: #f3f6f9;
+  --iso-ink: #bcc6d3;
+  --iso-ink-faint: #dae0e8;
+  --iso-ink-level: #8e9cb0;
+  --iso-hole: var(--color-canvas);
+  --iso-pool: #fff;
+  --iso-hot-top: color-mix(in oklab, #fff, var(--iso-accent) 6%);
+  --iso-hot-left: color-mix(in oklab, #fff, var(--iso-accent) 12%);
+  --iso-hot-right: color-mix(in oklab, #fff, var(--iso-accent) 20%);
+  --iso-hot-edge: color-mix(in oklab, #fff, var(--iso-accent) 75%);
+  --iso-hot-etch: color-mix(in oklab, #fff, var(--iso-accent) 36%);
+  --iso-hot-band: color-mix(in oklab, #fff, var(--iso-accent) 9%);
+  fill: none;
+  stroke-width: 1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.4;
+}
+html.dark .iso-scene {
+  --iso-top: #1a2436;
+  --iso-left: #131b2a;
+  --iso-right: #0e1521;
+  --iso-edge: #3a4964;
+  --iso-etch: #28344b;
+  --iso-led: #3d4b66;
+  --iso-grid: #1f2a3c;
+  --iso-shadow: rgb(0 0 0 / 0.35);
+  --iso-paper: #1b2437;
+  --iso-paper-edge: #33415a;
+  --iso-band: #1b2437;
+  --iso-ink: #4a5a76;
+  --iso-ink-faint: #2e3a51;
+  --iso-ink-level: #64758f;
+  --iso-hole: #121a29;
+  --iso-pool: #131c2c;
+  --iso-hot-top: color-mix(in oklab, #1a2436, var(--iso-accent) 14%);
+  --iso-hot-left: color-mix(in oklab, #131b2a, var(--iso-accent) 10%);
+  --iso-hot-right: color-mix(in oklab, #0e1521, var(--iso-accent) 7%);
+  --iso-hot-edge: color-mix(in oklab, #1a2436, var(--iso-accent) 75%);
+  --iso-hot-etch: color-mix(in oklab, #1a2436, var(--iso-accent) 38%);
+  --iso-hot-band: color-mix(in oklab, #1b2437, var(--iso-accent) 7%);
+}
+.iso-scene[data-mode="pm2"] {
+  --iso-accent: var(--color-blue-500);
+}
+.iso-scene[data-mode="mongo"] {
+  --iso-accent: var(--color-emerald-500);
+}
+.iso-scene[data-mode="nginx"] {
+  --iso-accent: var(--color-violet-500);
+}
+html.dark .iso-scene[data-mode="pm2"] {
+  --iso-accent: var(--color-blue-400);
+}
+html.dark .iso-scene[data-mode="mongo"] {
+  --iso-accent: var(--color-emerald-400);
+}
+html.dark .iso-scene[data-mode="nginx"] {
+  --iso-accent: var(--color-violet-400);
+}
+.iso-scene[data-mode="pm2"] .iso-pm2,
+.iso-scene[data-mode="mongo"] .iso-mongo,
+.iso-scene[data-mode="nginx"] .iso-nginx {
+  --iso-top: var(--iso-hot-top);
+  --iso-left: var(--iso-hot-left);
+  --iso-right: var(--iso-hot-right);
+  --iso-edge: var(--iso-hot-edge);
+  --iso-etch: var(--iso-hot-etch);
+  --iso-led: var(--iso-accent);
+  --iso-strip: var(--iso-accent);
+  --iso-band: var(--iso-hot-band);
+  --iso-ink-level: var(--iso-accent);
+}
+.iso-scene :is(path, rect) {
+  transition:
+    fill 300ms ease,
+    stroke 300ms ease;
+}
+.iso-scene :is(.iso-top, .iso-edges, .iso-etch, .iso-paper, .iso-plate, .iso-folder) {
+  vector-effect: non-scaling-stroke;
+}
+.iso-top {
+  fill: var(--iso-top);
+  stroke: var(--iso-edge);
+}
+.iso-left {
+  fill: var(--iso-left);
+}
+.iso-right {
+  fill: var(--iso-right);
+}
+.iso-edges {
+  stroke: var(--iso-edge);
+}
+.iso-etch {
+  stroke: var(--iso-etch);
+}
+.iso-strip {
+  stroke: var(--iso-strip, var(--iso-etch));
+  stroke-width: 1.75;
+}
+.iso-slot {
+  fill: var(--iso-edge);
+}
+.iso-handle {
+  stroke: var(--iso-edge);
+  stroke-width: 1.6;
+}
+.iso-plate {
+  fill: var(--iso-top);
+  stroke: var(--iso-edge);
+}
+.iso-folder {
+  fill: var(--iso-paper);
+  stroke: var(--iso-paper-edge);
+}
+/* Cables: a tube drawn as an outline with a lighter core. */
+.iso-cable {
+  stroke: var(--iso-edge);
+  stroke-width: 3.4;
+}
+.iso-cable-core {
+  stroke: var(--iso-left);
+  stroke-width: 1.6;
+}
+.iso-cable-shadow {
+  stroke: var(--iso-shadow);
+  stroke-width: 3.4;
+}
+.iso-grid {
+  fill: var(--iso-grid);
+}
+.iso-shadow,
+.iso-paper-shadow {
+  fill: var(--iso-shadow);
+}
+.iso-pool-0 {
+  stop-color: var(--iso-pool);
+}
+.iso-pool-1 {
+  stop-color: var(--iso-pool);
+  stop-opacity: 0;
+}
+.iso-fade-0 {
+  stop-color: #fff;
+}
+.iso-fade-1 {
+  stop-color: #fff;
+  stop-opacity: 0.45;
+}
+.iso-fade-2 {
+  stop-color: #fff;
+  stop-opacity: 0;
+}
+
+/* Continuous-form paper: sprocket holes in tear-off margins, bands, and log lines in columns. */
+.iso-paper {
+  fill: var(--iso-paper);
+  stroke: var(--iso-paper-edge);
+}
+.iso-band {
+  fill: var(--iso-band);
+}
+.iso-tear {
+  stroke: var(--iso-ink-faint);
+  stroke-width: 0.8;
+  stroke-dasharray: 2 2;
+  stroke-linecap: butt;
+}
+.iso-ink,
+.iso-ink-faint,
+.iso-ink-level {
+  stroke-width: 1.3;
+}
+.iso-ink {
+  stroke: var(--iso-ink);
+}
+.iso-ink-faint {
+  stroke: var(--iso-ink-faint);
+}
+.iso-ink-level {
+  stroke: var(--iso-ink-level);
+}
+.iso-hole {
+  fill: var(--iso-hole);
+  stroke: var(--iso-paper-edge);
+  stroke-width: 0.6;
+}
+/* Servers beside the card need room to clear it, those below it room to fit on screen. */
+@container (width < 1100px) {
+  .iso-wide {
+    display: none;
+  }
+}
+@container (width < 640px) {
+  .iso-mid {
+    display: none;
+  }
+}
+
+/* Motion: the printouts feed in under the card, LEDs blink, writes travel to the secondaries and
+   PM2 blades restart now and then. */
+.iso-feed {
+  animation: iso-feed linear infinite;
+}
+@keyframes iso-feed {
+  from {
+    translate: 0 0;
+  }
+  to {
+    translate: var(--fx) var(--fy);
+  }
+}
+.iso-led {
+  fill: var(--iso-led);
+  animation: iso-blink 2s steps(1, end) infinite;
+}
+@keyframes iso-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  8% {
+    opacity: 0.25;
+  }
+  14% {
+    opacity: 1;
+  }
+}
+.iso-sync {
+  stroke: var(--iso-led);
+  stroke-width: 3.5;
+  stroke-dasharray: 0 calc(var(--len) * 2);
+  animation: iso-sync 3.2s linear infinite;
+}
+@keyframes iso-sync {
+  0% {
+    stroke-dashoffset: 0;
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+  60% {
+    stroke-dashoffset: calc(var(--len) * -1);
+    opacity: 1;
+  }
+  61%,
+  100% {
+    stroke-dashoffset: calc(var(--len) * -1);
+    opacity: 0;
+  }
+}
+.iso-restart {
+  animation: iso-restart 16s infinite;
+}
+@keyframes iso-restart {
+  0% {
+    animation-timing-function: ease-in;
+  }
+  2.5%,
+  7% {
+    translate: 0 var(--drop);
+    animation-timing-function: cubic-bezier(0.2, 0, 0, 1);
+  }
+  10% {
+    translate: 0 0;
+  }
+}
+.iso-restart .iso-strip {
+  animation: iso-restart-light 16s infinite;
+  animation-delay: inherit;
+}
+@keyframes iso-restart-light {
+  0%,
+  9.8% {
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+}
+.iso-scene[data-still] * {
+  animation-play-state: paused;
+}
+
 /* The light and dark themes cross-fade as one picture, without each button's own colour change. */
 html:active-view-transition *,
 html:active-view-transition *::before {
