@@ -45,7 +45,7 @@ export function Welcome(props: { mode: AppMode }) {
     launched = true;
   });
   return (
-    <div class="@container flex min-h-full flex-col items-center justify-center overflow-clip px-4 pt-6 pb-[12vh]">
+    <div class="@container flex min-h-full flex-col items-center justify-center overflow-clip px-4 pt-21 pb-[12vh]">
       <div class={cn("relative isolate w-full max-w-2xl", enter)}>
         <WelcomeScene mode={props.mode} still={parsing()} />
         <h1 class="sr-only">{TITLES[props.mode]}</h1>
@@ -61,7 +61,8 @@ export function Welcome(props: { mode: AppMode }) {
             />
           </div>
         </Show>
-        <div class="rounded-2xl border border-slate-200 bg-white p-2 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        {/* Its shadow falls to the right, as the drawing's shadows do. */}
+        <div class="rounded-2xl border border-slate-200 bg-white p-2 shadow-[0_1px_2px_rgb(15_23_42/0.05),28px_24px_48px_-28px_rgb(15_23_42/0.16)] dark:border-slate-800 dark:bg-slate-900 dark:shadow-[0_1px_2px_rgb(0_0_0/0.3),28px_24px_56px_-24px_rgb(0_0_0/0.6)]">
           <Show
             when={STATE[props.mode].isParsing}
             fallback={

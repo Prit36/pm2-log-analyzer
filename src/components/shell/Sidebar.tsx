@@ -235,10 +235,13 @@ function AppControls() {
   );
 }
 
-/** Replaces the sidebar until logs are loaded; the start page has the name and log type tabs. */
+/**
+ * Replaces the sidebar until logs are loaded; the start page has the name and log type tabs. It
+ * floats over the page, so the start page drawing runs up to the window edge.
+ */
 export function StartBar() {
   return (
-    <header class="flex h-15 shrink-0 items-center px-5">
+    <header class="fixed top-0 right-0 z-10 flex h-15 items-center px-5">
       <AppControls />
     </header>
   );

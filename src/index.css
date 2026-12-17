@@ -278,60 +278,134 @@
   }
 }
 
-/* The start page's drawing (ui/WelcomeScene.tsx). Faces are shaded by role with light from the
-   left; the server and the printout of the picked log type take the mode colour. */
-.iso-scene {
+/* The start page's drawing (ui/WelcomeScene.tsx). Light comes from the upper left: each material
+   has a top, a lit left face, a right face in shade, an edge and a cavity tone (openings, bezels,
+   insides). Everything stays near white and the shadows soft, so the drawing never draws the eye
+   from the card. The server and the printout of the picked log type take the mode colour. The
+   mask fades the drawing out toward the window's edges, so nothing ends at a hard cut. */
+.iso-scene,
+.iso-steel {
   --iso-top: #fff;
   --iso-left: #eef2f7;
   --iso-right: #dde4ed;
   --iso-edge: #9aa8bb;
   --iso-etch: #c6d0dc;
-  --iso-led: #b3bfcd;
-  --iso-grid: #cdd5e0;
-  --iso-shadow: rgb(15 23 42 / 0.08);
-  --iso-paper: #fff;
-  --iso-paper-edge: #b9c4d2;
-  --iso-band: #f3f6f9;
+  --iso-cavity: #ccd5e0;
+  --iso-led: #a9b5c5;
+}
+/* Racks, bezels and cables: a shade off the white, so parts still read against each other. */
+.iso-graphite {
+  --iso-top: #f8fafc;
+  --iso-left: #e8edf3;
+  --iso-right: #d6dee8;
+  --iso-edge: #9aa8bb;
+  --iso-etch: #c6d0dc;
+  --iso-cavity: #c3cdd9;
+  --iso-led: #a9b5c5;
+}
+.iso-sheet {
+  --iso-top: #fffefb;
+  --iso-left: #f4f2ec;
+  --iso-right: #e5e1d7;
+  --iso-edge: #bcc5d1;
+  --iso-etch: #d6dbe2;
+}
+.iso-scene {
+  --iso-shade: #1e293b;
+  --iso-cast-near: 0.12;
+  --iso-cast-far: 0.02;
+  --iso-contact: 0.06;
+  --iso-seam: #e4e9ef;
+  --iso-perf: #d6dde6;
+  --iso-cable: #a3b0c2;
+  --iso-cable-core: #eef2f7;
+  --iso-paper: #fffefb;
+  --iso-paper-edge: #b9c3d0;
+  --iso-page: #f5f7f9;
+  --iso-band: #f0f3f7;
   --iso-ink: #bcc6d3;
   --iso-ink-faint: #dae0e8;
-  --iso-ink-level: #8e9cb0;
+  --iso-ink-level: #9aa7b8;
   --iso-hole: var(--color-canvas);
-  --iso-pool: #fff;
+  --iso-label: #fffefb;
+  --iso-folder: #fffefb;
+  --iso-folder-edge: #b9c3d0;
+  --iso-screen: #eef2f7;
+  --iso-screen-ink: #b3bfcd;
+  --iso-screen-faint: #d6dde6;
+  --iso-coffee: #b29d86;
   --iso-hot-top: color-mix(in oklab, #fff, var(--iso-accent) 6%);
   --iso-hot-left: color-mix(in oklab, #fff, var(--iso-accent) 12%);
   --iso-hot-right: color-mix(in oklab, #fff, var(--iso-accent) 20%);
   --iso-hot-edge: color-mix(in oklab, #fff, var(--iso-accent) 75%);
   --iso-hot-etch: color-mix(in oklab, #fff, var(--iso-accent) 36%);
+  --iso-hot-cavity: color-mix(in oklab, #fff, var(--iso-accent) 28%);
   --iso-hot-band: color-mix(in oklab, #fff, var(--iso-accent) 9%);
+  --iso-hot-page: color-mix(in oklab, #fff, var(--iso-accent) 4%);
   fill: none;
   stroke-width: 1;
   stroke-linecap: round;
   stroke-linejoin: round;
   opacity: 0.4;
+  mask-image: radial-gradient(ellipse 40% 44% at 50% 51.5%, #000 70%, transparent);
 }
-html.dark .iso-scene {
+html.dark :is(.iso-scene, .iso-steel) {
   --iso-top: #1a2436;
   --iso-left: #131b2a;
   --iso-right: #0e1521;
   --iso-edge: #3a4964;
   --iso-etch: #28344b;
+  --iso-cavity: #0d131e;
   --iso-led: #3d4b66;
-  --iso-grid: #1f2a3c;
-  --iso-shadow: rgb(0 0 0 / 0.35);
+}
+html.dark .iso-graphite {
+  --iso-top: #182133;
+  --iso-left: #121927;
+  --iso-right: #0d131e;
+  --iso-edge: #36445e;
+  --iso-etch: #263147;
+  --iso-cavity: #0b1019;
+  --iso-led: #3d4b66;
+}
+html.dark .iso-sheet {
+  --iso-top: #1e283b;
+  --iso-left: #182133;
+  --iso-right: #131b2a;
+  --iso-edge: #33415a;
+  --iso-etch: #2a364c;
+}
+html.dark .iso-scene {
+  --iso-shade: #000;
+  --iso-cast-near: 0.35;
+  --iso-cast-far: 0.05;
+  --iso-contact: 0.2;
+  --iso-seam: #151c2b;
+  --iso-perf: #1a2232;
+  --iso-cable: #2e3a51;
+  --iso-cable-core: #131b2a;
   --iso-paper: #1b2437;
   --iso-paper-edge: #33415a;
-  --iso-band: #1b2437;
+  --iso-page: #182133;
+  --iso-band: #1f293c;
   --iso-ink: #4a5a76;
   --iso-ink-faint: #2e3a51;
   --iso-ink-level: #64758f;
   --iso-hole: #121a29;
-  --iso-pool: #131c2c;
+  --iso-label: #232d41;
+  --iso-folder: #1e283b;
+  --iso-folder-edge: #33415a;
+  --iso-screen: #1b2437;
+  --iso-screen-ink: #4a5a76;
+  --iso-screen-faint: #2e3a51;
+  --iso-coffee: #2a2119;
   --iso-hot-top: color-mix(in oklab, #1a2436, var(--iso-accent) 14%);
   --iso-hot-left: color-mix(in oklab, #131b2a, var(--iso-accent) 10%);
   --iso-hot-right: color-mix(in oklab, #0e1521, var(--iso-accent) 7%);
   --iso-hot-edge: color-mix(in oklab, #1a2436, var(--iso-accent) 75%);
   --iso-hot-etch: color-mix(in oklab, #1a2436, var(--iso-accent) 38%);
+  --iso-hot-cavity: color-mix(in oklab, #0d131e, var(--iso-accent) 12%);
   --iso-hot-band: color-mix(in oklab, #1b2437, var(--iso-accent) 7%);
+  --iso-hot-page: color-mix(in oklab, #182133, var(--iso-accent) 4%);
 }
 .iso-scene[data-mode="pm2"] {
   --iso-accent: var(--color-blue-500);
@@ -359,10 +433,18 @@ html.dark .iso-scene[data-mode="nginx"] {
   --iso-right: var(--iso-hot-right);
   --iso-edge: var(--iso-hot-edge);
   --iso-etch: var(--iso-hot-etch);
+  --iso-cavity: var(--iso-hot-cavity);
   --iso-led: var(--iso-accent);
   --iso-strip: var(--iso-accent);
   --iso-band: var(--iso-hot-band);
+  --iso-page: var(--iso-hot-page);
   --iso-ink-level: var(--iso-accent);
+}
+/* Parts of another material keep their tones, but their lights still take the mode colour. */
+.iso-scene[data-mode="pm2"] .iso-pm2 :is(.iso-graphite, .iso-steel),
+.iso-scene[data-mode="mongo"] .iso-mongo :is(.iso-graphite, .iso-steel),
+.iso-scene[data-mode="nginx"] .iso-nginx :is(.iso-graphite, .iso-steel) {
+  --iso-led: var(--iso-accent);
 }
 .iso-scene :is(path, rect) {
   transition:
@@ -388,6 +470,13 @@ html.dark .iso-scene[data-mode="nginx"] {
 .iso-etch {
   stroke: var(--iso-etch);
 }
+.iso-cavity {
+  fill: var(--iso-cavity);
+}
+.iso-cavity-line {
+  stroke: var(--iso-cavity);
+  stroke-width: 1.3;
+}
 .iso-strip {
   stroke: var(--iso-strip, var(--iso-etch));
   stroke-width: 1.75;
@@ -403,53 +492,79 @@ html.dark .iso-scene[data-mode="nginx"] {
   fill: var(--iso-top);
   stroke: var(--iso-edge);
 }
+.iso-label {
+  fill: var(--iso-label);
+}
 .iso-folder {
-  fill: var(--iso-paper);
-  stroke: var(--iso-paper-edge);
+  fill: var(--iso-folder);
+  stroke: var(--iso-folder-edge);
+}
+.iso-screen {
+  fill: var(--iso-screen);
+}
+.iso-screen-ink,
+.iso-screen-faint {
+  stroke-width: 1.2;
+}
+.iso-screen-ink {
+  stroke: var(--iso-screen-ink);
+}
+.iso-screen-faint {
+  stroke: var(--iso-screen-faint);
+}
+.iso-cursor {
+  fill: var(--iso-screen-ink);
+  animation: iso-blink 1.1s steps(1, end) infinite;
+}
+.iso-coffee {
+  fill: var(--iso-coffee);
 }
 /* Cables: a tube drawn as an outline with a lighter core. */
 .iso-cable {
-  stroke: var(--iso-edge);
+  stroke: var(--iso-cable);
   stroke-width: 3.4;
 }
 .iso-cable-core {
-  stroke: var(--iso-left);
-  stroke-width: 1.6;
+  stroke: var(--iso-cable-core);
+  stroke-width: 1.2;
 }
 .iso-cable-shadow {
-  stroke: var(--iso-shadow);
+  stroke: var(--iso-shade);
+  stroke-opacity: var(--iso-contact);
   stroke-width: 3.4;
 }
-.iso-grid {
-  fill: var(--iso-grid);
+/* The floor: tile seams and perforated tiles. */
+.iso-seam {
+  stroke: var(--iso-seam);
 }
-.iso-shadow,
+.iso-perf {
+  fill: var(--iso-perf);
+}
+/* Shadows fade along their length; contact rims stack to darken where things meet the floor. */
+.iso-cast-0 {
+  stop-color: var(--iso-shade);
+  stop-opacity: var(--iso-cast-near);
+}
+.iso-cast-1 {
+  stop-color: var(--iso-shade);
+  stop-opacity: var(--iso-cast-far);
+}
+.iso-contact {
+  fill: var(--iso-shade);
+  fill-opacity: var(--iso-contact);
+}
 .iso-paper-shadow {
-  fill: var(--iso-shadow);
-}
-.iso-pool-0 {
-  stop-color: var(--iso-pool);
-}
-.iso-pool-1 {
-  stop-color: var(--iso-pool);
-  stop-opacity: 0;
-}
-.iso-fade-0 {
-  stop-color: #fff;
-}
-.iso-fade-1 {
-  stop-color: #fff;
-  stop-opacity: 0.45;
-}
-.iso-fade-2 {
-  stop-color: #fff;
-  stop-opacity: 0;
+  fill: var(--iso-shade);
+  fill-opacity: var(--iso-contact);
 }
 
 /* Continuous-form paper: sprocket holes in tear-off margins, bands, and log lines in columns. */
 .iso-paper {
   fill: var(--iso-paper);
   stroke: var(--iso-paper-edge);
+}
+.iso-page {
+  fill: var(--iso-page);
 }
 .iso-band {
   fill: var(--iso-band);
@@ -479,6 +594,7 @@ html.dark .iso-scene[data-mode="nginx"] {
   stroke: var(--iso-paper-edge);
   stroke-width: 0.6;
 }
+
 /* Servers beside the card need room to clear it, those below it room to fit on screen. */
 @container (width < 1100px) {
   .iso-wide {
