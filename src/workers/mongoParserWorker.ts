@@ -1,3 +1,4 @@
+import { LineCutter, type LinePiece } from "../utils/lineCutter";
 import { FEED_BYTES, freeChunk } from "../utils/wasmFeed";
 import { compileMongoCoreModule } from "../wasm/loadMongoCore";
 import init, { MongoEngine } from "../wasm/pkg_mongo/mongo_core.js";
@@ -25,17 +26,16 @@ export type MongoWorkerMessage =
       type: "SOURCE_OPEN";
       payload: {
         sourceId: number;
-        /** Upload order; sources are merged in this order, as whole buffers were. */
+        /** Upload order; sources are merged in this order. */
         order: number[];
-        size: number;
-        /** False when `size` is only a hint (gzip trailers); the source is then buffered whole. */
-        exactSize: boolean;
-        /** Where chunk buffers go back to their decoder once copied into shard ranges. */
+        /** Where chunk buffers go back to their decoder once parsed. */
         recycle?: MessagePort | undefined;
       };
     }
-  | { type: "SOURCE_CHUNK"; payload: { sourceId: number; offset: number; buffer: ArrayBuffer } }
-  | { type: "SOURCE_CLOSE"; payload: { sourceId: number; size: number } }
+  /** The source's next bytes. */
+  | { type: "SOURCE_CHUNK"; payload: { sourceId: number; buffer: ArrayBuffer } }
+  /** A log that failed to decode is left out. */
+  | { type: "SOURCE_CLOSE"; payload: { sourceId: number; failed: boolean } }
   | { type: "STREAMS_FINISH"; payload: { filters: MongoFilters } }
   | { type: "REAGGREGATE"; payload: { filters: MongoFilters } }
   /** Answered by a DETAIL with the same id. */
@@ -75,71 +75,38 @@ let isReady = false;
 let currentFilters: MongoFilters = { ...DEFAULT_MONGO_FILTERS };
 
 let shardPool: Worker[] = [];
-let shardsReady = false;
 let epoch = 0;
 
-function poolSize(): number {
-  const hc = globalThis.navigator?.hardwareConcurrency ?? 4;
-  return Math.max(2, Math.min(4, hc));
-}
+const CORES = globalThis.navigator?.hardwareConcurrency ?? 4;
+/** Worker cap for whole files, whose shards read their range themselves. */
+const FILE_SHARD_WORKERS = Math.max(2, Math.min(8, CORES));
+/** Worker cap for streamed logs, which are decoded at the same time. */
+const STREAM_SHARD_WORKERS = Math.max(2, Math.min(4, CORES));
+/** Streamed logs are parsed in shards of this size. */
+const STREAM_SHARD_BYTES = 32 * 1024 * 1024;
+/** Whole files are cut into ranges of up to this size, one per worker where they fit. */
+const FILE_SHARD_BYTES = 100 * 1024 * 1024;
+/** Logs up to this size are parsed here, which is faster than starting the workers. */
+const SMALL_LOG_BYTES = 8 * 1024 * 1024;
 
-/** Worker cap for whole-file shards, which stream their range in 8 MiB reads. */
-const FILE_SHARD_WORKERS = Math.max(2, Math.min(8, globalThis.navigator?.hardwareConcurrency ?? 4));
-
-function shardCountFor(fileSize: number): number {
-  if (fileSize <= 8 * 1024 * 1024) return 1;
-  if (fileSize > 256 * 1024 * 1024) return Math.min(2, poolSize());
-  return poolSize();
-}
-
-function waitShardReady(worker: Worker): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const onMsg = (e: MessageEvent<MongoShardResponse>) => {
-      worker.removeEventListener("message", onMsg);
-      if (e.data.type === "SHARD_ERROR") {
-        reject(new Error(e.data.message));
-        return;
-      }
-      if (e.data.type === "SHARD_READY") resolve();
-    };
-    worker.addEventListener("message", onMsg);
-  });
-}
-
-async function ensureShardPool(n: number): Promise<void> {
-  if (!wasmModule) {
-    wasmModule = await compileMongoCoreModule();
+/** Starts shard workers until there are `count`. They queue what they get while they start. */
+async function growShardPool(count: number): Promise<void> {
+  wasmModule ??= await compileMongoCoreModule();
+  while (shardPool.length < count) {
+    const worker = new MongoShardWorkerCtor();
+    worker.postMessage({ type: "INIT", module: wasmModule } satisfies MongoShardRequest);
+    shardPool.push(worker);
   }
-  if (shardPool.length === n && shardsReady) {
-    return;
-  }
-  for (const w of shardPool) w.terminate();
-  shardPool = [];
-  shardsReady = false;
-
-  const workers: Worker[] = [];
-  for (let i = 0; i < n; i++) workers.push(new MongoShardWorkerCtor());
-  await Promise.all(
-    workers.map(async (w) => {
-      const readyPromise = waitShardReady(w);
-      w.postMessage({ type: "INIT", module: wasmModule! } satisfies MongoShardRequest);
-      await readyPromise;
-    }),
-  );
-  shardPool = workers;
-  shardsReady = true;
 }
 
 function terminateShardPool() {
   for (const w of shardPool) w.terminate();
   shardPool = [];
-  shardsReady = false;
 }
 
 function runShardParsed(
   worker: Worker,
-  req: Extract<MongoShardRequest, { type: "PARSE_SHARD" | "PARSE_SHARD_BUFFER" }>,
-  transfer?: Transferable[],
+  req: Extract<MongoShardRequest, { type: "PARSE_SHARD" }>,
 ): Promise<MongoShardParsed> {
   return new Promise((resolve, reject) => {
     const onMsg = (e: MessageEvent<MongoShardResponse>) => {
@@ -153,11 +120,7 @@ function runShardParsed(
       resolve(data);
     };
     worker.addEventListener("message", onMsg);
-    if (transfer && transfer.length > 0) {
-      worker.postMessage(req, transfer);
-    } else {
-      worker.postMessage(req);
-    }
+    worker.postMessage(req);
   });
 }
 
@@ -274,55 +237,13 @@ async function streamParseFile(
   eng.end_shard();
 }
 
-function streamParseBuffer(
-  buffer: ArrayBuffer,
-  bytesOffset: number,
-  totalAllBytes: number,
-  eng: MongoEngine,
-) {
-  const bytes = new Uint8Array(buffer);
-  const CHUNK_SIZE = 16 * 1024 * 1024;
-  let offset = 0;
-  let lastProgressTime = 0;
-
-  while (offset < bytes.length) {
-    if (isCancelled) return;
-    const take = Math.min(CHUNK_SIZE, bytes.length - offset);
-    feed(eng, bytes.subarray(offset, offset + take));
-    offset += take;
-    const currentTotalBytes = bytesOffset + offset;
-
-    const now = performance.now();
-    if (now - lastProgressTime > 100 || offset >= bytes.length) {
-      lastProgressTime = now;
-      const percent = Math.min(95, Math.round((currentTotalBytes / totalAllBytes) * 95));
-      self.postMessage({
-        type: "PROGRESS",
-        payload: {
-          stage: "parsing",
-          processed: currentTotalBytes,
-          total: totalAllBytes,
-          percent,
-        },
-      } satisfies MongoWorkerResponse);
-    }
-  }
-
-  eng.end_shard();
-}
-
-function mongoShardPlan(fileSize: number, poolCount: number): { start: number; end: number }[] {
-  const MAX_SHARD = 100 * 1024 * 1024;
-  const n = Math.max(poolCount, Math.ceil(fileSize / MAX_SHARD));
-  const chunk = Math.ceil(fileSize / n);
-  const ranges: { start: number; end: number }[] = [];
-  for (let i = 0; i < n; i++) {
-    const start = i * chunk;
-    const end = Math.min(fileSize, (i + 1) * chunk);
-    if (start >= fileSize) break;
-    ranges.push({ start, end });
-  }
-  return ranges;
+function mongoShardPlan(fileSize: number): { start: number; end: number }[] {
+  const count = Math.max(Math.min(4, CORES), Math.ceil(fileSize / FILE_SHARD_BYTES));
+  const bytes = Math.ceil(fileSize / count);
+  return Array.from({ length: count }, (_, i) => ({
+    start: i * bytes,
+    end: Math.min(fileSize, (i + 1) * bytes),
+  }));
 }
 
 async function parseFileSharded(
@@ -331,16 +252,13 @@ async function parseFileSharded(
   bytesOffset: number,
   totalAllBytes: number,
 ) {
-  const n = shardCountFor(file.size);
-  if (n === 1) {
+  if (file.size <= SMALL_LOG_BYTES) {
     await streamParseFile(file, eng, bytesOffset, totalAllBytes);
     return;
   }
 
-  // Ranges keep the established plan (boundaries change grouped patterns); workers
-  // stream their range in small reads, so every range can get its own worker.
-  const ranges = mongoShardPlan(file.size, n);
-  await ensureShardPool(Math.min(ranges.length, FILE_SHARD_WORKERS));
+  const ranges = mongoShardPlan(file.size);
+  await growShardPool(Math.min(ranges.length, FILE_SHARD_WORKERS));
   epoch++;
   const ep = epoch;
 
@@ -387,242 +305,160 @@ async function parseFileSharded(
   }
 }
 
-type StreamRange = {
-  index: number;
-  start: number;
-  end: number;
-  readStart: number;
-  readEnd: number;
-  bytes: Uint8Array | null;
-  filled: number;
-};
-
 type StreamSource = {
   order: number[];
-  size: number;
-  exactSize: boolean;
   recycle: MessagePort | undefined;
-  /** Whole source for buffered and single-shard sources. */
-  whole: Uint8Array | null;
-  parts: { offset: number; bytes: Uint8Array }[];
-  /** Shard plan for large exact-size sources, filled as chunks arrive. */
-  ranges: StreamRange[];
-  results: Promise<MongoShardParsed>[];
+  cutter: LineCutter;
+  /** Lines that no shard has yet: all of them in a small log. */
+  pieces: LinePiece[];
+  pieceBytes: number;
+  /** The shard that gets the next lines. */
+  open: { id: number; worker: Worker; bytes: number } | undefined;
+  /** The encoded shards, in log order. */
+  shards: Promise<ArrayBuffer>[];
 };
 
 /**
- * Streamed import. Each source keeps the shard plan it would get as a whole buffer, so
- * merged results match; a range is parsed as soon as its bytes (plus the line lookahead)
- * have arrived instead of after the whole archive is decoded.
+ * A streamed import. The lines of a chunk are parsed as soon as it arrives, while the next
+ * ones are still decoded. Only the order of the shards matters, not where they are cut.
  */
-let streamSession: {
-  epoch: number;
+type StreamSession = {
   engine: MongoEngine;
   sources: Map<number, StreamSource>;
-  queue: {
-    range: StreamRange;
-    source: StreamSource;
-    resolve: (r: MongoShardParsed) => void;
-    reject: (e: Error) => void;
-  }[];
-  idle: Worker[];
-  poolStarted: boolean;
-} | null = null;
+  /** Shards that are not parsed yet, by id. */
+  running: Map<number, PromiseWithResolvers<ArrayBuffer> & { source: StreamSource }>;
+  shardCount: number;
+};
+let streamSession: StreamSession | null = null;
 let streamFailure: string | null = null;
-const STREAM_LINE_EXTEND = 256 * 1024;
-const STREAM_POOL = 2;
 
-function pumpStreamQueue() {
-  const session = streamSession;
-  if (!session) return;
-  while (session.idle.length > 0 && session.queue.length > 0) {
-    const worker = session.idle.pop()!;
-    const job = session.queue.shift()!;
-    const { range, source } = job;
-    // SAFETY: range bytes are allocated with `new Uint8Array(length)`, so not shared memory.
-    const buf = range.bytes!.buffer as ArrayBuffer;
-    range.bytes = null;
-    runShardParsed(
-      worker,
-      {
-        type: "PARSE_SHARD_BUFFER",
-        epoch: session.epoch,
-        buf,
-        start: range.start,
-        end: range.end,
-        shardIndex: range.index,
-        totalSize: source.size,
-      },
-      [buf],
-    ).then(
-      (parsed) => {
-        job.resolve(parsed);
-        session.idle.push(worker);
-        pumpStreamQueue();
-      },
-      (error: Error) => {
-        job.reject(error);
-        session.idle.push(worker);
-        pumpStreamQueue();
-      },
+function openShard(session: StreamSession, source: StreamSource) {
+  const id = session.shardCount++;
+  const worker = shardPool[id % shardPool.length]!;
+  worker.onmessage = ({ data }: MessageEvent<MongoShardResponse>) => {
+    if (data.type === "FED") {
+      session.running.get(data.shardId)?.source.recycle?.postMessage(data.buffer, [data.buffer]);
+    } else if (data.type === "SHARD_PARSED") {
+      session.running.get(data.shardIndex)?.resolve(data.wire);
+      session.running.delete(data.shardIndex);
+    } else {
+      for (const shard of session.running.values()) shard.reject(new Error(data.message));
+    }
+  };
+  const result = Promise.withResolvers<ArrayBuffer>();
+  // A failed shard is reported when it is awaited.
+  result.promise.catch(() => {});
+  session.running.set(id, { ...result, source });
+  source.shards.push(result.promise);
+  return (source.open = { id, worker, bytes: 0 });
+}
+
+function endShard(source: StreamSource) {
+  const shard = source.open;
+  source.open = undefined;
+  shard?.worker.postMessage({ type: "END", shardId: shard.id } satisfies MongoShardRequest);
+}
+
+async function addLines(session: StreamSession, source: StreamSource, pieces: LinePiece[]) {
+  source.pieces.push(...pieces);
+  for (const { start, end } of pieces) source.pieceBytes += end - start;
+  if (source.shards.length === 0 && source.pieceBytes <= SMALL_LOG_BYTES) return;
+  await growShardPool(STREAM_SHARD_WORKERS);
+  for (const piece of source.pieces) {
+    const shard = source.open ?? openShard(session, source);
+    shard.bytes += piece.end - piece.start;
+    const recycle = source.recycle !== undefined;
+    shard.worker.postMessage(
+      { type: "FEED", shardId: shard.id, piece, recycle } satisfies MongoShardRequest,
+      [piece.buffer],
     );
+    if (shard.bytes >= STREAM_SHARD_BYTES) endShard(source);
   }
-}
-
-function dispatchRange(source: StreamSource, range: StreamRange) {
-  source.results[range.index] = new Promise((resolve, reject) => {
-    streamSession!.queue.push({ range, source, resolve, reject });
-  });
-  pumpStreamQueue();
-}
-
-function planStreamRanges(source: StreamSource) {
-  source.ranges = mongoShardPlan(source.size, shardCountFor(source.size)).map((r, index) => ({
-    index,
-    start: r.start,
-    end: r.end,
-    // The byte before tells whether a line starts exactly at `start`.
-    readStart: Math.max(0, r.start - 1),
-    readEnd: Math.min(source.size, r.end + STREAM_LINE_EXTEND),
-    bytes: null,
-    filled: 0,
-  }));
-}
-
-function addRangeBytes(source: StreamSource, offset: number, bytes: Uint8Array) {
-  const chunkEnd = offset + bytes.length;
-  for (const range of source.ranges) {
-    if (range.filled === range.readEnd - range.readStart && range.bytes === null) continue;
-    const from = Math.max(offset, range.readStart);
-    const to = Math.min(chunkEnd, range.readEnd);
-    if (from >= to) continue;
-    range.bytes ??= new Uint8Array(range.readEnd - range.readStart);
-    range.bytes.set(bytes.subarray(from - offset, to - offset), from - range.readStart);
-    range.filled += to - from;
-    if (range.filled === range.readEnd - range.readStart) dispatchRange(source, range);
-  }
-}
-
-async function startStreamPool(session: NonNullable<typeof streamSession>) {
-  if (session.poolStarted) return;
-  session.poolStarted = true;
-  await ensureShardPool(STREAM_POOL);
-  session.idle.push(...shardPool);
-}
-
-async function startMongoStreams() {
-  isCancelled = false;
-  streamFailure = null;
-  const engine = await newEngine();
-  terminateShardPool();
-  epoch++;
-  streamSession = { epoch, engine, sources: new Map(), queue: [], idle: [], poolStarted: false };
+  source.pieces = [];
+  source.pieceBytes = 0;
 }
 
 async function handleStreamMessage(msg: StreamMessage): Promise<void> {
   if (msg.type === "STREAMS_START") {
-    await startMongoStreams();
+    isCancelled = false;
+    streamFailure = null;
+    const engine = await newEngine();
+    terminateShardPool();
+    epoch++;
+    streamSession = { engine, sources: new Map(), running: new Map(), shardCount: 0 };
     return;
   }
   const session = streamSession;
   if (!session) {
     // Report the failure that closed the session instead of leaving the import waiting.
-    if (msg.type === "STREAMS_FINISH")
+    if (msg.type === "STREAMS_FINISH" && !isCancelled)
       throw new Error(streamFailure ?? "No streamed import is open");
     return;
   }
   if (msg.type === "SOURCE_OPEN") {
-    const { sourceId, order, size, exactSize, recycle } = msg.payload;
-    const source: StreamSource = {
+    const { sourceId, order, recycle } = msg.payload;
+    session.sources.set(sourceId, {
       order,
-      size,
-      exactSize,
       recycle,
-      whole: null,
-      parts: [],
-      ranges: [],
-      results: [],
-    };
-    if (exactSize && shardCountFor(size) > 1) {
-      await startStreamPool(session);
-      planStreamRanges(source);
-    }
-    session.sources.set(sourceId, source);
+      cutter: new LineCutter(),
+      pieces: [],
+      pieceBytes: 0,
+      open: undefined,
+      shards: [],
+    });
     return;
   }
   if (msg.type === "SOURCE_CHUNK") {
     const source = session.sources.get(msg.payload.sourceId);
-    if (!source) return;
-    const bytes = new Uint8Array(msg.payload.buffer);
-    if (source.ranges.length > 0) {
-      addRangeBytes(source, msg.payload.offset, bytes);
-      source.recycle?.postMessage(msg.payload.buffer, [msg.payload.buffer]);
-    } else source.parts.push({ offset: msg.payload.offset, bytes });
+    if (source) await addLines(session, source, source.cutter.push(msg.payload.buffer));
     return;
   }
   if (msg.type === "SOURCE_CLOSE") {
     const source = session.sources.get(msg.payload.sourceId);
     if (!source) return;
-    const size = msg.payload.size;
-    source.recycle?.close();
-    if (source.ranges.length > 0) {
-      if (size !== source.size) throw new Error("MongoDB log size changed while decoding");
-      return;
-    }
-    // Buffered source: assemble it, then plan exactly as a whole buffer would be.
-    const whole =
-      source.parts.length === 1 && source.parts[0]!.bytes.length === size
-        ? source.parts[0]!.bytes
-        : new Uint8Array(size);
-    if (whole !== source.parts[0]?.bytes) {
-      for (const part of source.parts) whole.set(part.bytes, part.offset);
-    }
-    source.parts = [];
-    source.size = size;
-    if (shardCountFor(size) === 1) {
-      source.whole = whole;
-      return;
-    }
-    await startStreamPool(session);
-    planStreamRanges(source);
-    addRangeBytes(source, 0, whole);
+    if (msg.payload.failed) session.sources.delete(msg.payload.sourceId);
+    else await addLines(session, source, source.cutter.finish());
+    endShard(source);
+    if (session.sources.size === 0) streamFailure = "The MongoDB log could not be read";
     return;
   }
-  if (msg.type === "STREAMS_FINISH") {
-    const t0 = performance.now();
-    currentFilters = msg.payload.filters;
-    const eng = session.engine;
-    const sources = [...session.sources.values()].sort((a, b) => {
-      for (let i = 0; i < Math.min(a.order.length, b.order.length); i++) {
-        if (a.order[i] !== b.order[i]) return a.order[i]! - b.order[i]!;
-      }
-      return a.order.length - b.order.length;
-    });
-    const totalBytes = sources.reduce((sum, source) => sum + source.size, 0);
-    let bytesSoFar = 0;
-    for (const source of sources) {
-      if (source.whole) {
-        // SAFETY: whole sources are transferred ArrayBuffers or `new Uint8Array(size)` copies.
-        streamParseBuffer(source.whole.buffer as ArrayBuffer, bytesSoFar, totalBytes, eng);
-        source.whole = null;
-      } else {
-        const results = await Promise.all(source.results);
-        if (isCancelled || session !== streamSession) return;
-        for (const res of results) eng.merge_shard_bytes(new Uint8Array(res.wire));
-      }
-      bytesSoFar += source.size;
+  const t0 = performance.now();
+  currentFilters = msg.payload.filters;
+  const eng = session.engine;
+  if (session.sources.size === 0 && streamFailure) throw new Error(streamFailure);
+  const sources = [...session.sources.values()].sort((a, b) => {
+    for (let i = 0; i < Math.min(a.order.length, b.order.length); i++) {
+      if (a.order[i] !== b.order[i]) return a.order[i]! - b.order[i]!;
     }
-    streamSession = null;
-    terminateShardPool();
-    if (isCancelled) return;
-    commitEngine(eng);
-    const result = runReaggregate(eng, currentFilters);
-    self.postMessage({ type: "RESULT", payload: result } satisfies MongoWorkerResponse);
-    self.postMessage({
-      type: "PERF",
-      payload: { kind: "parse", totalMs: Math.round(performance.now() - t0) },
-    } satisfies MongoWorkerResponse);
+    return a.order.length - b.order.length;
+  });
+  for (const source of sources) {
+    for (const { buffer, start, end } of source.pieces) {
+      feed(eng, new Uint8Array(buffer, start, end - start));
+    }
+    if (source.pieces.length > 0) eng.end_shard();
+    for (const shard of source.shards) {
+      const wire = await shard;
+      if (session !== streamSession) return;
+      eng.merge_shard_bytes(new Uint8Array(wire));
+    }
   }
+  streamSession = null;
+  terminateShardPool();
+  commitEngine(eng);
+  const result = runReaggregate(eng, currentFilters);
+  self.postMessage({ type: "RESULT", payload: result } satisfies MongoWorkerResponse);
+  self.postMessage({
+    type: "PERF",
+    payload: { kind: "parse", totalMs: Math.round(performance.now() - t0) },
+  } satisfies MongoWorkerResponse);
+}
+
+/** Drops a streamed import, so the messages that wait for its shards go on. */
+function dropStreams() {
+  const session = streamSession;
+  streamSession = null;
+  session?.running.forEach((shard) => shard.resolve(new ArrayBuffer(0)));
 }
 
 type StreamMessage = Extract<
@@ -672,6 +508,7 @@ async function handleMessage(msg: Exclude<MongoWorkerMessage, StreamMessage>): P
   if (msg.type === "CANCEL") {
     isCancelled = true;
     epoch++;
+    dropStreams();
     terminateShardPool();
     return;
   }

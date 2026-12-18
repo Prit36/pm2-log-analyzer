@@ -357,6 +357,11 @@ impl Engine {
         start
     }
 
+    /// The samples of unread lines, which the caller may keep in log order.
+    pub fn unread_samples(&mut self) -> &mut Vec<String> {
+        &mut self.diagnostics.unmatched_sample
+    }
+
     pub fn end_source(&mut self) {
         if !self.carry.is_empty() {
             let line = std::mem::take(&mut self.carry);

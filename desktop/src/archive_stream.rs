@@ -156,72 +156,79 @@ fn run(
             Err(error) => return failed(path, error.to_string()),
         };
 
-        // `par_bridge` finishes jobs out of order; the entry's archive position, then
-        // the job index, restore archive order, which cron pairing and unmatched
-        // samples rely on even when nested archives decode first.
-        let mut outcomes: Vec<_> = jobs_rx
-            .into_iter()
-            .enumerate()
-            .par_bridge()
-            .map(|(index, (order, job))| ((order, index), match job {
-                Job::Nginx(mut bytes) => {
-                    let mut shards = LogShards::default();
-                    if !bytes.is_empty() && !progress.nginx.is_some_and(|context| !context.current()) {
-                        let mut engine = nginx_core::Engine::new();
-                        engine.feed_slice(&bytes);
-                        engine.end_source();
-                        shards.nginx.push(engine);
-                    }
-                    bytes.clear();
-                    if bytes.capacity() > CHUNK_SIZE {
-                        bytes = Vec::with_capacity(CHUNK_SIZE);
-                    }
-                    let _ = free_tx.send(bytes);
-                    Parsed::Shards(shards)
+        let parse = |job| match job {
+            Job::Nginx(mut bytes) => {
+                let mut shards = LogShards::default();
+                if !bytes.is_empty() && !progress.nginx.is_some_and(|context| !context.current()) {
+                    let mut engine = nginx_core::Engine::new();
+                    engine.feed_slice(&bytes);
+                    engine.end_source();
+                    shards.nginx.push(engine);
                 }
-                Job::Pm2(mut bytes) => {
-                    let mut shards = LogShards::default();
-                    if bytes.is_empty() {
-                        // An exact chunk boundary can leave the producer holding
-                        // an empty recycled buffer at the end of an entry.
-                    } else {
-                        let mut engine = pm2_core::Pm2Engine::new();
-                        let len = bytes.len() as f64;
-                        engine.parse_shard(&bytes, 0.0, len, len);
-                        shards.pm2_partials.push(engine.reaggregate_decoded(
-                            options.mode,
-                            options.status,
-                            options.min_ms,
-                            options.date_filter.as_bytes(),
-                            true,
-                        ));
-                        shards.pm2.push(engine);
-                    }
-                    bytes.clear();
-                    if bytes.capacity() > CHUNK_SIZE {
-                        bytes = Vec::with_capacity(CHUNK_SIZE);
-                    }
-                    // There are exactly BUFFER_COUNT buffers, so returning one
-                    // cannot fill the pool while another is still outstanding.
-                    let _ = free_tx.send(bytes);
-                    Parsed::Shards(shards)
+                bytes.clear();
+                if bytes.capacity() > CHUNK_SIZE {
+                    bytes = Vec::with_capacity(CHUNK_SIZE);
                 }
-                Job::Nested(name, path, bytes, content) => Parsed::Nested(pipeline_archive_bytes(
-                    &name,
-                    &path,
-                    Cow::Owned(bytes),
-                    &content,
-                    depth + 1,
-                    options,
-                    progress,
-                    cpus,
-                )),
-                Job::Mongo(chunks, size) => Parsed::Shards(LogShards {
-                    mongo: parse_mongo_stream(chunks, size, cpus, &free_tx),
-                    ..LogShards::default()
-                }),
-            }))
-            .collect();
+                let _ = free_tx.send(bytes);
+                Parsed::Shards(shards)
+            }
+            Job::Pm2(mut bytes) => {
+                let mut shards = LogShards::default();
+                if bytes.is_empty() {
+                    // An exact chunk boundary can leave the producer holding
+                    // an empty recycled buffer at the end of an entry.
+                } else {
+                    let mut engine = pm2_core::Pm2Engine::new();
+                    let len = bytes.len() as f64;
+                    engine.parse_shard(&bytes, 0.0, len, len);
+                    shards.pm2_partials.push(engine.reaggregate_decoded(
+                        options.mode,
+                        options.status,
+                        options.min_ms,
+                        options.date_filter.as_bytes(),
+                        true,
+                    ));
+                    shards.pm2.push(engine);
+                }
+                bytes.clear();
+                if bytes.capacity() > CHUNK_SIZE {
+                    bytes = Vec::with_capacity(CHUNK_SIZE);
+                }
+                // There are exactly BUFFER_COUNT buffers, so returning one
+                // cannot fill the pool while another is still outstanding.
+                let _ = free_tx.send(bytes);
+                Parsed::Shards(shards)
+            }
+            Job::Nested(name, path, bytes, content) => Parsed::Nested(pipeline_archive_bytes(
+                &name,
+                &path,
+                Cow::Owned(bytes),
+                &content,
+                depth + 1,
+                options,
+                progress,
+                cpus,
+            )),
+            Job::Mongo(chunks, size) => Parsed::Shards(LogShards {
+                mongo: parse_mongo_stream(chunks, size, cpus, &free_tx),
+                ..LogShards::default()
+            }),
+        };
+
+        let outcomes = Mutex::new(Vec::new());
+        let run = |index, order, job| {
+            let parsed = parse(job);
+            outcomes.lock().unwrap().push(((order, index), parsed));
+        };
+        let queue = Arc::new(JobQueue {
+            jobs: Mutex::new(jobs_rx.into_iter().enumerate()),
+            waiting: Mutex::new(0),
+        });
+        rayon::scope(|scope| take_jobs(scope, &queue, &run));
+        // Jobs finish out of order; the entry's archive position, then the job index,
+        // restore archive order, which cron pairing and unmatched samples rely on even
+        // when nested archives decode first.
+        let mut outcomes = outcomes.into_inner().unwrap();
         outcomes.sort_unstable_by_key(|(key, _)| *key);
         let mut files = match producer.join() {
             Ok(Ok(files)) => files,
@@ -243,6 +250,42 @@ fn run(
         }
         outcome
     })
+}
+
+/// The jobs of one archive, in the order its decoder sends them.
+struct JobQueue {
+    jobs: Mutex<std::iter::Enumerate<std::sync::mpsc::IntoIter<(usize, Job)>>>,
+    /// Threads that wait for the next job.
+    waiting: Mutex<usize>,
+}
+
+/// Threads that may wait for one archive's next job. Others are left to the logs inside
+/// nested archives, which are parsed while the archive still decodes.
+const WAITING_THREADS: usize = 2;
+
+/// Run jobs until the decoder is done or enough other threads wait for it.
+fn take_jobs<'s>(
+    scope: &rayon::Scope<'s>,
+    queue: &Arc<JobQueue>,
+    run: &'s (impl Fn(usize, usize, Job) + Sync),
+) {
+    loop {
+        let mut waiting = queue.waiting.lock().unwrap();
+        if *waiting == WAITING_THREADS {
+            return;
+        }
+        *waiting += 1;
+        drop(waiting);
+        let next = queue.jobs.lock().unwrap().next();
+        *queue.waiting.lock().unwrap() -= 1;
+        let Some((index, (order, job))) = next else {
+            return;
+        };
+        // Another thread waits for the next job while this one runs.
+        let queue = queue.clone();
+        scope.spawn(move |scope| take_jobs(scope, &queue, run));
+        run(index, order, job);
+    }
 }
 
 /// Keep the original logical shard boundaries: a Mongo query-hash fingerprint

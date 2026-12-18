@@ -228,35 +228,29 @@ export function startMongoStreams(): void {
   getOrCreateMongoWorker().postMessage({ type: "STREAMS_START" } satisfies MongoWorkerMessage);
 }
 
-/** `exactSize` is false when `size` is only a hint, as with gzip trailers. */
-export function openMongoSource(
-  sourceId: number,
-  order: number[],
-  size: number,
-  exactSize: boolean,
-  recycle?: MessagePort,
-): void {
+export function openMongoSource(sourceId: number, order: number[], recycle?: MessagePort): void {
   getOrCreateMongoWorker().postMessage(
     {
       type: "SOURCE_OPEN",
-      payload: { sourceId, order, size, exactSize, recycle },
+      payload: { sourceId, order, recycle },
     } satisfies MongoWorkerMessage,
     recycle ? [recycle] : [],
   );
 }
 
-/** Transfers `buffer`, which holds the source's bytes from offset `offset`. */
-export function pushMongoChunk(sourceId: number, offset: number, buffer: ArrayBuffer): void {
+/** Transfers `buffer`, which holds the source's next bytes. */
+export function pushMongoChunk(sourceId: number, buffer: ArrayBuffer): void {
   getOrCreateMongoWorker().postMessage(
-    { type: "SOURCE_CHUNK", payload: { sourceId, offset, buffer } } satisfies MongoWorkerMessage,
+    { type: "SOURCE_CHUNK", payload: { sourceId, buffer } } satisfies MongoWorkerMessage,
     [buffer],
   );
 }
 
-export function closeMongoSource(sourceId: number, size: number): void {
+/** A log that `failed` to decode is left out of the result. */
+export function closeMongoSource(sourceId: number, failed = false): void {
   getOrCreateMongoWorker().postMessage({
     type: "SOURCE_CLOSE",
-    payload: { sourceId, size },
+    payload: { sourceId, failed },
   } satisfies MongoWorkerMessage);
 }
 

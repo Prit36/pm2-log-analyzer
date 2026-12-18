@@ -922,10 +922,9 @@ async function importLogFiles(
   };
   const streamMongoBuffer = (log: AcceptedLog, buffer: ArrayBuffer) => {
     const id = acceptMongo(log);
-    const size = buffer.byteLength;
-    openMongoSource(id, log.order, size, true);
-    pushMongoChunk(id, 0, buffer);
-    closeMongoSource(id, size);
+    openMongoSource(id, log.order);
+    pushMongoChunk(id, buffer);
+    closeMongoSource(id);
   };
   // Streamed Nginx logs: chunks go to the parser while they decode. Every Nginx log of
   // the import joins one session, published once no task can add another.
@@ -1225,7 +1224,7 @@ async function importLogFiles(
         const route = routes.get(entryId);
         routes.delete(entryId);
         if (route?.kind === "pm2") closePm2Stream(route.id);
-        else if (route?.kind === "mongo") closeMongoSource(route.id, size);
+        else if (route?.kind === "mongo") closeMongoSource(route.id, size < 0);
         else if (route?.kind === "nginx") endNginx(route.id);
       };
       const archiveFile = task.file;
@@ -1285,12 +1284,12 @@ async function importLogFiles(
           if (entry.category === "pm2") {
             const spread = entry.size >= PM2_SPREAD_BYTES;
             openPm2Stream(id, order, 0, entry.size, entry.size, entry.size, spread);
-          } else if (entry.category === "mongo") openMongoSource(id, order, entry.size, true);
+          } else if (entry.category === "mongo") openMongoSource(id, order);
         },
         chunk: (entryId, offset, buffer) => {
           const route = routes.get(entryId);
           if (route?.kind === "pm2") pushPm2Chunk(route.id, offset, buffer);
-          else if (route?.kind === "mongo") pushMongoChunk(route.id, offset, buffer);
+          else if (route?.kind === "mongo") pushMongoChunk(route.id, buffer);
           else if (route?.kind === "nginx") pushNginxChunk(route.id, buffer);
         },
         end: (entryId, size) => {
@@ -1369,8 +1368,7 @@ async function importLogFiles(
         const res = e.data;
         if (res.type === "ENTRY_CHUNK" && res.payload.id === task.id) {
           if (route?.kind === "pm2") pushPm2Chunk(route.id, res.payload.offset, res.payload.buffer);
-          else if (route?.kind === "mongo")
-            pushMongoChunk(route.id, res.payload.offset, res.payload.buffer);
+          else if (route?.kind === "mongo") pushMongoChunk(route.id, res.payload.buffer);
           else if (route?.kind === "nginx") pushNginxChunk(route.id, res.payload.buffer);
         } else if (res.type === "ENTRY_BEGIN" && res.payload.id === task.id) {
           const p = res.payload;
@@ -1387,8 +1385,7 @@ async function importLogFiles(
             const spread = p.size >= PM2_SPREAD_BYTES;
             // The Nginx parser keeps no window pool, so its route returns no buffers.
             if (p.category === "nginx") p.recycle?.close();
-            else if (p.category === "mongo")
-              openMongoSource(id, order, p.size, exactSize, p.recycle);
+            else if (p.category === "mongo") openMongoSource(id, order, p.recycle);
             else if (exactSize) {
               openPm2Stream(id, order, 0, p.size, p.size, p.size, spread, p.recycle);
             } else openPm2Stream(id, order, 0, UNBOUNDED, UNBOUNDED, p.size, spread, p.recycle);
@@ -1401,7 +1398,7 @@ async function importLogFiles(
           if (route) route.log.size = res.payload.size;
           decodedBytes += res.payload.size;
           if (route?.kind === "pm2") closePm2Stream(route.id);
-          else if (route?.kind === "mongo") closeMongoSource(route.id, res.payload.size);
+          else if (route?.kind === "mongo") closeMongoSource(route.id);
           else if (route?.kind === "nginx") endNginx(route.id);
           resolve();
         } else if (res.type === "ENTRY_RESULT" && res.payload.id === task.id) {
@@ -1427,7 +1424,7 @@ async function importLogFiles(
           runningTasks.delete(task.id);
           unread.push(task.cleanName);
           if (route?.kind === "pm2") closePm2Stream(route.id);
-          else if (route?.kind === "mongo") closeMongoSource(route.id, -1);
+          else if (route?.kind === "mongo") closeMongoSource(route.id, true);
           else if (route?.kind === "nginx") endNginx(route.id);
           resolve();
         }

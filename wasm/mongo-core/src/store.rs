@@ -236,7 +236,7 @@ impl Engine {
     /// A fresh engine with the rows pre-sized.
     pub fn new() -> Self {
         let mut engine = Self::default();
-        engine.rows.reserve(16_384);
+        engine.rows.reserve(1024);
         engine
     }
 

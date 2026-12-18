@@ -254,12 +254,16 @@ pub fn zip_entry_head(zip_bytes: &[u8], entry: &ZipEntryMeta) -> Vec<u8> {
     let mut head = Vec::new();
     match entry.compression_method {
         0 => head.extend_from_slice(&raw_slice[..raw_slice.len().min(4096)]),
-        8 => {
-            // A damaged entry is reported when it is extracted.
-            let _ = flate2::read::DeflateDecoder::new(raw_slice).take(4096).read_to_end(&mut head);
-        }
+        8 => head = deflate_head(raw_slice),
         _ => {}
     }
+    head
+}
+
+/// The first bytes of a raw deflate stream. Damage is reported when all of it is decoded.
+pub fn deflate_head(data: &[u8]) -> Vec<u8> {
+    let mut head = Vec::new();
+    let _ = flate2::read::DeflateDecoder::new(data).take(4096).read_to_end(&mut head);
     head
 }
 
@@ -294,7 +298,7 @@ fn has_later_member(gz_bytes: &[u8]) -> bool {
 }
 
 /// The raw deflate stream between a GZIP member's header and its 8-byte trailer.
-fn gzip_deflate_body(gz_bytes: &[u8]) -> Option<&[u8]> {
+pub fn gzip_deflate_body(gz_bytes: &[u8]) -> Option<&[u8]> {
     if gz_bytes.len() < 18 || gz_bytes[..3] != [0x1f, 0x8b, 8] {
         return None;
     }

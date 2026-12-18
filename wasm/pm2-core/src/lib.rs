@@ -56,6 +56,21 @@ impl Pm2Engine {
             .reaggregate_decoded(normalize_mode, status_family, min_ms, date_filter, need_summary)
     }
 
+    /// See [`Engine::begin_lines`].
+    pub fn begin_lines(&mut self, bytes: usize) {
+        self.inner.begin_lines(bytes);
+    }
+
+    /// See [`Engine::parse_lines`].
+    pub fn parse_lines(&mut self, lines: &[u8]) -> (Vec<CronEv>, Vec<Vec<u8>>) {
+        self.inner.parse_lines(lines)
+    }
+
+    /// See [`Engine::set_ordered`].
+    pub fn set_ordered(&mut self, cron_events: Vec<CronEv>, unmatched_sample: Vec<Vec<u8>>) {
+        self.inner.set_ordered(cron_events, unmatched_sample);
+    }
+
     /// See [`Engine::endpoint_timeline`].
     pub fn endpoint_timeline_buckets(
         &mut self,

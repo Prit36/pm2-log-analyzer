@@ -1,3 +1,4 @@
+import type { LinePiece } from "../utils/lineCutter";
 import { FEED_BYTES, freeChunk } from "../utils/wasmFeed";
 import init, { NginxEngine } from "../wasm/pkg_nginx/nginx_core.js";
 
@@ -11,13 +12,11 @@ export type NginxShardRequest =
   /** Starts a streamed import: later FEED pieces go into one pending engine. */
   | { type: "BEGIN"; id: number; epoch: number }
   /** Whole lines, `[start, end)` of each buffer. Sends no reply; END reports failures. */
-  | { type: "FEED"; epoch: number; pieces: NginxStreamPiece[] }
+  | { type: "FEED"; epoch: number; pieces: LinePiece[] }
   | { type: "END"; id: number; epoch: number }
   | { type: "PARTIAL"; id: number; filters: string; pending: boolean }
   | { type: "COMMIT" | "ROLLBACK" | "CLEAR"; id: number }
   | { type: "CANCEL"; epoch: number };
-
-export type NginxStreamPiece = { buffer: ArrayBuffer; start: number; end: number };
 
 export type NginxShardResponse =
   | { type: "OK"; id: number }

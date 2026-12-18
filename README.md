@@ -18,7 +18,7 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
 2. **Native Desktop Application (Windows, Rust + WebView2)**:
    - One executable: a Win32 window (`desktop/src/shell.rs`) that shows the UI in the system WebView2 runtime and runs the native Rust cores. No app framework.
    - Memory-mapped file I/O (`mmap`) with Rayon multi-threading (up to 16 CPU shards).
-   - High-throughput entry decompression: large GZIP members and ZIP entries inflate on all cores (`par_inflate.rs`, rapidgzip-style block search with 32 KiB window markers, CRC-32 verified, libdeflate fallback), smaller ones via `libdeflater`, plus streaming raw-deflate iterators.
+   - High-throughput entry decompression: large GZIP members and ZIP entries inflate on all cores (`par_inflate.rs`, rapidgzip-style block search with 32 KiB window markers, CRC-32 verified, libdeflate fallback) and are parsed on the same threads as they decode (`chunk_logs.rs`), so a decoded log is never whole in memory; smaller ones go through `libdeflater`, plus streaming raw-deflate iterators.
    - Ephemeral loopback HTTP payload server (`PayloadServer` on `127.0.0.1` at 300+ MB/s) to eliminate IPC serialization bottlenecks.
    - Detached-thread unmapping to avoid Windows `UnmapViewOfFile` stalls.
 
@@ -271,6 +271,27 @@ Medians of nine fresh headless Chromium runs per build, alternating with `3c8d3b
 
 Moving the CRC-32 to the helper was measured and not kept. In that version the helper checksummed each 8 MiB window on its way to the parsers, and Rust skipped it. The archive worker spent the same time applying tapes (217 ms on the Nginx log), and the PM2 log's applying then waited 43 ms for tapes, because the helper was busy checksumming. Times were 328 ms (PM2) and 382 ms (Nginx), against 320 and 386 ms with the idle helper alone.
 
+### 4h. Parsing While Decoding (December 18, 2026)
+
+A large ZIP or GZIP log on the desktop used to be inflated into one buffer and then parsed. Each thread now parses a 40 KB chunk right after decoding it, so the decoded log never exists as a whole. The browser parses MongoDB logs from archives the same way, 8 MiB at a time, instead of collecting ranges of up to 100 MB first.
+
+| Desktop app | Upload → ready | Peak memory |
+|---|---:|---:|
+| PM2 ZIP | 195 → 170 ms | 619 → 437 MB |
+| MongoDB ZIP | 234 → 203 ms | 729 → 444 MB |
+| PM2 + MongoDB ZIP | 345 → 304 ms | 1,128 → 563 MB |
+| PM2 GZIP | 225 → 206 ms | 658 → 460 MB |
+| RAR with nested GZIP logs | 726 → 680 ms | 1,092 → 977 MB |
+| Batch of 9 archives | 532 → 503 ms | 860 → 717 MB |
+
+| Browser | Upload → ready | Peak memory |
+|---|---:|---:|
+| MongoDB ZIP | 375 → 351 ms | 675 → 396 MB |
+| PM2 + MongoDB ZIP | 512 → 506 ms | 756 → 558 MB |
+| Batch of 9 archives | 847 → 854 ms | 1,335 → 1,063 MB |
+
+Medians of three fresh runs per build, alternating with `3ca51bb` on one machine; memory is private memory, of the whole app on the desktop and of the page process in the browser. Raw logs and RAR files with one log stay within run-to-run noise on both targets. On the desktop, the nested RAR and the batch use more CPU time (3.6 → 5.3 s and 3.1 → 4.5 s), because large nested GZIP logs now decode on all cores too. Full reports match the previous build on 46 browser imports, 13 desktop samples and 85 generated archives (cut, damaged, joined, nested, lines of 5 MB), except which of the Nginx requests tied at the cut-off second the request list keeps.
+
 ### 5. Browser Archive Optimization (October 17–18, 2026)
 
 Each archive expands to the same 693.76 MiB of PM2 and MongoDB logs. Values are means of three fresh Chromium processes per format and phase, using production builds and warm OS file caches. UI-ready includes extraction, parsing, KPI DOM updates, and two animation frames.
@@ -321,6 +342,7 @@ File Drop / Pick (logs, archives, folders)
        SIMD newline scan & first-byte dispatch to 16-byte line templates
        Early shards run ENSURE_MODE(collapseIds) while siblings feed
   → Mongo: Sharded Wasm Workers
+       decoded chunks cut at newlines and parsed as they arrive, 32 MB per shard
        Cascading forward JSON metric cursors
        Compact binary wire format (encode_shard + merge_shard_bytes)
        Immediate post-parse worker termination (reclaims 50% RSS)
@@ -332,7 +354,9 @@ File Drop / Pick / Directory Picker
   → Command on its own thread (shell.rs dispatch)
   → Memory-mapped files (mmap) partitioned across Rayon thread pool
   → Zero-copy slice parsing (feed_slice) with LINE_EXTEND lookahead
-  → Streaming ZIP extraction via libdeflater and archive::DeflateStream
+  → Large ZIP entries and GZIP files: inflated and parsed on all cores at once
+       (par_inflate.rs + chunk_logs.rs), checked by size and CRC-32
+  → Smaller and other entries via libdeflater and archive::DeflateStream
   → Fused Rust finalizer (finalize.rs) with cache-partitioned hash merge
   → Result delivered over ephemeral 127.0.0.1 PayloadServer (300+ MB/s)
   → Detached background thread handles UnmapViewOfFile (zero UI freeze)
@@ -465,6 +489,7 @@ Benchmark histories and stage breakdowns are appended to `scripts/bench/*_histor
 │   ├── src/
 │   │   ├── archive.rs     # Decompression engine (libdeflater, DeflateStream)
 │   │   ├── par_inflate.rs # Multi-core decoding of one deflate stream (CRC-verified)
+│   │   ├── chunk_logs.rs  # Parses a log while par_inflate.rs decodes it
 │   │   ├── finalize.rs    # Fused result finalizer and RelHist merge
 │   │   ├── payload.rs     # Ephemeral loopback HTTP payload server
 │   │   ├── shell.rs       # WebView2 window, command dispatch, file dialogs and drops

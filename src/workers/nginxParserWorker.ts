@@ -2,12 +2,8 @@ import init, { NginxAggregator } from "../wasm/pkg_nginx/nginx_core.js";
 import { compileNginxCoreModule } from "../wasm/loadNginxCore";
 import type { NginxFilters, NginxQuery, NginxResult } from "../nginx/types";
 import type { ParseProgress } from "../store/analysisStore";
-import type {
-  NginxShardRequest,
-  NginxShardResponse,
-  NginxShardSource,
-  NginxStreamPiece,
-} from "./nginxShardWorker";
+import { LineCutter, type LinePiece } from "../utils/lineCutter";
+import type { NginxShardRequest, NginxShardResponse, NginxShardSource } from "./nginxShardWorker";
 import NginxShardWorker from "./nginxShardWorker.ts?worker";
 
 export type NginxInput =
@@ -167,23 +163,11 @@ async function splitInputs(inputs: NginxInput[], count: number): Promise<NginxSh
   return shards;
 }
 
-// Pieces handed to one shard at a time; whole buffers pushed as one chunk are split
-// into pieces of about this size so every shard parses a share.
-const STREAM_PIECE = 8 * 1024 * 1024;
-const NEWLINE = 10;
-const EMPTY = new Uint8Array(0);
-/** Bytes after each open stream's last newline, waiting for the rest of their line. */
-const carries = new Map<number, Uint8Array>();
+/** Each open stream's unfinished last line. */
+const cutters = new Map<number, LineCutter>();
 let nextShard = 0;
 
-function concat(a: Uint8Array, b: Uint8Array): Uint8Array<ArrayBuffer> {
-  const joined = new Uint8Array(a.byteLength + b.byteLength);
-  joined.set(a);
-  joined.set(b, a.byteLength);
-  return joined;
-}
-
-function feedShard(pieces: NginxStreamPiece[]): void {
+function feedShard(pieces: LinePiece[]): void {
   const worker = pool[nextShard++ % pool.length]!;
   worker.postMessage(
     { type: "FEED", epoch: activeEpoch, pieces } satisfies NginxShardRequest,
@@ -191,55 +175,12 @@ function feedShard(pieces: NginxStreamPiece[]): void {
   );
 }
 
-function wholePiece(bytes: Uint8Array<ArrayBuffer>): NginxStreamPiece {
-  return {
-    buffer: bytes.buffer,
-    start: bytes.byteOffset,
-    end: bytes.byteOffset + bytes.byteLength,
-  };
-}
-
-/**
- * Sends a chunk's complete lines to the shards round-robin and keeps its unfinished last
- * line. Lines are independent, so any shard may parse any of them.
- */
-function pushStreamChunk(streamId: number, buffer: ArrayBuffer): void {
-  const bytes = new Uint8Array(buffer);
-  const carry = carries.get(streamId) ?? EMPTY;
-  const last = bytes.lastIndexOf(NEWLINE);
-  if (last < 0) {
-    carries.set(streamId, concat(carry, bytes));
-    return;
-  }
-  let start = 0;
-  const pieces: NginxStreamPiece[] = [];
-  if (carry.byteLength > 0) {
-    const first = bytes.indexOf(NEWLINE);
-    pieces.push(wholePiece(concat(carry, bytes.subarray(0, first + 1))));
-    start = first + 1;
-  }
-  carries.set(streamId, bytes.slice(last + 1));
-  const end = last + 1;
-  if (end - start <= 2 * STREAM_PIECE) {
-    if (end > start) pieces.push({ buffer, start, end });
+/** Sends whole lines to the shards round-robin. Lines are independent, so any shard may parse them. */
+function feedShards(pieces: LinePiece[]): void {
+  // A line carried over from the chunk before goes with the rest of its chunk.
+  if (pieces.length <= 2) {
     if (pieces.length > 0) feedShard(pieces);
-    return;
-  }
-  if (pieces.length > 0) feedShard(pieces);
-  while (start < end) {
-    let stop = Math.min(end, start + STREAM_PIECE);
-    // A newline exists at or before `last`, so a cut inside the range always finds one.
-    if (stop < end) stop = bytes.indexOf(NEWLINE, stop - 1) + 1;
-    feedShard([wholePiece(bytes.slice(start, stop))]);
-    start = stop;
-  }
-}
-
-function closeStream(streamId: number): void {
-  const carry = carries.get(streamId);
-  carries.delete(streamId);
-  // Terminate a final line without a newline so the next piece on its shard starts fresh.
-  if (carry && carry.byteLength > 0) feedShard([wholePiece(concat(carry, Uint8Array.of(NEWLINE)))]);
+  } else for (const piece of pieces) feedShard([piece]);
 }
 
 function checkEpoch(token: number): void {
@@ -296,9 +237,13 @@ async function processMessage(message: NginxWorkerMessage, token: number): Promi
     if (token !== epoch || message.id !== activeId) return;
     if (message.type === "STREAM_OPEN") {
       totalBytes += message.size;
-      carries.set(message.streamId, EMPTY);
-    } else if (message.type === "STREAM_CHUNK") pushStreamChunk(message.streamId, message.buffer);
-    else closeStream(message.streamId);
+      cutters.set(message.streamId, new LineCutter());
+    } else if (message.type === "STREAM_CHUNK") {
+      feedShards(cutters.get(message.streamId)?.push(message.buffer) ?? []);
+    } else {
+      feedShards(cutters.get(message.streamId)?.finish() ?? []);
+      cutters.delete(message.streamId);
+    }
     return;
   }
   try {
@@ -320,7 +265,7 @@ async function processMessage(message: NginxWorkerMessage, token: number): Promi
       activeId = message.id;
       activeEpoch = token;
       totalBytes = 0;
-      carries.clear();
+      cutters.clear();
       nextShard = 0;
       await ensurePool(Math.max(1, Math.min(4, navigator.hardwareConcurrency || 4)));
       checkEpoch(token);

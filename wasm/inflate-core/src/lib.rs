@@ -14,22 +14,24 @@ use std::sync::atomic::Ordering::Relaxed;
 
 /// Back-references reach at most this far.
 pub const WINDOW: usize = 32 * 1024;
-const LIT_ROOT: u32 = 10;
+const LIT_ROOT: u32 = 11;
 const DIST_ROOT: u32 = 8;
 const CLEN_ROOT: u32 = 7;
 
-// Table entry: bits 0-3 code length, 4-7 extra bits (or subtable bits), 8-10 kind,
-// 16-31 value (literal, base, or subtable offset).
-const K_LIT: u32 = 0;
-const K_LEN: u32 = 1;
-const K_END: u32 = 2;
-const K_SUB: u32 = 3;
-const K_BAD: u32 = 4;
-const BAD: u32 = K_BAD << 8;
+// Table entry: bits 0-7 bits to consume (code plus extra bits), 8-12 code length (or
+// subtable bits), 13-15 and 31 kind, 16-30 value (literal, base, or subtable offset).
+const LITERAL: u32 = 1 << 31;
+/// Anything but a literal or a base: the end of a block, a subtable or no code at all.
+const SPECIAL: u32 = 1 << 15;
+const SUBTABLE: u32 = 1 << 14;
+const END: u32 = 1 << 13;
+const BAD: u32 = SPECIAL;
 
+/// The entry of a symbol whose code is `len` bits long, followed by `extra` bits.
 #[inline(always)]
-const fn entry(extra: u32, kind: u32, value: u32) -> u32 {
-    extra << 4 | kind << 8 | value << 16
+const fn with_len(symbol: u32, len: u32) -> u32 {
+    // `symbol` holds its extra bits in the low byte.
+    symbol + (len << 8 | len)
 }
 
 const LEN_BASE: [u16; 29] = [
@@ -53,27 +55,23 @@ const CLEN_ORDER: [usize; 19] = [
 
 fn lit_symbol(sym: usize) -> u32 {
     match sym {
-        0..=255 => entry(0, K_LIT, sym as u32),
-        256 => entry(0, K_END, 0),
-        257..=285 => entry(
-            u32::from(LEN_EXTRA[sym - 257]),
-            K_LEN,
-            u32::from(LEN_BASE[sym - 257]),
-        ),
+        0..=255 => LITERAL | (sym as u32) << 16,
+        256 => SPECIAL | END,
+        257..=285 => u32::from(LEN_BASE[sym - 257]) << 16 | u32::from(LEN_EXTRA[sym - 257]),
         _ => BAD,
     }
 }
 
 fn dist_symbol(sym: usize) -> u32 {
     if sym < 30 {
-        entry(u32::from(DIST_EXTRA[sym]), K_LEN, u32::from(DIST_BASE[sym]))
+        u32::from(DIST_BASE[sym]) << 16 | u32::from(DIST_EXTRA[sym])
     } else {
         BAD
     }
 }
 
 fn clen_symbol(sym: usize) -> u32 {
-    entry(0, K_LIT, sym as u32)
+    (sym as u32) << 16
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -86,32 +84,27 @@ enum Code {
 /// Build a two-level decode table with zlib's acceptance rules. Returns false for
 /// an over-subscribed or (disallowed) incomplete code.
 fn build(table: &mut Vec<u32>, lens: &[u8], root: u32, code: Code) -> bool {
-    let mut count = [0u16; 16];
+    let mut count = [0usize; 16];
     for &len in lens {
         count[len as usize] += 1;
     }
-    count[0] = 0;
-    let mut max = 15usize;
-    while max > 0 && count[max] == 0 {
-        max -= 1;
-    }
+    let unused = std::mem::take(&mut count[0]);
     let root_size = 1usize << root;
     table.clear();
-    table.resize(root_size, BAD);
-    if max == 0 {
-        // No symbols at all: any use fails. Only a distance code may be empty.
-        return code == Code::Distances;
-    }
+    let max = match count.iter().rposition(|&n| n > 0) {
+        Some(max) => max as u32,
+        None => {
+            // No symbols at all: any use fails. Only a distance code may be empty.
+            table.resize(root_size, BAD);
+            return code == Code::Distances;
+        }
+    };
     let mut left: i32 = 1;
     for &n in &count[1..] {
-        left <<= 1;
-        left -= i32::from(n);
+        left = (left << 1) - n as i32;
         if left < 0 {
             return false;
         }
-    }
-    if left > 0 && (code == Code::Lengths || max != 1) {
-        return false;
     }
 
     let symbol = match code {
@@ -119,59 +112,90 @@ fn build(table: &mut Vec<u32>, lens: &[u8], root: u32, code: Code) -> bool {
         Code::Literals => lit_symbol,
         Code::Distances => dist_symbol,
     };
-    let sub_bits = (max as u32).saturating_sub(root);
-    let mut canonical: u32 = 0;
-    let mut cur_prefix = usize::MAX;
-    let mut sub_base = 0usize;
-    for len in 1..=max as u32 {
-        for (sym, &l) in lens.iter().enumerate() {
-            if u32::from(l) != len {
-                continue;
-            }
-            let rev = (canonical.reverse_bits() >> (32 - len)) as usize;
-            let e = symbol(sym);
-            if len <= root {
-                let step = 1usize << len;
-                let mut i = rev;
-                while i < root_size {
-                    table[i] = e | len;
-                    i += step;
-                }
-            } else {
-                let prefix = rev & (root_size - 1);
-                if prefix != cur_prefix {
-                    cur_prefix = prefix;
-                    sub_base = table.len();
-                    table.resize(sub_base + (1 << sub_bits), BAD);
-                    table[prefix] = entry(sub_bits, K_SUB, sub_base as u32) | root;
-                }
-                let sub_len = len - root;
-                let step = 1usize << sub_len;
-                let mut i = rev >> root;
-                while i < (1 << sub_bits) {
-                    table[sub_base + i] = e | sub_len;
-                    i += step;
-                }
-            }
-            canonical += 1;
+    if left > 0 {
+        // The only incomplete code allowed has a single symbol, one bit long.
+        if code == Code::Lengths || max != 1 {
+            return false;
         }
-        canonical <<= 1;
+        let only = lens.iter().position(|&len| len == 1).expect("counted");
+        table.resize(root_size, BAD);
+        table
+            .iter_mut()
+            .step_by(2)
+            .for_each(|slot| *slot = with_len(symbol(only), 1));
+        return true;
+    }
+
+    // Symbols in code order: by length, then by value.
+    let mut next = [0usize; 16];
+    for len in 1..15 {
+        next[len + 1] = next[len] + count[len];
+    }
+    let mut sorted = [0u16; 320];
+    for (sym, &len) in lens.iter().enumerate() {
+        if len > 0 {
+            sorted[next[len as usize]] = sym as u16;
+            next[len as usize] += 1;
+        }
+    }
+    let mut sorted = sorted[..lens.len() - unused].iter();
+
+    // Codes are read from their first bit on, so the table is indexed by reversed codes.
+    // It starts with the shortest length and doubles with every longer one.
+    table.resize(root_size, 0);
+    let mut code: usize = 0;
+    let mut size = 1;
+    for len in 1..=max.min(root) {
+        table.copy_within(..size, size);
+        size *= 2;
+        for &sym in sorted.by_ref().take(count[len as usize]) {
+            table[code] = with_len(symbol(sym as usize), len);
+            code = next_reversed(code, size);
+        }
+    }
+    while size < root_size {
+        table.copy_within(..size, size);
+        size *= 2;
+    }
+    let mut prefix = usize::MAX;
+    let mut sub_base = 0;
+    let mut sub_bits;
+    for len in root + 1..=max {
+        for taken in 0..count[len as usize] {
+            let &sym = sorted.next().expect("counted");
+            if code & (root_size - 1) != prefix {
+                prefix = code & (root_size - 1);
+                // As many bits as the codes that share this prefix need.
+                sub_bits = len - root;
+                let mut room = (1i32 << sub_bits) - (count[len as usize] - taken) as i32;
+                while room > 0 {
+                    sub_bits += 1;
+                    room = (room << 1) - count[(root + sub_bits) as usize] as i32;
+                }
+                sub_base = table.len();
+                table.resize(sub_base + (1 << sub_bits), BAD);
+                table[prefix] = (sub_base as u32) << 16 | SPECIAL | SUBTABLE | sub_bits << 8 | root;
+            }
+            let entry = with_len(symbol(sym as usize), len - root);
+            table[sub_base + (code >> root)..]
+                .iter_mut()
+                .step_by(1 << (len - root))
+                .for_each(|slot| *slot = entry);
+            code = next_reversed(code, 1 << len);
+        }
+        // A longer code continues the last one with a zero bit, which reads the same.
     }
     true
 }
 
+/// The code after `code` among those of one length, all bit-reversed and below `size`.
 #[inline(always)]
-fn lookup(table: &[u32], root: u32, bits: u64) -> u32 {
-    // SAFETY: the root table has 1 << root entries and the mask keeps the index below it.
-    let e = unsafe { *table.get_unchecked((bits & ((1 << root) - 1)) as usize) };
-    if (e >> 8) & 7 != K_SUB {
-        return e;
-    }
-    let sub_bits = (e >> 4) & 15;
-    let index = (e >> 16) as usize + ((bits >> root) & ((1 << sub_bits) - 1)) as usize;
-    // SAFETY: `build` sized every subtable to 1 << sub_bits entries after its offset.
-    let sub = unsafe { *table.get_unchecked(index) };
-    sub + root
+fn next_reversed(code: usize, size: usize) -> usize {
+    // Adding one clears the trailing ones, which reversed are the leading ones.
+    let Some(bit) = (code ^ (size - 1)).checked_ilog2() else {
+        return 0;
+    };
+    code & ((1 << bit) - 1) | 1 << bit
 }
 
 struct Bits<'a> {
@@ -205,6 +229,24 @@ impl Bits<'_> {
         v
     }
 
+    /// Read one code, without its extra bits, and return its entry.
+    #[inline(always)]
+    fn symbol(&mut self, table: &[u32], root: u32) -> u32 {
+        let mut entry = table[low(self.peek(), root) as usize];
+        if entry & SUBTABLE != 0 && entry & LITERAL == 0 {
+            self.pos += root as usize;
+            entry = table[(entry >> 16) as usize + low(self.peek(), (entry >> 8) & 31) as usize];
+        }
+        self.pos += ((entry >> 8) & 31) as usize;
+        entry
+    }
+
+    /// The base of `entry` plus its extra bits, which follow the code just read.
+    #[inline(always)]
+    fn value(&mut self, entry: u32) -> usize {
+        (entry >> 16) as usize + self.take((entry & 0xFF) - ((entry >> 8) & 31)) as usize
+    }
+
     fn overrun(&self) -> bool {
         self.pos > self.data.len() * 8
     }
@@ -226,7 +268,11 @@ impl Sym for u16 {
     }
 }
 
-const SLACK: usize = 320;
+/// Free slots past the output while a block decodes: the longest match, what its copy
+/// writes past it, and three literals.
+const SLACK: usize = 258 + COPY / 2 + 3;
+/// Bytes of a match that are copied without looking at its length.
+const COPY: usize = 64;
 
 /// At least 57 bits from bit `pos`; zeros past the end of `data`.
 #[inline(always)]
@@ -246,31 +292,53 @@ fn load(data: &[u8], pos: usize) -> u64 {
     word >> (pos & 7)
 }
 
-/// Copy `len` symbols from `dist` back to `dst`. May write up to 16 bytes past
+/// Copy `len` symbols from `dist` back to `dst`. May write up to `COPY` bytes past
 /// the copy's end.
 #[inline(always)]
 unsafe fn copy_match<T: Sym>(dst: *mut T, dist: usize, len: usize) {
-    // SAFETY: the caller leaves room for the copy plus 16 bytes, and `dist` symbols precede `dst`.
+    // SAFETY: the caller leaves room for the copy plus `COPY` bytes, and `dist` symbols
+    // precede `dst`. Each load reads only symbols written before it.
     unsafe {
+        let wide = 32 / size_of::<T>();
+        if dist >= wide {
+            let src = dst.sub(dist);
+            let copy = |at: usize| {
+                let bytes = (src.add(at) as *const [u8; 32]).read_unaligned();
+                (dst.add(at) as *mut [u8; 32]).write_unaligned(bytes);
+            };
+            copy(0);
+            copy(wide);
+            let mut at = 2 * wide;
+            while at < len {
+                copy(at);
+                at += wide;
+            }
+            return;
+        }
         let step = 16 / size_of::<T>();
-        let mut i = 0;
+        let mut at = 0;
         let mut dist = dist;
         if dist < step {
-            // Write one period-aligned run of `step` symbols, after which the output
-            // repeats with a period that is a multiple of `dist` and at least `step`.
-            while i < step {
-                *dst.add(i) = *dst.add(i).sub(dist);
-                i += 1;
+            // Write one run of `step` symbols, after which the output repeats with a
+            // period that is a multiple of `dist` and at least `step`.
+            while at < step {
+                *dst.add(at) = *dst.add(at).sub(dist);
+                at += 1;
             }
             dist *= step.div_ceil(dist);
         }
-        // Each 16-byte load reads only symbols written before it.
-        while i < len {
-            (dst.add(i) as *mut u128)
-                .write_unaligned((dst.add(i).sub(dist) as *const u128).read_unaligned());
-            i += step;
+        while at < len {
+            (dst.add(at) as *mut u128)
+                .write_unaligned((dst.add(at).sub(dist) as *const u128).read_unaligned());
+            at += step;
         }
     }
+}
+
+/// The low `count` bits of `bits`.
+#[inline(always)]
+fn low(bits: u64, count: u32) -> u64 {
+    bits & ((1 << (count & 63)) - 1)
 }
 
 /// Decode one Huffman block body. `Err` on any invalid code or distance.
@@ -283,97 +351,193 @@ fn body<T: Sym>(
     limit: usize,
     abort: &AtomicBool,
 ) -> Result<(), ()> {
+    assert!(lit.len() >= 1 << LIT_ROOT && dist.len() >= 1 << DIST_ROOT);
     let data = br.data;
-    let mut pos = br.pos;
+    loop {
+        if out.len() > limit || abort.load(Relaxed) {
+            return Err(());
+        }
+        if out.capacity() - out.len() < 2 * SLACK {
+            out.reserve(out.len().max(1 << 20));
+        }
+        let done = if br.pos / 8 + 64 < data.len() {
+            fast(br, lit, dist, out)
+        } else {
+            careful(br, lit, dist, out)
+        }?;
+        if done {
+            return Ok(());
+        }
+    }
+}
+
+/// Decode until the block ends (`true`), or the input or the room in `out` is nearly used
+/// up. There must be 64 bytes of input left and `SLACK` free slots.
+#[inline(always)]
+fn fast<T: Sym>(br: &mut Bits, lit: &[u32], dist: &[u32], out: &mut Vec<T>) -> Result<bool, ()> {
+    let data = br.data;
+    let base = out.as_mut_ptr();
+    let input_end = data.len() - 32;
+    let room = out.capacity() - SLACK;
     let mut n = out.len();
-    let mut room = out.capacity().saturating_sub(SLACK);
-    let mut ptr = out.as_mut_ptr();
+    let mut at = br.pos >> 3;
+    let mut bits: u64 = 0;
+    // Only the low byte counts: subtracting whole entries leaves garbage above it.
+    let mut left: u32 = 0;
+    macro_rules! refill {
+        () => {
+            // SAFETY: `at` advances at most 8 bytes a refill and at most 3 refills pass
+            // between two checks against `input_end`, which leaves 32 bytes.
+            let word = unsafe { (data.as_ptr().add(at) as *const u64).read_unaligned() };
+            bits |= u64::from_le(word) << (left & 63);
+            at += 7 - ((left >> 3) & 7) as usize;
+            left |= 56;
+        };
+    }
+    macro_rules! consume {
+        ($entry:expr) => {
+            bits >>= $entry & 63;
+            left = left.wrapping_sub($entry);
+        };
+    }
+    macro_rules! root {
+        ($table:expr, $root:expr) => {
+            // SAFETY: the caller checked that the table holds `1 << root` entries.
+            unsafe { *$table.get_unchecked(low(bits, $root) as usize) }
+        };
+    }
+    macro_rules! sub {
+        ($table:expr, $entry:expr) => {
+            // SAFETY: `build` sized every subtable to `1 << sub_bits` entries.
+            unsafe {
+                *$table
+                    .get_unchecked(($entry >> 16) as usize + low(bits, ($entry >> 8) & 31) as usize)
+            }
+        };
+    }
+    macro_rules! push {
+        ($entry:expr) => {
+            // SAFETY: `n < room` at the last check, and an iteration writes less than `SLACK`.
+            unsafe { *base.add(n) = T::lit(($entry >> 16) & 0xFF) };
+            n += 1;
+        };
+    }
+    refill!();
+    let skipped = (br.pos & 7) as u32;
+    bits >>= skipped;
+    left -= skipped;
+    refill!();
+    let mut entry = root!(lit, LIT_ROOT);
     let result = loop {
-        if n >= room {
-            if n > limit || abort.load(Relaxed) {
+        if at >= input_end || n >= room {
+            break Ok(false);
+        }
+        // At least 56 bits: three literals from the root table, or one before a length
+        // with its extra bits (20).
+        let mut saved = bits;
+        consume!(entry);
+        if entry & LITERAL != 0 {
+            push!(entry);
+            entry = root!(lit, LIT_ROOT);
+            saved = bits;
+            consume!(entry);
+            if entry & LITERAL != 0 {
+                push!(entry);
+                entry = root!(lit, LIT_ROOT);
+                saved = bits;
+                consume!(entry);
+                if entry & LITERAL != 0 {
+                    push!(entry);
+                    refill!();
+                    entry = root!(lit, LIT_ROOT);
+                    continue;
+                }
+            }
+        }
+        if entry & SPECIAL != 0 {
+            if entry & SUBTABLE == 0 {
+                break if entry & END != 0 { Ok(true) } else { Err(()) };
+            }
+            entry = sub!(lit, entry);
+            saved = bits;
+            consume!(entry);
+            if entry & LITERAL != 0 {
+                push!(entry);
+                refill!();
+                entry = root!(lit, LIT_ROOT);
+                continue;
+            }
+            if entry & SPECIAL != 0 {
+                break if entry & END != 0 { Ok(true) } else { Err(()) };
+            }
+        }
+        let length =
+            (entry >> 16) as usize + (low(saved, entry & 0xFF) >> ((entry >> 8) & 31)) as usize;
+
+        // A distance takes up to 28 bits.
+        refill!();
+        entry = root!(dist, DIST_ROOT);
+        if entry & SPECIAL != 0 {
+            if entry & SUBTABLE == 0 {
                 break Err(());
             }
-            // SAFETY: every slot below n was written.
-            unsafe { out.set_len(n) };
-            out.reserve(n.max(1 << 20));
-            room = out.capacity() - SLACK;
-            ptr = out.as_mut_ptr();
-        }
-        let mut bits = load(data, pos);
-        // SAFETY: the mask keeps the index inside the root table.
-        let mut e = unsafe { *lit.get_unchecked((bits & ((1 << LIT_ROOT) - 1)) as usize) };
-        if e & 0x700 == 0 {
-            // Root-table literal; up to two per load (each code is at most 10 bits).
-            let len = e & 15;
-            // SAFETY: n < room leaves SLACK free slots.
-            unsafe { *ptr.add(n) = T::lit(e >> 16) };
-            n += 1;
-            pos += len as usize;
-            bits >>= len;
-            // SAFETY: as above.
-            e = unsafe { *lit.get_unchecked((bits & ((1 << LIT_ROOT) - 1)) as usize) };
-            if e & 0x700 == 0 {
-                let len = e & 15;
-                // SAFETY: SLACK leaves room for a second literal.
-                unsafe { *ptr.add(n) = T::lit(e >> 16) };
-                n += 1;
-                pos += len as usize;
-                continue;
-            }
-            if (e >> 8) & 7 == K_SUB {
-                continue;
-            }
-            // 47+ bits remain: enough for a length code and its extra bits, but the
-            // distance is read after a fresh load below.
-        } else if (e >> 8) & 7 == K_SUB {
-            let sub_bits = (e >> 4) & 15;
-            let index = (e >> 16) as usize + ((bits >> LIT_ROOT) & ((1 << sub_bits) - 1)) as usize;
-            // SAFETY: `build` sized every subtable to 1 << sub_bits entries.
-            e = unsafe { *lit.get_unchecked(index) } + LIT_ROOT;
-            if e & 0x700 == 0 {
-                unsafe { *ptr.add(n) = T::lit(e >> 16) };
-                n += 1;
-                pos += (e & 15) as usize;
-                continue;
+            consume!(entry);
+            entry = sub!(dist, entry);
+            if entry & SPECIAL != 0 {
+                break Err(());
             }
         }
-        let kind = (e >> 8) & 7;
-        let len = e & 15;
-        if kind == K_END {
-            pos += len as usize;
-            break if pos > data.len() * 8 {
-                Err(())
-            } else {
-                Ok(())
-            };
-        }
-        if kind != K_LEN {
-            break Err(());
-        }
-        let extra = (e >> 4) & 15;
-        let rest = bits >> len;
-        let length = (e >> 16) as usize + (rest & ((1 << extra) - 1)) as usize;
-        pos += (len + extra) as usize;
-        let rest = load(data, pos);
-        let de = lookup(dist, DIST_ROOT, rest);
-        if (de >> 8) & 7 != K_LEN {
-            break Err(());
-        }
-        let dlen = de & 15;
-        let dextra = (de >> 4) & 15;
-        let distance = (de >> 16) as usize + ((rest >> dlen) & ((1 << dextra) - 1)) as usize;
-        pos += (dlen + dextra) as usize;
+        let distance =
+            (entry >> 16) as usize + (low(bits, entry & 0xFF) >> ((entry >> 8) & 31)) as usize;
+        consume!(entry);
         if distance > n {
             break Err(());
         }
-        // SAFETY: distance <= n, and length + 16 bytes fit in the SLACK reserve.
-        unsafe { copy_match(ptr.add(n), distance, length) };
+        // Looking the next symbol up before the copy lets both run side by side.
+        refill!();
+        entry = root!(lit, LIT_ROOT);
+        // SAFETY: distance <= n, and the match and what its copy writes past it fit in SLACK.
+        unsafe { copy_match(base.add(n), distance, length) };
         n += length;
     };
     // SAFETY: every slot below n was written.
     unsafe { out.set_len(n) };
-    br.pos = pos;
+    br.pos = at * 8 - (left & 0xFF) as usize;
     result
+}
+
+/// `fast` one symbol at a time, for the end of the input.
+fn careful<T: Sym>(br: &mut Bits, lit: &[u32], dist: &[u32], out: &mut Vec<T>) -> Result<bool, ()> {
+    while out.capacity() - out.len() > SLACK {
+        let entry = br.symbol(lit, LIT_ROOT);
+        if entry & LITERAL != 0 {
+            out.push(T::lit((entry >> 16) & 0xFF));
+            continue;
+        }
+        if entry & SPECIAL != 0 {
+            return if entry & END != 0 && !br.overrun() {
+                Ok(true)
+            } else {
+                Err(())
+            };
+        }
+        let length = br.value(entry);
+        let entry = br.symbol(dist, DIST_ROOT);
+        if entry & SPECIAL != 0 {
+            return Err(());
+        }
+        let distance = br.value(entry);
+        let n = out.len();
+        if distance > n || br.overrun() {
+            return Err(());
+        }
+        // SAFETY: distance <= n, and the match and what its copy writes past it fit in SLACK.
+        unsafe {
+            copy_match(out.as_mut_ptr().add(n), distance, length);
+            out.set_len(n + length);
+        }
+    }
+    Ok(false)
 }
 
 /// Huffman tables, reused between chunks.
@@ -433,11 +597,10 @@ impl Decoder {
         let total = nlen + ndist;
         let mut i = 0;
         while i < total {
-            let e = lookup(&self.clen, CLEN_ROOT, br.peek());
-            if (e >> 8) & 7 != K_LIT {
+            let e = br.symbol(&self.clen, CLEN_ROOT);
+            if e & SPECIAL != 0 {
                 return false;
             }
-            br.pos += (e & 15) as usize;
             let sym = e >> 16;
             let (value, repeat) = match sym {
                 0..=15 => (sym as u8, 1),
@@ -510,21 +673,51 @@ fn markers() -> impl Iterator<Item = u16> {
     (0..WINDOW as u16).map(|i| 256 + i)
 }
 
+/// Bit `i` is set when a non-final dynamic block header can start at bit `i` of `word`:
+/// BFINAL=0, BTYPE=2, HLIT <= 29, HDIST <= 29. Only the low 51 bits are certain.
+fn header_starts(word: u64) -> u64 {
+    let four = |at: u32| {
+        let pair = word >> at & word >> (at + 1);
+        pair & pair >> 2
+    };
+    !word & !(word >> 1) & word >> 2 & !four(4) & !four(9)
+}
+
+/// Kraft sums of four 3-bit code lengths, in 128ths.
+static KRAFT: [u16; 4096] = {
+    let mut sums = [0; 4096];
+    let mut lens = 0;
+    while lens < 4096 {
+        let mut at = 0;
+        while at < 12 {
+            let len = lens >> at & 7;
+            if len > 0 {
+                sums[lens] += 128 >> len;
+            }
+            at += 3;
+        }
+        lens += 1;
+    }
+    sums
+};
+
 /// First bit position in `from..to` where a non-final dynamic block header is valid.
 fn find_candidate(dec: &mut Decoder, data: &[u8], from: usize, to: usize) -> Option<usize> {
-    let mut pos = from;
-    while pos < to {
-        let w = load(data, pos);
-        // BFINAL=0, BTYPE=2 (dynamic), HLIT <= 29, HDIST <= 29.
-        if w & 7 == 4 && (w >> 3) & 31 <= 29 && (w >> 8) & 31 <= 29 {
+    const STEP: usize = 48;
+    let mut base = from;
+    while base < to {
+        let mut starts = header_starts(load(data, base)) & ((1 << STEP) - 1);
+        while starts != 0 {
+            let pos = base + starts.trailing_zeros() as usize;
+            starts &= starts - 1;
+            if pos >= to {
+                return None;
+            }
             // The code-length code must be complete (Kraft sum of exactly 1).
-            let ncode = ((w >> 13) & 15) as usize + 4;
-            let lens = load(data, pos + 17);
-            let kraft: u32 = (0..ncode)
-                .map(|i| match (lens >> (3 * i)) & 7 {
-                    0 => 0,
-                    len => 128 >> len,
-                })
+            let ncode = (load(data, pos + 13) & 15) as u32 + 4;
+            let lens = low(load(data, pos + 17), 3 * ncode);
+            let kraft: u16 = (0..5)
+                .map(|four| KRAFT[(lens >> (12 * four) & 4095) as usize])
                 .sum();
             if kraft == 128 {
                 let mut br = Bits { data, pos: pos + 3 };
@@ -533,7 +726,7 @@ fn find_candidate(dec: &mut Decoder, data: &[u8], from: usize, to: usize) -> Opt
                 }
             }
         }
-        pos += 1;
+        base += STEP;
     }
     None
 }
