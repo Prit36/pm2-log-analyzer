@@ -1,4 +1,6 @@
 import { createMemo, createSignal, For, isPending, Loading, Show } from "solid-js";
+import Download from "@lucide/solid/icons/download";
+import LoaderCircle from "@lucide/solid/icons/loader-circle";
 import type { AggregatedEndpoint } from "../parser";
 import { formatDuration, formatMs, formatMsTick, formatNum } from "../utils/format";
 import { binOf, LATENCY_BIN_COUNT } from "../utils/latencyBins";
@@ -11,6 +13,7 @@ import {
   InspectorStats,
   PercentileStrip,
 } from "./ui/Inspector";
+import { buttonClass } from "./ui/primitives";
 import { MethodBadge } from "./ui/Tag";
 import { fetchEndpointTimeline } from "../hooks/useParserWorker";
 import { LatencyHistogram } from "./charts/Histogram";
@@ -175,6 +178,17 @@ export function EndpointInspector(props: {
     ];
   };
 
+  const [exporting, setExporting] = createSignal(false);
+  const exportEndpoint = async () => {
+    setExporting(true);
+    try {
+      const { exportEndpoint } = await import("../utils/exportEndpoint");
+      await exportEndpoint(row(), context());
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const percentiles = () => [
     { label: "min", ms: row().minMs },
     { label: "avg", ms: row().avgMs },
@@ -199,6 +213,19 @@ export function EndpointInspector(props: {
             {row().path}
           </h2>
           <CopyButton label="Copy path" onCopy={() => void copyText(row().path, "Path copied")} />
+          <button
+            type="button"
+            title="Export to Excel"
+            disabled={exporting()}
+            aria-busy={exporting() ? "true" : "false"}
+            onClick={() => void exportEndpoint()}
+            class={cn(buttonClass, "h-7 shrink-0 px-2 text-xs")}
+          >
+            <Show when={exporting()} fallback={<Download class="size-3.5" aria-hidden="true" />}>
+              <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />
+            </Show>
+            Export
+          </button>
         </div>
       }
     >

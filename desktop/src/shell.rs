@@ -135,6 +135,7 @@ fn dispatch(app: AppHandle, request: Request) {
         "parse_pm2_files" => parse_pm2_files { paths: Vec<String>, options: Pm2ParseOptions }
         "reaggregate_pm2" => reaggregate_pm2 { options: Pm2ParseOptions }
         "pm2_endpoint_timeline" => pm2_endpoint_timeline { options: Pm2ParseOptions, method: String, path: String }
+        "pm2_endpoint_detail" => pm2_endpoint_detail { options: Pm2ParseOptions, method: String, path: String }
         "parse_mongo_files" => parse_mongo_files { paths: Vec<String>, options: MongoFilterOptions }
         "reaggregate_mongo" => reaggregate_mongo { options: MongoFilterOptions }
         "mongo_detail" => mongo_detail { options: MongoFilterOptions, kind: String, key: String }

@@ -1,5 +1,6 @@
 import {
   aggregateCron,
+  EndpointDetailMerge,
   finalizeDailyStats,
   finalizeHourlyStats,
   mergeDailyPartials,
@@ -8,6 +9,7 @@ import {
   type AggregatedResult,
   type CronEventCompact,
   type DaySummary,
+  type EndpointDetail,
   type EndpointTimeline,
   type LogSummary,
   type NormalizeMode,
@@ -19,6 +21,7 @@ import {
   decodeCronWire,
   decodeDailyWire,
   decodeDatesWire,
+  decodeEndpointDetailWire,
   decodeHourlyWire,
   decodeTimelineWire,
   decodeUnmatchedWire,
@@ -123,6 +126,11 @@ export type WorkerMessage =
       type: "ENDPOINT_TIMELINE";
       payload: { id: number; options: ParseOptions; method: string; path: string };
     }
+  /** Everything stored about one endpoint; answered by an `ENDPOINT_DETAIL` response. */
+  | {
+      type: "ENDPOINT_DETAIL";
+      payload: { id: number; options: ParseOptions; method: string; path: string };
+    }
   | { type: "CLEAR" }
   | { type: "CANCEL" };
 
@@ -157,6 +165,10 @@ export type WorkerResponse =
   | {
       type: "ENDPOINT_TIMELINE";
       payload: { id: number; timeline: EndpointTimeline | null; error?: string };
+    }
+  | {
+      type: "ENDPOINT_DETAIL";
+      payload: { id: number; detail: EndpointDetail | null; error?: string };
     }
   | {
       type: "DONE";
@@ -358,10 +370,33 @@ async function endpointTimeline(
   method: string,
   path: string,
 ): Promise<EndpointTimeline> {
+  const wires = await endpointWires(options, method, path, false);
+  return mergeTimelineBuckets(wires.flatMap((wire) => decodeTimelineWire(new Uint8Array(wire))));
+}
+
+/** Every shard's buckets, statuses and paths for one endpoint, merged. */
+async function endpointDetail(
+  options: ParseOptions,
+  method: string,
+  path: string,
+): Promise<EndpointDetail> {
+  const wires = await endpointWires(options, method, path, true);
+  const merge = new EndpointDetailMerge();
+  for (const wire of wires) decodeEndpointDetailWire(new Uint8Array(wire), merge);
+  return merge.finish();
+}
+
+/** Each shard's answer to one endpoint query (`detail`: `store::encode_detail`). */
+async function endpointWires(
+  options: ParseOptions,
+  method: string,
+  path: string,
+  detail: boolean,
+): Promise<ArrayBuffer[]> {
   const requestId = ++timelineRequestId;
   const methodIndex = METHODS.findIndex((m) => m === method);
   if (methodIndex < 0) throw new Error(`Unknown method ${method}`);
-  const wires = await Promise.all(
+  return Promise.all(
     shardPool.slice(0, activeShardCount).map((worker, shardIndex) =>
       runShardTimeline(worker, {
         type: "ENDPOINT_TIMELINE",
@@ -374,10 +409,10 @@ async function endpointTimeline(
         dateFilter: options.dateFilter,
         method: methodIndex,
         path,
+        detail,
       }),
     ),
   );
-  return mergeTimelineBuckets(wires.flatMap((wire) => decodeTimelineWire(new Uint8Array(wire))));
 }
 
 /** Prewarm normalize map; overlaps sibling shard feeds when kicked per SHARD_PARSED. */
@@ -1178,6 +1213,25 @@ self.onmessage = async (e: MessageEvent<WorkerMessage>) => {
       self.postMessage({
         type: "ENDPOINT_TIMELINE",
         payload: { id, timeline: null, error: err instanceof Error ? err.message : String(err) },
+      } satisfies WorkerResponse);
+    }
+    return;
+  }
+  if (msg.type === "ENDPOINT_DETAIL") {
+    const { id, options, method, path } = msg.payload;
+    try {
+      const detail = await endpointDetail(options, method, path);
+      const transfer = Object.values(detail.paths).flatMap((column: unknown) =>
+        ArrayBuffer.isView(column) ? [column.buffer] : [],
+      );
+      self.postMessage(
+        { type: "ENDPOINT_DETAIL", payload: { id, detail } } satisfies WorkerResponse,
+        { transfer },
+      );
+    } catch (err) {
+      self.postMessage({
+        type: "ENDPOINT_DETAIL",
+        payload: { id, detail: null, error: err instanceof Error ? err.message : String(err) },
       } satisfies WorkerResponse);
     }
     return;

@@ -104,10 +104,10 @@ export function sortCronJobs(
   });
 }
 
-const MS_FMT = '#,##0.0" ms"';
+export const MS_FMT = '#,##0.0" ms"';
 const TABLE_HEADER_ROW = 4;
 /** Excel's row limit, less the rows above the data and the totals row. */
-const MAX_TABLE_ROWS = 1_048_576 - TABLE_HEADER_ROW - 1;
+export const MAX_TABLE_ROWS = 1_048_576 - TABLE_HEADER_ROW - 1;
 
 const API_SORT_LABEL = {
   p95Ms: "p95",
@@ -137,14 +137,14 @@ const METHOD_FILL = {
 } as const;
 const METHOD_OTHER = { fill: "FEF3C7", color: "92400E" };
 
-function methodFill(method: string) {
+export function methodFill(method: string) {
   if (method === "GET") return METHOD_FILL.GET;
   if (method === "POST") return METHOD_FILL.POST;
   return METHOD_OTHER;
 }
 
 /** The title, meta and spacer rows above every table. */
-function titleRows(book: XlsxBook, title: string, meta: string): XlsxRow[] {
+export function titleRows(book: XlsxBook, title: string, meta: string): XlsxRow[] {
   const titleStyle = book.style({
     size: 16,
     bold: true,
@@ -160,7 +160,7 @@ function titleRows(book: XlsxBook, title: string, meta: string): XlsxRow[] {
   ];
 }
 
-type ReportColumn<Row> = XlsxColumn<Row> & {
+export type ReportColumn<Row> = XlsxColumn<Row> & {
   name: string;
   width: number;
   total?: "sum" | "label";
@@ -185,7 +185,7 @@ function totalCells<Row>(
   });
 }
 
-function reportTable<Row>(
+export function reportTable<Row>(
   name: string,
   columns: ReportColumn<Row>[],
   rowCount: number,
@@ -203,13 +203,13 @@ function reportTable<Row>(
   };
 }
 
-function errorRange(column: string, rowCount: number): string[] {
+export function errorRange(column: string, rowCount: number): string[] {
   if (rowCount === 0) return [];
   return [`${column}${TABLE_HEADER_ROW + 1}:${column}${TABLE_HEADER_ROW + rowCount}`];
 }
 
 /** A titled sheet holding one sortable, filterable table with a totals row. */
-async function addReportSheet<Row>(
+export async function addReportSheet<Row>(
   book: XlsxBook,
   report: {
     name: string;
@@ -217,7 +217,8 @@ async function addReportSheet<Row>(
     title: string;
     meta: string;
     lastColumn: string;
-    errorColumn: string;
+    /** Whose numbers above zero show in bold red. */
+    errorColumn?: string;
     columns: ReportColumn<Row>[];
     rows: Row[];
   },
@@ -237,7 +238,7 @@ async function addReportSheet<Row>(
     foot: (sums) => ({ cells: totalCells(tableName, columns, sums) }),
     merges: [`A1:${lastColumn}1`, `A2:${lastColumn}2`],
     tables: [reportTable(tableName, columns, rows.length)],
-    alerts: errorRange(report.errorColumn, rows.length),
+    alerts: report.errorColumn ? errorRange(report.errorColumn, rows.length) : [],
   });
 }
 
@@ -247,7 +248,7 @@ function pushIf(parts: string[], condition: boolean, value: string): void {
   if (condition) parts.push(value);
 }
 
-function buildApiFilterMeta(
+export function buildApiFilterMeta(
   filters?: Partial<AnalysisFilters>,
   sortKey?: ApiSortKey,
   sortDir: SortDirection = "desc",
@@ -432,7 +433,7 @@ async function buildCronSheet(
 // ── Hourly & Distribution split ─────────────────────────────────────────────
 
 /** Header, data and totals cells of a table small enough to sit beside another one. */
-function tableLines<Row>(
+export function tableLines<Row>(
   tableName: string,
   columns: ReportColumn<Row>[],
   rows: Row[],
@@ -582,7 +583,7 @@ function resolveVisualKpis(
   return { totalCount, totalErrors, errorRate, avgMs, p95 };
 }
 
-function kpiRows(book: XlsxBook, kpis: [string, string | number][]): XlsxRow[] {
+export function kpiRows(book: XlsxBook, kpis: [string, string | number][]): XlsxRow[] {
   const label = book.style({
     size: 10,
     bold: true,
@@ -604,7 +605,7 @@ function kpiRows(book: XlsxBook, kpis: [string, string | number][]): XlsxRow[] {
   ];
 }
 
-async function addChartImages(
+export async function addChartImages(
   book: XlsxBook,
   charts: ReturnType<typeof generateAllChartImages>,
 ): Promise<XlsxImage[]> {
@@ -779,7 +780,7 @@ function resolveExportRows(
   return { api, cron };
 }
 
-function buildSourceLabel(state: ReturnType<typeof analysisStore.getState>): string | null {
+export function buildSourceLabel(state: ReturnType<typeof analysisStore.getState>): string | null {
   if (state.sourceKind === "file" && state.fileName) {
     return `${state.fileName}${state.fileSize != null ? ` (${formatBytes(state.fileSize)})` : ""}`;
   }

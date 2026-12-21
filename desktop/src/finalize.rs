@@ -494,14 +494,7 @@ pub fn endpoint_timeline(
     method: &str,
     path: &str,
 ) -> Result<EndpointTimeline, String> {
-    let method = METHODS
-        .iter()
-        .position(|&m| m == method)
-        .ok_or_else(|| format!("unknown method {method}"))? as u8;
-    let mode = mode_code(options.normalize_mode.as_deref());
-    let status = status_code(options.status_family.as_deref());
-    let min_ms = options.min_ms.unwrap_or(0.0);
-    let date_filter = options.date_filter.clone().unwrap_or_default();
+    let (method, mode, status, min_ms, date_filter) = endpoint_query(options, method)?;
     let parts: Vec<Vec<pm2_core::TimelineBucket>> = shards
         .par_iter_mut()
         .map(|e| {
@@ -516,6 +509,189 @@ pub fn endpoint_timeline(
         })
         .collect();
     Ok(merge_timeline(&parts))
+}
+
+/// The method index and filter codes the engines take for one endpoint query.
+fn endpoint_query(
+    options: &Pm2ParseOptions,
+    method: &str,
+) -> Result<(u8, u8, u8, f32, String), String> {
+    let method = METHODS
+        .iter()
+        .position(|&m| m == method)
+        .ok_or_else(|| format!("unknown method {method}"))? as u8;
+    Ok((
+        method,
+        mode_code(options.normalize_mode.as_deref()),
+        status_code(options.status_family.as_deref()),
+        options.min_ms.unwrap_or(0.0),
+        options.date_filter.clone().unwrap_or_default(),
+    ))
+}
+
+/// One endpoint's requests by hour, status code and exact path: `EndpointDetail` in
+/// `src/parser/types.ts`.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EndpointDetail {
+    timeline: EndpointTimeline,
+    statuses: Vec<EndpointStatus>,
+    paths: EndpointPaths,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EndpointStatus {
+    status: u16,
+    count: u32,
+    avg_ms: f64,
+    min_ms: f64,
+    p50_ms: f64,
+    p95_ms: f64,
+    p99_ms: f64,
+    max_ms: f64,
+}
+
+/// One entry per exact path in each column, busiest first.
+#[derive(serde::Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct EndpointPaths {
+    path: Vec<String>,
+    count: Vec<u32>,
+    client_errors: Vec<u32>,
+    server_errors: Vec<u32>,
+    avg_ms: Vec<f64>,
+    min_ms: Vec<f64>,
+    max_ms: Vec<f64>,
+    first_seen: Vec<u32>,
+    last_seen: Vec<u32>,
+}
+
+/// [`pm2_core::Engine::endpoint_detail`] on every shard, merged into [`EndpointDetail`] JSON.
+pub fn endpoint_detail(
+    shards: &mut [Pm2Engine],
+    options: &Pm2ParseOptions,
+    method: &str,
+    path: &str,
+) -> Result<String, String> {
+    let (method, mode, status, min_ms, date_filter) = endpoint_query(options, method)?;
+    let mut parts: Vec<pm2_core::EndpointDetail> = shards
+        .par_iter_mut()
+        .map(|e| {
+            e.endpoint_detail_parts(
+                mode,
+                status,
+                min_ms,
+                date_filter.as_bytes(),
+                method,
+                path.as_bytes(),
+            )
+        })
+        .collect();
+    let buckets: Vec<Vec<pm2_core::TimelineBucket>> = parts
+        .iter_mut()
+        .map(|part| std::mem::take(&mut part.buckets))
+        .collect();
+    let detail = EndpointDetail {
+        timeline: merge_timeline(&buckets),
+        statuses: merge_statuses(&mut parts),
+        paths: merge_paths(&parts),
+    };
+    serde_json::to_string(&detail).map_err(|e| e.to_string())
+}
+
+fn merge_statuses(parts: &mut [pm2_core::EndpointDetail]) -> Vec<EndpointStatus> {
+    let mut merged: Vec<pm2_core::StatusStat> = Vec::new();
+    for stat in parts.iter_mut().flat_map(|part| part.statuses.drain(..)) {
+        let Some(into) = merged.iter_mut().find(|known| known.status == stat.status) else {
+            merged.push(stat);
+            continue;
+        };
+        into.count += stat.count;
+        into.sum += stat.sum;
+        into.min = into.min.min(stat.min);
+        into.max = into.max.max(stat.max);
+        into.sketch.merge(stat.sketch);
+    }
+    merged.sort_unstable_by(|a, b| b.count.cmp(&a.count).then(a.status.cmp(&b.status)));
+    merged
+        .iter()
+        .map(|stat| {
+            let [p50, _, p95, p99] = stat.sketch.quantiles4_ms();
+            EndpointStatus {
+                status: stat.status,
+                count: stat.count,
+                avg_ms: round2(stat.sum / stat.count.max(1) as f64),
+                min_ms: round2(stat.min as f64),
+                p50_ms: round2(p50 as f64),
+                p95_ms: round2(p95 as f64),
+                p99_ms: round2(p99 as f64),
+                max_ms: round2(stat.max as f64),
+            }
+        })
+        .collect()
+}
+
+/// One exact path's hits over every shard.
+struct PathTotals<'a> {
+    text: &'a [u8],
+    count: u32,
+    client_errors: u32,
+    server_errors: u32,
+    sum: f64,
+    min: f32,
+    max: f32,
+    first: u32,
+    last: u32,
+}
+
+fn merge_paths(parts: &[pm2_core::EndpointDetail]) -> EndpointPaths {
+    let mut index: HashMap<&[u8], usize> = HashMap::new();
+    let mut merged: Vec<PathTotals> = Vec::new();
+    for part in parts {
+        for stat in &part.paths {
+            let text = &part.path_text[stat.start as usize..(stat.start + stat.len) as usize];
+            let at = *index.entry(text).or_insert_with(|| {
+                merged.push(PathTotals {
+                    text,
+                    count: 0,
+                    client_errors: 0,
+                    server_errors: 0,
+                    sum: 0.0,
+                    min: f32::INFINITY,
+                    max: 0.0,
+                    first: 0,
+                    last: 0,
+                });
+                merged.len() - 1
+            });
+            let into = &mut merged[at];
+            into.count += stat.count;
+            into.client_errors += stat.client_errors;
+            into.server_errors += stat.server_errors;
+            into.sum += stat.sum;
+            into.min = into.min.min(stat.min);
+            into.max = into.max.max(stat.max);
+            if stat.first > 0 && (into.first == 0 || stat.first < into.first) {
+                into.first = stat.first;
+            }
+            into.last = into.last.max(stat.last);
+        }
+    }
+    merged.sort_unstable_by(|a, b| b.count.cmp(&a.count).then(a.text.cmp(b.text)));
+    let mut paths = EndpointPaths::default();
+    for row in &merged {
+        paths.path.push(String::from_utf8_lossy(row.text).into_owned());
+        paths.count.push(row.count);
+        paths.client_errors.push(row.client_errors);
+        paths.server_errors.push(row.server_errors);
+        paths.avg_ms.push(round2(row.sum / row.count.max(1) as f64));
+        paths.min_ms.push(round2(row.min as f64));
+        paths.max_ms.push(round2(row.max as f64));
+        paths.first_seen.push(row.first);
+        paths.last_seen.push(row.last);
+    }
+    paths
 }
 
 /// Shard buckets → days (with their hours) and the hour-of-day profile.

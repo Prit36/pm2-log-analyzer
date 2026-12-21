@@ -4,6 +4,8 @@ import type {
   CronAggregated,
   CronEventCompact,
   DaySummary,
+  EndpointDetail,
+  EndpointStatus,
   EndpointTimeline,
   HourlyBucket,
   ParseOptions,
@@ -385,6 +387,132 @@ export function mergeTimelineBuckets(buckets: TimelineBucketPartial[]): Endpoint
     dailyStats,
     hourlyStats: Array.from({ length: 24 }, (_, hour) => timelineHour(hour, profile[hour])),
   };
+}
+
+type StatusAcc = { count: number; sum: number; min: number; max: number; sketch: RelHist };
+
+/**
+ * Every shard's detail of one endpoint (`decodeEndpointDetailWire`), merged into what
+ * `finish` returns. Paths are kept in columns, so a million of them never become objects.
+ */
+export class EndpointDetailMerge {
+  private readonly timeline: TimelineBucketPartial[] = [];
+  private readonly statuses = new Map<number, StatusAcc>();
+  private readonly index = new Map<string, number>();
+  private readonly path: string[] = [];
+  private readonly count: number[] = [];
+  private readonly clientErrors: number[] = [];
+  private readonly serverErrors: number[] = [];
+  private readonly sum: number[] = [];
+  private readonly min: number[] = [];
+  private readonly max: number[] = [];
+  private readonly first: number[] = [];
+  private readonly last: number[] = [];
+
+  addBucket(bucket: TimelineBucketPartial): void {
+    this.timeline.push(bucket);
+  }
+
+  addStatus(
+    status: number,
+    count: number,
+    sum: number,
+    min: number,
+    max: number,
+    sketch: RelHistWire,
+  ): void {
+    let acc = this.statuses.get(status);
+    if (!acc) {
+      acc = { count: 0, sum: 0, min: Infinity, max: 0, sketch: makeRelHist() };
+      this.statuses.set(status, acc);
+    }
+    acc.count += count;
+    acc.sum += sum;
+    acc.min = Math.min(acc.min, min);
+    acc.max = Math.max(acc.max, max);
+    acc.sketch.mergeWire(sketch);
+  }
+
+  /** `first` and `last` are `YYYYMMDD * 32 + hour`, 0 without a dated request. */
+  addPath(
+    path: string,
+    count: number,
+    clientErrors: number,
+    serverErrors: number,
+    sum: number,
+    min: number,
+    max: number,
+    first: number,
+    last: number,
+  ): void {
+    let at = this.index.get(path);
+    if (at === undefined) {
+      at = this.path.push(path) - 1;
+      this.index.set(path, at);
+      this.count.push(count);
+      this.clientErrors.push(clientErrors);
+      this.serverErrors.push(serverErrors);
+      this.sum.push(sum);
+      this.min.push(min);
+      this.max.push(max);
+      this.first.push(first);
+      this.last.push(last);
+      return;
+    }
+    this.count[at]! += count;
+    this.clientErrors[at]! += clientErrors;
+    this.serverErrors[at]! += serverErrors;
+    this.sum[at]! += sum;
+    this.min[at] = Math.min(this.min[at]!, min);
+    this.max[at] = Math.max(this.max[at]!, max);
+    if (first > 0 && (this.first[at] === 0 || first < this.first[at]!)) this.first[at] = first;
+    this.last[at] = Math.max(this.last[at]!, last);
+  }
+
+  finish(): EndpointDetail {
+    const statuses: EndpointStatus[] = [];
+    for (const [status, acc] of this.statuses) {
+      const [p50, , p95, p99] = acc.sketch.quantiles4();
+      statuses.push({
+        status,
+        count: acc.count,
+        avgMs: acc.count > 0 ? acc.sum / acc.count : 0,
+        minMs: acc.min,
+        p50Ms: p50,
+        p95Ms: p95,
+        p99Ms: p99,
+        maxMs: acc.max,
+      });
+    }
+    statuses.sort((a, b) => b.count - a.count || a.status - b.status);
+
+    const { path, count } = this;
+    const order = new Uint32Array(path.length);
+    for (let i = 0; i < order.length; i++) order[i] = i;
+    order.sort((a, b) => count[b]! - count[a]! || (path[a]! < path[b]! ? -1 : 1));
+    const pick = (from: number[], to: Float64Array | Uint32Array) => {
+      for (let i = 0; i < order.length; i++) to[i] = from[order[i]!]!;
+      return to;
+    };
+    const n = order.length;
+    const avgMs = new Float64Array(n);
+    for (let i = 0; i < n; i++) avgMs[i] = this.sum[order[i]!]! / this.count[order[i]!]!;
+    return {
+      timeline: mergeTimelineBuckets(this.timeline),
+      statuses,
+      paths: {
+        path: Array.from(order, (i) => path[i]!),
+        count: pick(count, new Uint32Array(n)),
+        clientErrors: pick(this.clientErrors, new Uint32Array(n)),
+        serverErrors: pick(this.serverErrors, new Uint32Array(n)),
+        avgMs,
+        minMs: pick(this.min, new Float64Array(n)),
+        maxMs: pick(this.max, new Float64Array(n)),
+        firstSeen: pick(this.first, new Uint32Array(n)),
+        lastSeen: pick(this.last, new Uint32Array(n)),
+      },
+    };
+  }
 }
 
 export function finalizeHourlyStats(partial: HourlyPartial): HourlyBucket[] {

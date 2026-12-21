@@ -81,6 +81,38 @@ export class Pm2Engine {
         return v1;
     }
     /**
+     * One endpoint's filtered hits by hour, status and exact path; see
+     * [`store::encode_detail`].
+     * @param {number} normalize_mode
+     * @param {number} status_family
+     * @param {number} min_ms
+     * @param {Uint8Array | number[]} date_filter
+     * @param {number} method
+     * @param {Uint8Array | number[]} path
+     * @returns {Uint8Array}
+     */
+    endpoint_detail(normalize_mode, status_family, min_ms, date_filter, method, path) {
+        const val3 = +normalize_mode;
+        const val4 = +status_family;
+        const val5 = +min_ms;
+        const val6 = +method;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArray8ToWasm0(date_filter, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray8ToWasm0(path, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.pm2engine_endpoint_detail(this.__wbg_ptr, val3, val4, val5, ptr0, len0, val6, ptr1, len1);
+        var v7 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v7;
+    }
+    /**
      * One endpoint's filtered hits by date and hour; see [`store::encode_timeline`].
      * @param {number} normalize_mode
      * @param {number} status_family

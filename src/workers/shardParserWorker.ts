@@ -83,6 +83,8 @@ export type ShardRequest =
       /** Index into `METHODS`. */
       method: number;
       path: string;
+      /** Also totals per status code and exact path (`store::encode_detail`). */
+      detail: boolean;
     };
 
 /** Per-shard parse critical-path pieces (coordinator takes max across shards). */
@@ -665,15 +667,16 @@ self.onmessage = async (e: MessageEvent<ShardRequest>) => {
     }
 
     if (msg.type === "ENDPOINT_TIMELINE") {
+      const query = [
+        normalizeModeCode(msg.normalizeMode),
+        statusFamilyCode(msg.statusFamily),
+        msg.minMs,
+        dateFilterBytes(msg.dateFilter),
+        msg.method,
+        new TextEncoder().encode(msg.path),
+      ] as const;
       const wire = transferableBuffer(
-        engine.endpoint_timeline(
-          normalizeModeCode(msg.normalizeMode),
-          statusFamilyCode(msg.statusFamily),
-          msg.minMs,
-          dateFilterBytes(msg.dateFilter),
-          msg.method,
-          new TextEncoder().encode(msg.path),
-        ),
+        msg.detail ? engine.endpoint_detail(...query) : engine.endpoint_timeline(...query),
       );
       self.postMessage(
         {

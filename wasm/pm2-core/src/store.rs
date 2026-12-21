@@ -4,7 +4,9 @@ pub use decoded::{
     decode_pm2_partial, merge_decoded_partials, merge_two_decoded, DecodedEndpoint,
     DecodedPartial, DecodedSummary,
 };
-pub use timeline::{encode_timeline, TimelineBucket};
+pub use timeline::{
+    encode_detail, encode_timeline, EndpointDetail, PathStat, StatusStat, TimelineBucket,
+};
 pub use wire::{
     encode_cron_vec, encode_daily_vec, encode_dates_vec, encode_hourly_vec, encode_unmatched_vec,
     merge_pm2_columns, merge_pm2_partials,

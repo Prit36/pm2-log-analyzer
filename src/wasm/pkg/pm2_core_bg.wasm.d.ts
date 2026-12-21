@@ -11,6 +11,7 @@ export const pm2engine_daily_wire: (a: number) => [number, number];
 export const pm2engine_dates_wire: (a: number) => [number, number];
 export const pm2engine_end_shard: (a: number) => void;
 export const pm2engine_end_stream: (a: number, b: number) => [number, number];
+export const pm2engine_endpoint_detail: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
 export const pm2engine_endpoint_timeline: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
 export const pm2engine_ensure_mode: (a: number, b: number) => void;
 export const pm2engine_feed: (a: number, b: number, c: number) => number;

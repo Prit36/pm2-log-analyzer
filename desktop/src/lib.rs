@@ -2547,6 +2547,23 @@ fn pm2_endpoint_timeline(
     finalize::endpoint_timeline(shards, &options, &method, &path)
 }
 
+fn pm2_endpoint_detail(
+    options: Pm2ParseOptions,
+    method: String,
+    path: String,
+    app: AppHandle,
+) -> Result<Option<PayloadRef>, String> {
+    let json = {
+        let state = app.state();
+        let shards = &mut state.pm2.lock().unwrap().engine;
+        if shards.is_empty() {
+            return Err("PM2 engine is not initialized".into());
+        }
+        finalize::endpoint_detail(shards, &options, &method, &path)?
+    };
+    Ok(publish_payload(json))
+}
+
 fn parse_mongo_files(
     paths: Vec<String>,
     options: MongoFilterOptions,

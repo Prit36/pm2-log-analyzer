@@ -28,6 +28,11 @@ export class Pm2Engine {
      */
     end_stream(id: number): Uint8Array;
     /**
+     * One endpoint's filtered hits by hour, status and exact path; see
+     * [`store::encode_detail`].
+     */
+    endpoint_detail(normalize_mode: number, status_family: number, min_ms: number, date_filter: Uint8Array | number[], method: number, path: Uint8Array | number[]): Uint8Array;
+    /**
      * One endpoint's filtered hits by date and hour; see [`store::encode_timeline`].
      */
     endpoint_timeline(normalize_mode: number, status_family: number, min_ms: number, date_filter: Uint8Array | number[], method: number, path: Uint8Array | number[]): Uint8Array;
@@ -92,6 +97,7 @@ export interface InitOutput {
     readonly pm2engine_dates_wire: (a: number) => [number, number];
     readonly pm2engine_end_shard: (a: number) => void;
     readonly pm2engine_end_stream: (a: number, b: number) => [number, number];
+    readonly pm2engine_endpoint_detail: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly pm2engine_endpoint_timeline: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly pm2engine_ensure_mode: (a: number, b: number) => void;
     readonly pm2engine_feed: (a: number, b: number, c: number) => number;
