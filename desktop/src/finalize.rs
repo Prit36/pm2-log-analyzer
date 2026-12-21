@@ -529,12 +529,11 @@ fn endpoint_query(
     ))
 }
 
-/// One endpoint's requests by hour, status code and exact path: `EndpointDetail` in
+/// One endpoint's requests by status code and exact path: `EndpointDetail` in
 /// `src/parser/types.ts`.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct EndpointDetail {
-    timeline: EndpointTimeline,
     statuses: Vec<EndpointStatus>,
     paths: EndpointPaths,
 }
@@ -588,12 +587,7 @@ pub fn endpoint_detail(
             )
         })
         .collect();
-    let buckets: Vec<Vec<pm2_core::TimelineBucket>> = parts
-        .iter_mut()
-        .map(|part| std::mem::take(&mut part.buckets))
-        .collect();
     let detail = EndpointDetail {
-        timeline: merge_timeline(&buckets),
         statuses: merge_statuses(&mut parts),
         paths: merge_paths(&parts),
     };

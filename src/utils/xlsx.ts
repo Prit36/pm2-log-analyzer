@@ -354,6 +354,26 @@ function nextReply(worker: Worker): Promise<Uint8Array<ArrayBuffer>[]> {
   });
 }
 
+type StartedWorker = { worker: Worker; booted: Promise<unknown>; unused: number };
+
+/** A worker started by `warmXlsx` for the next `buildXlsx`. */
+let spare: StartedWorker | undefined;
+const SPARE_LIFETIME_MS = 20_000;
+
+/**
+ * Starts the next export's worker now (it takes ~15 ms), when an export is likely to
+ * follow, such as when the pointer reaches its button. Closed if no export takes it in 20 s.
+ */
+export function warmXlsx(): void {
+  if (spare) return;
+  const worker = new XlsxWorker();
+  const unused = window.setTimeout(() => {
+    worker.terminate();
+    spare = undefined;
+  }, SPARE_LIFETIME_MS);
+  spare = { worker, booted: nextReply(worker), unused };
+}
+
 /**
  * Builds an .xlsx file. The sheets `build` adds are streamed to a worker, which writes and
  * compresses them as they arrive and is gone once the file is done.
@@ -362,11 +382,14 @@ export async function buildXlsx(
   properties: XlsxProperties,
   build: (book: XlsxBook) => Promise<void>,
 ): Promise<Blob> {
-  const worker = new XlsxWorker();
+  const started = spare;
+  spare = undefined;
+  if (started) window.clearTimeout(started.unused);
+  const worker = started?.worker ?? new XlsxWorker();
   try {
     // Chromium holds back what a page posts in the task that hears from a new worker until
     // that task ends, so the first rows would reach it late without another task.
-    const ready = nextReply(worker).then(nextTask);
+    const ready = (started?.booted ?? nextReply(worker)).then(nextTask);
     const done = ready.then(() => nextReply(worker));
     // A worker failure before `build` returns is reported by the final await.
     done.catch(() => {});

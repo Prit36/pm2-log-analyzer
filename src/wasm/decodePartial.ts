@@ -282,55 +282,9 @@ export type DailyPartial = {
 
 /** Decode `store::encode_timeline`: one endpoint's (date, hour) buckets from one shard. */
 export function decodeTimelineWire(buf: Uint8Array): TimelineBucketPartial[] {
-  const buckets: TimelineBucketPartial[] = [];
-  readTimeline(buf, new DataView(buf.buffer, buf.byteOffset, buf.byteLength), (bucket) =>
-    buckets.push(bucket),
-  );
-  return buckets;
-}
-
-/** Decode `store::encode_detail`: one shard's buckets, statuses and paths of one endpoint. */
-export function decodeEndpointDetailWire(buf: Uint8Array, into: EndpointDetailMerge): void {
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-  let o = readTimeline(buf, view, (bucket) => into.addBucket(bucket));
-  const statusCount = u32(view, o);
-  o += 4;
-  for (let i = 0; i < statusCount; i++) {
-    const status = view.getUint16(o, true);
-    const count = u32(view, o + 4);
-    const sum = f64(view, o + 8);
-    const min = f32(view, o + 16);
-    const max = f32(view, o + 20);
-    const { sketch, next } = decodeSketchAt(view, o + 28); // + 24: sketch length
-    o = next;
-    into.addStatus(status, count, sum, min, max, sketch);
-  }
-  const pathCount = u32(view, o);
-  o += 4;
-  for (let i = 0; i < pathCount; i++) {
-    const length = u32(view, o + 36);
-    into.addPath(
-      dec.decode(buf.subarray(o + 40, o + 40 + length)),
-      u32(view, o),
-      u32(view, o + 4),
-      u32(view, o + 8),
-      f64(view, o + 12),
-      f32(view, o + 20),
-      f32(view, o + 24),
-      u32(view, o + 28),
-      u32(view, o + 32),
-    );
-    o += 40 + length;
-  }
-}
-
-/** Read the buckets of `store::encode_timeline` at the start of `buf`; returns where they end. */
-function readTimeline(
-  buf: Uint8Array,
-  view: DataView,
-  onBucket: (bucket: TimelineBucketPartial) => void,
-): number {
   const n = u32(view, 0);
+  const buckets: TimelineBucketPartial[] = [];
   let o = 4;
   for (let i = 0; i < n; i++) {
     const date = buf[o] === 1 ? dec.decode(buf.subarray(o + 1, o + 11)) : null;
@@ -342,9 +296,50 @@ function readTimeline(
     const max = f32(view, o + 32);
     const { sketch, next } = decodeSketchAt(view, o + 40); // + 4: sketch length
     o = next;
-    onBucket({ date, hour, count, errorCount, slowCount, sum, max, sketch });
+    buckets.push({ date, hour, count, errorCount, slowCount, sum, max, sketch });
   }
-  return o;
+  return buckets;
+}
+
+/** Decode `store::encode_detail`: one shard's statuses and paths of one endpoint. */
+export function decodeEndpointDetailWire(buf: Uint8Array, into: EndpointDetailMerge): void {
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const statusCount = u32(view, 0);
+  let o = 4;
+  for (let i = 0; i < statusCount; i++) {
+    const status = view.getUint16(o, true);
+    const count = u32(view, o + 4);
+    const sum = f64(view, o + 8);
+    const min = f32(view, o + 16);
+    const max = f32(view, o + 20);
+    const { sketch, next } = decodeSketchAt(view, o + 28); // + 24: sketch length
+    o = next;
+    into.addStatus(status, count, sum, min, max, sketch);
+  }
+  const pathCount = u32(view, o);
+  // ASCII text decodes once and is cut at byte offsets; one call per path costs ~1.6x more.
+  const ascii = u32(view, o + 4) === 1;
+  o += 8;
+  const textAt = o + pathCount * 40;
+  const text = ascii ? dec.decode(buf.subarray(textAt)) : "";
+  let start = 0;
+  for (let i = 0; i < pathCount; i++, o += 40) {
+    const length = u32(view, o + 36);
+    into.addPath(
+      ascii
+        ? text.slice(start, start + length)
+        : dec.decode(buf.subarray(textAt + start, textAt + start + length)),
+      u32(view, o),
+      u32(view, o + 4),
+      u32(view, o + 8),
+      f64(view, o + 12),
+      f32(view, o + 20),
+      f32(view, o + 24),
+      u32(view, o + 28),
+      u32(view, o + 32),
+    );
+    start += length;
+  }
 }
 
 export function decodeDatesWire(buf: Uint8Array): string[] {

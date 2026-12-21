@@ -3,10 +3,11 @@ import type {
   DaySummary,
   EndpointDetail,
   EndpointStatus,
+  EndpointTimeline,
   HourlyBucket,
 } from "../parser";
 import { share } from "../components/charts/kit";
-import { fetchEndpointDetail } from "../hooks/useParserWorker";
+import { fetchEndpointDetail, fetchEndpointTimeline } from "../hooks/useParserWorker";
 import { analysisStore } from "../store/analysisStore";
 import { generateAllChartImages } from "./chartRenderer";
 import { formatHour } from "./dateTime";
@@ -28,6 +29,8 @@ import {
 import { formatDate, formatDuration, formatMs, formatMsTick, formatNum } from "./format";
 import { binLabel, binOf, LATENCY_BIN_COUNT } from "./latencyBins";
 import { buildXlsx, downloadXlsx, type XlsxBook, type XlsxCell, type XlsxRow } from "./xlsx";
+
+export { warmXlsx } from "./xlsx";
 
 /** The drawer's totals over the endpoints the table lists, and the endpoint's ranks there. */
 export type EndpointContext = {
@@ -55,11 +58,13 @@ type HourRow = { date: string; hour: HourlyBucket };
 /**
  * Everything stored about one endpoint under the current filters, as an Excel workbook: the
  * drawer's numbers, status codes, days, hours, latency bins, every exact URL behind it, and
- * charts. The parser answers in one pass over its rows; the sheets stream to the Excel worker.
+ * charts. `timeline` is the drawer's request for the endpoint's hours: the charts are drawn
+ * from it while the parser totals statuses and URLs, and the sheets stream to the Excel worker.
  */
 export async function exportEndpoint(
   row: AggregatedEndpoint,
   context: EndpointContext,
+  timeline: Promise<EndpointTimeline | null>,
 ): Promise<void> {
   const state = analysisStore.getState();
   const { dateFilter, statusFamily, minMs, normalizeMode } = state.filters;
@@ -75,8 +80,13 @@ export async function exportEndpoint(
     );
     const meta = `Endpoint: ${row.method} ${row.path}  |  ${filterMeta}`;
     const detail = fetchEndpointDetail(row.method, row.path);
+    // Asked again when the drawer's request failed or a newer one replaced it.
+    const hours = timeline
+      .then((answer) => answer ?? fetchEndpointTimeline(row.method, row.path))
+      .then((answer) => answer ?? Promise.reject(new Error("Endpoint timeline unavailable")));
     // Awaited inside the build; this keeps an early failure from going unhandled meanwhile.
     detail.catch(() => {});
+    hours.catch(() => {});
     const blob = await buildXlsx(
       {
         creator: "PM2 Log Analyzer",
@@ -84,24 +94,22 @@ export async function exportEndpoint(
         subject: source ?? "",
       },
       async (book) => {
-        // Drawn while the sheets are written, and encoded by the worker meanwhile.
-        const images = detail.then(({ timeline }) =>
-          addChartImages(
-            book,
-            generateAllChartImages([row], timeline.hourlyStats, timeline.dailyStats),
-          ),
+        // Drawn while the parser answers, and encoded by the worker meanwhile.
+        const images = hours.then(({ hourlyStats, dailyStats }) =>
+          addChartImages(book, generateAllChartImages([row], hourlyStats, dailyStats)),
         );
         images.catch(() => {});
         await book.ready;
+        const { dailyStats, hourlyStats } = await hours;
         const data = await detail;
-        const hours = datedHours(data.timeline.dailyStats);
-        await buildOverviewSheet(book, row, context, data, hours, meta);
+        const dated = datedHours(dailyStats);
+        await buildOverviewSheet(book, row, context, data, dailyStats, dated, meta);
         await buildStatusSheet(book, row, data.statuses, meta);
-        if (data.timeline.dailyStats.length > 0) {
-          await buildDailySheet(book, data.timeline.dailyStats, meta);
-          await buildHourlySheet(book, hours, meta);
+        if (dailyStats.length > 0) {
+          await buildDailySheet(book, dailyStats, meta);
+          await buildHourlySheet(book, dated, meta);
         }
-        await buildProfileSheet(book, row, data.timeline.hourlyStats, meta);
+        await buildProfileSheet(book, row, hourlyStats, meta);
         const { path } = data.paths;
         if (path.length > 1 || (path.length === 1 && path[0] !== row.path))
           await buildUrlSheet(book, row, data, meta);
@@ -160,7 +168,8 @@ async function buildOverviewSheet(
   book: XlsxBook,
   row: AggregatedEndpoint,
   context: EndpointContext,
-  { statuses, paths, timeline }: EndpointDetail,
+  { statuses, paths }: EndpointDetail,
+  days: DaySummary[],
   hours: HourRow[],
   meta: string,
 ) {
@@ -231,7 +240,6 @@ async function buildOverviewSheet(
     line("Maximum", row.maxMs, ms),
   ];
 
-  const days = timeline.dailyStats;
   if (days.length > 0) {
     let busiestDay = days[0]!;
     for (const day of days) if (day.count > busiestDay.count) busiestDay = day;

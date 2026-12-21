@@ -28,7 +28,7 @@ export class Pm2Engine {
      */
     end_stream(id: number): Uint8Array;
     /**
-     * One endpoint's filtered hits by hour, status and exact path; see
+     * One endpoint's filtered hits by status and exact path; see
      * [`store::encode_detail`].
      */
     endpoint_detail(normalize_mode: number, status_family: number, min_ms: number, date_filter: Uint8Array | number[], method: number, path: Uint8Array | number[]): Uint8Array;

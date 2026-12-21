@@ -81,7 +81,7 @@ export class Pm2Engine {
         return v1;
     }
     /**
-     * One endpoint's filtered hits by hour, status and exact path; see
+     * One endpoint's filtered hits by status and exact path; see
      * [`store::encode_detail`].
      * @param {number} normalize_mode
      * @param {number} status_family

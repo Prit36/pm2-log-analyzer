@@ -396,7 +396,6 @@ type StatusAcc = { count: number; sum: number; min: number; max: number; sketch:
  * `finish` returns. Paths are kept in columns, so a million of them never become objects.
  */
 export class EndpointDetailMerge {
-  private readonly timeline: TimelineBucketPartial[] = [];
   private readonly statuses = new Map<number, StatusAcc>();
   private readonly index = new Map<string, number>();
   private readonly path: string[] = [];
@@ -408,10 +407,6 @@ export class EndpointDetailMerge {
   private readonly max: number[] = [];
   private readonly first: number[] = [];
   private readonly last: number[] = [];
-
-  addBucket(bucket: TimelineBucketPartial): void {
-    this.timeline.push(bucket);
-  }
 
   addStatus(
     status: number,
@@ -498,7 +493,6 @@ export class EndpointDetailMerge {
     const avgMs = new Float64Array(n);
     for (let i = 0; i < n; i++) avgMs[i] = this.sum[order[i]!]! / this.count[order[i]!]!;
     return {
-      timeline: mergeTimelineBuckets(this.timeline),
       statuses,
       paths: {
         path: Array.from(order, (i) => path[i]!),

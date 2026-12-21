@@ -227,7 +227,7 @@ impl Pm2Engine {
         ))
     }
 
-    /// One endpoint's filtered hits by hour, status and exact path; see
+    /// One endpoint's filtered hits by status and exact path; see
     /// [`store::encode_detail`].
     pub fn endpoint_detail(
         &mut self,

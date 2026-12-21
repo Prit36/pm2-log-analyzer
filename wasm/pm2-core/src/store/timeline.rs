@@ -173,7 +173,6 @@ impl PathStat {
 
 /// See [`Engine::endpoint_detail`].
 pub struct EndpointDetail {
-    pub buckets: Vec<TimelineBucket>,
     /// In first-hit order (a sort here would cost kilobytes of Wasm; callers sort merged).
     pub statuses: Vec<StatusStat>,
     /// In first-hit order.
@@ -190,13 +189,15 @@ fn day_number(date: &[u8; 10]) -> u32 {
     digits(0..4) * 10_000 + digits(5..7) * 100 + digits(8..10)
 }
 
-/// Encode a detail for JS: the [`encode_timeline`] bytes, then `[u32 n]` and per status
-/// `[u16 status][u16 0][u32 count][f64 sum][f32 min][f32 max][u32 sketch length][sketch]`,
-/// then `[u32 n]` and per path `[u32 count][u32 4xx][u32 5xx][f64 sum][f32 min][f32 max]
-/// [u32 first][u32 last][u32 length][path]`.
+/// Encode a detail for JS: `[u32 n]` and per status `[u16 status][u16 0][u32 count]
+/// [f64 sum][f32 min][f32 max][u32 sketch length][sketch]`, then `[u32 n][u32 ascii]`, per
+/// path `[u32 count][u32 4xx][u32 5xx][f64 sum][f32 min][f32 max][u32 first][u32 last]
+/// [u32 length]`, and the text of every path after the last. `ascii` (1 when the text is all
+/// ASCII) lets JS decode the text at once and cut it at byte offsets.
 pub fn encode_detail(detail: &EndpointDetail) -> Vec<u8> {
-    let mut out = encode_timeline(&detail.buckets);
-    out.reserve(8 + detail.statuses.len() * 48 + detail.paths.len() * 40 + detail.path_text.len());
+    let mut out = Vec::with_capacity(
+        12 + detail.statuses.len() * 48 + detail.paths.len() * 40 + detail.path_text.len(),
+    );
     out.extend_from_slice(&(detail.statuses.len() as u32).to_le_bytes());
     for stat in &detail.statuses {
         out.extend_from_slice(&stat.status.to_le_bytes());
@@ -208,6 +209,7 @@ pub fn encode_detail(detail: &EndpointDetail) -> Vec<u8> {
         stat.sketch.write_wire(&mut out);
     }
     out.extend_from_slice(&(detail.paths.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(detail.path_text.is_ascii() as u32).to_le_bytes());
     for stat in &detail.paths {
         out.extend_from_slice(&stat.count.to_le_bytes());
         out.extend_from_slice(&stat.client_errors.to_le_bytes());
@@ -218,9 +220,8 @@ pub fn encode_detail(detail: &EndpointDetail) -> Vec<u8> {
         out.extend_from_slice(&stat.first.to_le_bytes());
         out.extend_from_slice(&stat.last.to_le_bytes());
         out.extend_from_slice(&stat.len.to_le_bytes());
-        let start = stat.start as usize;
-        out.extend_from_slice(&detail.path_text[start..start + stat.len as usize]);
     }
+    out.extend_from_slice(&detail.path_text);
     out
 }
 
@@ -294,8 +295,8 @@ impl Engine {
         buckets
     }
 
-    /// Everything stored about one endpoint's filtered hits, in one pass: the hour buckets
-    /// of [`Self::endpoint_timeline`], plus totals per status code and per exact path.
+    /// Totals per status code and per exact path of one endpoint's filtered hits, in one
+    /// pass. Its hours come from [`Self::endpoint_timeline`].
     pub fn endpoint_detail(
         &mut self,
         normalize_mode: u8,
@@ -305,8 +306,6 @@ impl Engine {
         method: u8,
         path: &[u8],
     ) -> EndpointDetail {
-        let mut buckets: Vec<TimelineBucket> = Vec::new();
-        let mut index = vec![0u32; (self.dates.len() + 1) * HOURS_PER_DATE];
         let mut statuses: Vec<StatusStat> = Vec::new();
         // Status (10 bits in an entry) → index + 1 into `statuses`.
         let mut status_index = vec![0u16; 1 << 10];
@@ -326,7 +325,6 @@ impl Engine {
         };
         let Some((filter, endpoint)) = self.endpoint_paths(&query) else {
             return EndpointDetail {
-                buckets,
                 statuses,
                 paths,
                 path_text: Vec::new(),
@@ -336,7 +334,6 @@ impl Engine {
         let bits = endpoint.into_bits(self.path_count());
         let engine = &*self;
         engine.scan(&filter, |path_id| has_path(&bits, path_id), |entry_index| {
-            engine.record_hit(entry_index, &mut index, &mut buckets);
             let entry = engine.entries[entry_index];
             let hist_key = engine.hist_keys[entry_index];
             let status = entry.status();
@@ -356,7 +353,6 @@ impl Engine {
             };
             paths[at as usize].record(entry.duration, status, seen);
         });
-        buckets.sort_unstable_by_key(|bucket| bucket.slot);
         let mut path_text = Vec::new();
         for stat in &mut paths {
             let text = self.path_slice(stat.path_id as usize);
@@ -365,7 +361,6 @@ impl Engine {
             path_text.extend_from_slice(text);
         }
         EndpointDetail {
-            buckets,
             statuses,
             paths,
             path_text,

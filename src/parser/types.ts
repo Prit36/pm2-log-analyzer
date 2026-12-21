@@ -135,9 +135,8 @@ export type EndpointPaths = {
   lastSeen: ArrayLike<number>;
 };
 
-/** Everything stored about one endpoint's filtered requests. */
+/** One endpoint's filtered requests by status code and exact path; its hours are an `EndpointTimeline`. */
 export type EndpointDetail = {
-  timeline: EndpointTimeline;
   /** Busiest first. */
   statuses: EndpointStatus[];
   paths: EndpointPaths;

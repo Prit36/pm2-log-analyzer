@@ -16,6 +16,13 @@ export type ChartTheme = "light" | "dark";
 
 // ── Canvas setup ────────────────────────────────────────────────────────────
 
+/** The chart's bitmap. The canvas then drops its pixels at once instead of at a collection. */
+async function toBitmap(canvas: HTMLCanvasElement): Promise<ImageBitmap> {
+  const bitmap = await createImageBitmap(canvas);
+  canvas.width = 0;
+  return bitmap;
+}
+
 function initChart(
   width: number,
   height: number,
@@ -265,7 +272,7 @@ export function renderTimeVsLatencyChart(
   const count = hourlyStats.length;
   drawTimeVsLatencySeries(ctx, hourlyStats, getX, getY, count, 52, 52 + graphHeight, isDark);
   drawTimeVsLatencyLegend(ctx, isDark);
-  return createImageBitmap(canvas);
+  return toBitmap(canvas);
 }
 
 function drawHourlyBars(
@@ -353,7 +360,7 @@ export function renderHourlyVolumeChart(
   drawHourlyBars(ctx, hourlyStats, getX, hourlyStats.length, graphHeight, maxCount, isDark);
   drawHourlyErrorLine(ctx, hourlyStats, getX, hourlyStats.length, graphHeight, maxError, isDark);
   drawHourlyVolumeLegend(ctx, isDark);
-  return createImageBitmap(canvas);
+  return toBitmap(canvas);
 }
 
 function drawDailyBars(
@@ -441,7 +448,7 @@ export function renderDailyTrendChart(
   drawDailyBars(ctx, dailyStats, getX, dailyStats.length, graphHeight, maxCount, isDark);
   drawDailyP95Line(ctx, dailyStats, getX, dailyStats.length, graphHeight, maxP95, isDark);
   drawDailyTrendLegend(ctx, isDark);
-  return createImageBitmap(canvas);
+  return toBitmap(canvas);
 }
 
 function drawDistributionBars(
@@ -499,7 +506,7 @@ export function renderDistributionChart(
   if (!chart) return undefined;
   const { canvas, ctx, graphHeight, getX, isDark } = chart;
   drawDistributionBars(ctx, buckets, getX, buckets.length, graphHeight, maxCount, isDark);
-  return createImageBitmap(canvas);
+  return toBitmap(canvas);
 }
 
 export async function generateAllChartImages(
