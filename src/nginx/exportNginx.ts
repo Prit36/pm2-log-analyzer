@@ -1,454 +1,463 @@
-import type ExcelJS from "exceljs";
-import { useNginxStore } from "../store/nginxStore";
-import { getNginxExportResult } from "../hooks/useNginxParserWorker";
-import type { NginxBreakdown, NginxHotspot, NginxLatency, NginxTimeBucket } from "./types";
-import { countryName, useIpInfoStore } from "./ipLookup";
-import { agentKindLabel, parseUserAgent } from "./userAgent";
+import { nginxStore } from "../store/nginxStore";
+import { queryNginx } from "../hooks/useNginxParserWorker";
+import { formatNow } from "../utils/dateTime";
+import { formatNum } from "../utils/format";
+import { buildXlsx, downloadXlsx, type XlsxBook, type XlsxColumn } from "../utils/xlsx";
+import type {
+  NginxBreakdown,
+  NginxCounts,
+  NginxEndpoint,
+  NginxErrorGroup,
+  NginxLatency,
+  NginxSite,
+  NginxTimeBucket,
+} from "./types";
+import { countryName, ipInfoStore } from "./ipLookup";
+import { agentKindLabel, parseUserAgent, type ParsedAgent } from "./userAgent";
 
-const { showToast } = useNginxStore.getState();
+const { showToast } = nginxStore.getState();
 const HEADER_ROW = 4;
 const COUNT_FMT = "#,##0";
 const MS_FMT = '#,##0.00" ms"';
 const BYTE_FMT = '#,##0" B"';
 const PERCENT_FMT = "0.0%";
-const timeHeaders = [
-  "Measured",
-  "Avg ms",
-  "Min ms",
-  "Max ms",
-  "p50 ms",
-  "p90 ms",
-  "p95 ms",
-  "p99 ms",
-];
+/** Excel's row limit, less the rows above the data. */
+const MAX_TABLE_ROWS = 1_048_576 - HEADER_ROW;
+const TIME_FIELDS = [
+  ["Measured", "count"],
+  ["Total ms", "totalMs"],
+  ["Avg ms", "avgMs"],
+  ["Min ms", "minMs"],
+  ["Max ms", "maxMs"],
+  ["p50 ms", "p50Ms"],
+  ["p90 ms", "p90Ms"],
+  ["p95 ms", "p95Ms"],
+  ["p99 ms", "p99Ms"],
+] as const satisfies (readonly [string, keyof NginxLatency])[];
 let exporting = false;
 
-type ExportCell = string | number | null;
+type ReportColumn<Row> = { header: string } & (
+  | { text: (row: Row) => string }
+  | { number: (row: Row) => number | null }
+);
 
 function ratio(part: number, total: number): number {
   return total > 0 ? part / total : 0;
 }
 
-function timeValues(time: NginxLatency): ExportCell[] {
-  return [
-    time.count,
-    time.avgMs,
-    time.minMs,
-    time.maxMs,
-    time.p50Ms,
-    time.p90Ms,
-    time.p95Ms,
-    time.p99Ms,
-  ];
+/** "2026-12-13 14:05:00", in the log's own time zone, which is read as UTC. */
+function logTime(t: number): string {
+  return new Date(t).toISOString().slice(0, 19).replace("T", " ");
+}
+
+function timeColumns<Row>(label: string, time: (row: Row) => NginxLatency): ReportColumn<Row>[] {
+  return TIME_FIELDS.map(([name, field]) => ({
+    header: `${label} ${name}`,
+    number: (row) => time(row)[field],
+  }));
 }
 
 function columnWidth(header: string): number {
   if (["Path", "Referrer", "User agent", "Log line"].includes(header)) return 64;
-  if (["Metric", "Country", "Network", "Client IP"].includes(header)) return 30;
+  if (["Metric", "Country", "Network", "Client IP", "Site"].includes(header)) return 30;
   if (header === "Value") return 100;
-  if (header === "Log-local time") return 24;
+  if (header === "Log-local time" || header.endsWith(" seen")) return 24;
   if (header === "Method" || header === "Type") return 12;
   return 20;
 }
 
-function addSheet(
-  workbook: ExcelJS.Workbook,
-  name: string,
-  note: string,
-  headers: string[],
-  rows: ExportCell[][],
-): ExcelJS.Worksheet {
-  const sheet = workbook.addWorksheet(name, {
-    views: [
+function numberFormat(header: string): string {
+  if (header.endsWith(" ms")) return MS_FMT;
+  if (header.endsWith(" %")) return PERCENT_FMT;
+  if (header === "Body bytes") return BYTE_FMT;
+  if (header === "ASN" || header === "HTTP status") return "0";
+  return COUNT_FMT;
+}
+
+/** Lines `text` wraps to in a column of `width`, estimated from its length. */
+function wrappedLines(text: string, width: number): number {
+  if (!text.includes("\n")) return Math.max(1, Math.ceil(text.length / (width - 4)));
+  return text.split("\n").reduce((sum, line) => sum + wrappedLines(line, width), 0);
+}
+
+function rowHeight(lines: number): number {
+  return Math.min(409, Math.max(32, lines * 15 + 8));
+}
+
+/** Title, note and spacer rows, then one table whose header row is `HEADER_ROW`. */
+function sheetFrame(book: XlsxBook, name: string, note: string, headers: string[], rows: number) {
+  const title = book.style({ size: 16, bold: true, color: "0F172A" });
+  const noteStyle = book.style({ color: "475569", middle: true, wrap: true });
+  const header = book.style({ middle: true, wrap: true });
+  const lastColumn = String.fromCharCode(64 + headers.length);
+  return {
+    name,
+    widths: headers.map(columnWidth),
+    freeze: { rows: HEADER_ROW, columns: name === "Endpoints" ? 2 : 1 },
+    hideGridLines: true,
+    head: [
+      { height: 30, cells: [{ value: `Nginx Log Analyzer — ${name}`, style: title }] },
+      { height: 44, cells: [{ value: note, style: noteStyle }] },
+      { height: 8, cells: [] },
+      { height: 32, cells: headers.map((value) => ({ value, style: header })) },
+    ],
+    merges: [`A1:${lastColumn}1`, `A2:${lastColumn}2`],
+    tables: [
       {
-        state: "frozen",
-        ySplit: HEADER_ROW,
-        xSplit: name === "Endpoints" ? 2 : 1,
-        showGridLines: false,
+        name: `Nginx${name.replaceAll(" ", "")}`,
+        row: HEADER_ROW,
+        rowCount: rows,
+        columns: headers.map((header) => ({ name: header })),
       },
     ],
-  });
-  sheet.columns = headers.map((header) => ({ width: columnWidth(header) }));
-  sheet.mergeCells(1, 1, 1, headers.length);
-  sheet.getCell("A1").value = `Nginx Log Analyzer — ${name}`;
-  sheet.getCell("A1").font = { name: "Calibri", size: 16, bold: true, color: { argb: "FF0F172A" } };
-  sheet.getRow(1).height = 30;
-  sheet.mergeCells(2, 1, 2, headers.length);
-  sheet.getCell("A2").value = note;
-  sheet.getCell("A2").font = { name: "Calibri", size: 11, color: { argb: "FF475569" } };
-  sheet.getCell("A2").alignment = { wrapText: true, vertical: "middle" };
-  sheet.getRow(2).height = 44;
-  sheet.getRow(3).height = 8;
-  sheet.addTable({
-    name: `Nginx${name.replaceAll(" ", "")}`,
-    ref: `A${HEADER_ROW}`,
-    headerRow: true,
-    style: { theme: "TableStyleMedium2", showRowStripes: true },
-    columns: headers.map((header) => ({ name: header, filterButton: true })),
-    rows,
-  });
-  sheet.getRow(HEADER_ROW).height = 32;
-  sheet.getRow(HEADER_ROW).alignment = { wrapText: true, vertical: "middle" };
-  for (let index = 0; index < headers.length; index++) {
-    const header = headers[index]!;
-    const column = sheet.getColumn(index + 1);
-    column.numFmt = header.endsWith(" ms")
-      ? MS_FMT
-      : header.endsWith(" %")
-        ? PERCENT_FMT
-        : header === "Body bytes"
-          ? BYTE_FMT
-          : header === "ASN" || header === "HTTP status"
-            ? "0"
-            : COUNT_FMT;
-    if (header === "Errors" || header === "Error %") {
-      if (rows.length)
-        sheet.addConditionalFormatting({
-          ref: `${column.letter}${HEADER_ROW + 1}:${column.letter}${HEADER_ROW + rows.length}`,
-          rules: [
-            {
-              type: "cellIs",
-              operator: "greaterThan",
-              formulae: ["0"],
-              priority: 1,
-              style: { font: { bold: true, color: { argb: "FFDC2626" } } },
-            },
-          ],
-        });
-    }
-  }
-  for (let index = 0; index < rows.length; index++) {
-    const row = sheet.getRow(HEADER_ROW + 1 + index);
-    const lines = Math.max(
-      1,
-      ...rows[index]!.map((value, column) =>
-        String(value ?? "")
-          .split("\n")
-          .reduce(
-            (sum, line) =>
-              sum + Math.max(1, Math.ceil(line.length / (columnWidth(headers[column]!) - 4))),
-            0,
-          ),
-      ),
-    );
-    row.height = Math.min(409, Math.max(32, lines * 15 + 8));
-    row.alignment = { vertical: "middle", wrapText: true };
-    row.font = { name: "Calibri", size: 11 };
-  }
-  sheet.pageSetup = {
-    orientation: "landscape",
-    fitToPage: true,
-    fitToWidth: 1,
-    fitToHeight: 0,
-    printTitlesRow: "1:4",
+    print: { titleRows: HEADER_ROW, footer: "&L Nginx Log Analyzer &R Page &P of &N" },
   };
-  sheet.headerFooter.oddFooter = "&L Nginx Log Analyzer &R Page &P of &N";
-  return sheet;
 }
 
-function breakdownRows(rows: NginxBreakdown[], total: number): ExportCell[][] {
-  return rows.map((row) => [
-    row.value,
-    row.count,
-    ratio(row.count, total),
-    row.errorCount,
-    ratio(row.errorCount, row.count),
-    row.bodyBytes,
-  ]);
+async function addSheet<Row>(
+  book: XlsxBook,
+  name: string,
+  note: string,
+  columns: ReportColumn<Row>[],
+  rows: Row[],
+) {
+  const headers = columns.map(({ header }) => header);
+  const frame = sheetFrame(book, name, note, headers, rows.length);
+  const textColumns = columns.flatMap((column) =>
+    "text" in column ? [{ text: column.text, width: columnWidth(column.header) }] : [],
+  );
+  await book.sheet({
+    ...frame,
+    body: {
+      rows,
+      columns: columns.map((column): XlsxColumn<Row> => {
+        if ("text" in column) {
+          const style = book.style({ middle: true, wrap: true });
+          return { kind: "text", style, value: column.text };
+        }
+        const numFmt = numberFormat(column.header);
+        const style = book.style({ numFmt, middle: true, wrap: true });
+        return { kind: "number", style, value: column.number };
+      }),
+      height: (row) => {
+        let lines = 1;
+        for (const { text, width } of textColumns)
+          lines = Math.max(lines, wrappedLines(text(row), width));
+        return rowHeight(lines);
+      },
+    },
+    alerts: rows.length
+      ? headers.flatMap((header, i) => {
+          if (header !== "Errors" && header !== "Error %") return [];
+          const letter = String.fromCharCode(65 + i);
+          return [`${letter}${HEADER_ROW + 1}:${letter}${HEADER_ROW + rows.length}`];
+        })
+      : [],
+  });
 }
 
-function bucketRows(
-  rows: NginxTimeBucket[],
-  total: number,
-  request: boolean,
-  upstream: boolean,
-): ExportCell[][] {
-  return rows.map((row) => [
-    row.label,
-    row.count,
-    ratio(row.count, total),
-    row.errorCount,
-    ratio(row.errorCount, row.count),
-    row.bodyBytes,
-    ...(request ? timeValues(row.requestTime) : []),
-    ...(upstream ? timeValues(row.upstreamTime) : []),
-  ]);
+type MetricRow = { label: string; value: string | number; format?: string };
+
+/** Name and value pairs, where each value has its own format. */
+async function addMetricSheet(book: XlsxBook, name: string, note: string, rows: MetricRow[]) {
+  const headers = ["Metric", "Value"];
+  const frame = sheetFrame(book, name, note, headers, rows.length);
+  const text = book.style({ middle: true, wrap: true });
+  await book.sheet({
+    ...frame,
+    head: [
+      ...frame.head,
+      ...rows.map(({ label, value, format = COUNT_FMT }) => ({
+        height: rowHeight(
+          Math.max(
+            wrappedLines(label, columnWidth("Metric")),
+            wrappedLines(String(value), columnWidth("Value")),
+          ),
+        ),
+        cells: [
+          { value: label, style: text },
+          { value, style: book.style({ numFmt: format, middle: true, wrap: true }) },
+        ],
+      })),
+    ],
+  });
 }
 
-function hotspotRows(rows: NginxHotspot[], measured: boolean): ExportCell[][] {
-  return rows.map((row) => [
-    row.method,
-    row.path,
-    row.count,
-    row.errorCount,
-    ratio(row.errorCount, row.count),
-    ...(measured ? [row.timedCount, row.avgMs, row.p95Ms] : []),
-  ]);
+/** Request, error and byte columns shared by every table of counts. */
+function metricColumns<Row extends NginxCounts>(total: number): ReportColumn<Row>[] {
+  return [
+    { header: "Requests", number: (row) => row.count },
+    { header: "Request share %", number: (row) => ratio(row.count, total) },
+    { header: "Errors", number: (row) => row.errorCount },
+    { header: "5xx errors", number: (row) => row.serverErrorCount },
+    { header: "Error %", number: (row) => ratio(row.errorCount, row.count) },
+    { header: "Body bytes", number: (row) => row.bodyBytes },
+  ];
 }
 
 export async function exportNginxSpreadsheet(): Promise<void> {
-  const snapshot = useNginxStore.getState();
+  const snapshot = nginxStore.getState();
   if (!snapshot.result || snapshot.isParsing || exporting) return;
   exporting = true;
   showToast("Preparing Nginx spreadsheet…");
   try {
     const { filters, fileNames, sourceKind } = snapshot;
-    const result = await getNginxExportResult(filters);
-    if (!result) throw new Error("Analysis changed during export. Please export again.");
-    const Excel = await import("exceljs");
-    const workbook = new Excel.default.Workbook();
     const generated = new Date();
-    workbook.creator = "Nginx Log Analyzer";
-    workbook.created = generated;
-    const s = result.summary;
-    const request = s.requestTime.count > 0;
-    const upstream = s.upstreamTime.count > 0;
-    const selectedTiming = filters.metric === "request" ? request : upstream;
-    const timingLabel = filters.metric === "request" ? "Request" : "Upstream";
-    const meta = `Generated ${generated.toLocaleString()} · ${s.count.toLocaleString()} matching requests · Active filters listed in Summary`;
-    const metricHeaders = ["Requests", "Request share %", "Errors", "Error %", "Body bytes"];
-    const timingHeaders = [
-      ...(request ? timeHeaders.map((header) => `Request ${header}`) : []),
-      ...(upstream ? timeHeaders.map((header) => `Upstream ${header}`) : []),
-    ];
-    const diagnostics = result.diagnostics;
-    const summaryRows: ExportCell[][] = [
-      ["Matching requests", s.count],
-      ["4xx / 5xx errors", s.errorCount],
-      ["Error rate", ratio(s.errorCount, s.count)],
-      ["Body bytes sent", s.bodyBytes],
-      ["Unique clients", s.uniqueClients],
-      ["Matching endpoint groups", result.endpointCount],
-      ["Exported endpoint groups", result.endpoints.length],
-    ];
-    for (const [label, time] of [
-      ["Request", s.requestTime],
-      ["Upstream", s.upstreamTime],
-    ] as const) {
-      summaryRows.push([`${label} timing coverage`, ratio(time.count, s.count)]);
-      if (time.count > 0)
-        timeValues(time).forEach((value, index) =>
-          summaryRows.push([`${label} ${timeHeaders[index]}`, value]),
-        );
-    }
-    summaryRows.push(
-      [
-        "Endpoint scope",
-        "All matching endpoint groups; the screen's Top N display limit is ignored.",
-      ],
-      ["Source", sourceKind === "paste" ? "Pasted text" : fileNames.join("; ")],
-      ["Date filter (log-local)", filters.dateFilter === "all" ? "All dates" : filters.dateFilter],
-      ["Methods", filters.methods.length ? filters.methods.join(", ") : "All methods"],
-      ["Path / client search", filters.query || "None"],
-      ["Status family", filters.statusFamily],
-      ["Exact HTTP status", filters.statusCode || "All statuses"],
-      ["Minimum latency (ms)", filters.minMs],
-      ["Latency metric", timingLabel],
-      [
-        "Path grouping",
-        filters.normalizeMode === "collapseIds"
-          ? "Collapse IDs and strip query"
-          : filters.normalizeMode === "stripQuery"
-            ? "Strip query"
-            : "Exact path",
-      ],
-      ["Endpoint sort", `${filters.sortKey} (${filters.sortDir})`],
-      [
-        "Time grouping",
-        "Log-local time; no timezone conversion. Date filters apply to all report tables.",
-      ],
-      [
-        "Timing values",
-        "Milliseconds. Blank = unavailable; zero is measured. Upstream sums recorded attempts. Percentiles are approximate.",
-      ],
-      [
-        "Breakdown scope",
-        "Clients, referrers and user agents: top 100 by requests, exact counts. Shares use all matching requests; these tables may not sum to 100%.",
-      ],
-      [
-        "Client locations",
-        "Only cached lookups from the Clients tab; blank means not resolved. Export performs no network lookups.",
-      ],
-      [
-        "Diagnostics scope",
-        "All input lines, before request filters. Unmatched samples are a limited sample, not all rejected lines.",
-      ],
-    );
-    const summary = addSheet(workbook, "Summary", meta, ["Metric", "Value"], summaryRows);
-    summaryRows.forEach(([label], index) => {
-      const cell = summary.getCell(HEADER_ROW + 1 + index, 2);
-      const name = String(label);
-      cell.numFmt =
-        name === "Error rate" || name.endsWith("coverage")
-          ? PERCENT_FMT
-          : name.endsWith(" ms") || name === "Minimum latency (ms)"
-            ? MS_FMT
-            : name === "Body bytes sent"
-              ? BYTE_FMT
-              : COUNT_FMT;
-    });
-    addSheet(
-      workbook,
-      "Endpoints",
-      `${meta} · All ${result.endpointCount.toLocaleString()} groups; sorted by ${filters.sortKey} ${filters.sortDir}`,
-      ["Method", "Path", ...metricHeaders, ...timingHeaders],
-      result.endpoints.map((row) => [
-        row.method,
-        row.path,
-        row.count,
-        ratio(row.count, s.count),
-        row.errorCount,
-        ratio(row.errorCount, row.count),
-        row.bodyBytes,
-        ...(request ? timeValues(row.requestTime) : []),
-        ...(upstream ? timeValues(row.upstreamTime) : []),
-      ]),
-    );
-    const hotspotHeaders = [
-      "Method",
-      "Path",
-      "Requests",
-      "Errors",
-      "Error %",
-      ...(selectedTiming
-        ? [`${timingLabel} Measured`, `${timingLabel} Avg ms`, `${timingLabel} p95 ms`]
-        : []),
-    ];
-    if (result.slowestEndpoints.length)
-      addSheet(
-        workbook,
-        "Slowest endpoints",
-        `Highest average ${timingLabel.toLowerCase()} latency across all matching groups, independent of the endpoint table sort.`,
-        hotspotHeaders,
-        hotspotRows(result.slowestEndpoints, selectedTiming),
+    let exported = 0;
+    const blob = await buildXlsx({ creator: "Nginx Log Analyzer" }, async (book) => {
+      // The worker starts in the meantime.
+      const result = await queryNginx({ ...filters, topN: 0, sourceSort: "count" });
+      if (!result) throw new Error("Analysis changed during export. Please export again.");
+      const s = result.summary;
+      const request = s.requestTime.count > 0;
+      const upstream = s.upstreamTime.count > 0;
+      const timingLabel = filters.metric === "request" ? "Request" : "Upstream";
+      const meta = `Generated ${formatNow()} · ${formatNum(s.count)} matching requests · Active filters listed in Summary`;
+      const diagnostics = result.diagnostics;
+      const endpoints = result.endpoints.slice(0, MAX_TABLE_ROWS);
+      exported = endpoints.length;
+      const summaryRows: MetricRow[] = [
+        { label: "Matching requests", value: s.count },
+        { label: "4xx / 5xx errors", value: s.errorCount },
+        { label: "5xx errors", value: s.serverErrorCount },
+        { label: "Error rate", value: ratio(s.errorCount, s.count), format: PERCENT_FMT },
+        { label: "Body bytes sent", value: s.bodyBytes, format: BYTE_FMT },
+        { label: "Unique clients", value: s.uniqueClients },
+        { label: "Matching endpoint groups", value: result.endpointCount },
+        { label: "Exported endpoint groups", value: endpoints.length },
+      ];
+      for (const [label, time] of [
+        ["Request", s.requestTime],
+        ["Upstream", s.upstreamTime],
+      ] as const) {
+        summaryRows.push({
+          label: `${label} timing coverage`,
+          value: ratio(time.count, s.count),
+          format: PERCENT_FMT,
+        });
+        if (time.count > 0)
+          for (const [name, field] of TIME_FIELDS)
+            summaryRows.push({
+              label: `${label} ${name}`,
+              value: time[field] ?? "",
+              format: numberFormat(name),
+            });
+      }
+      summaryRows.push(
+        {
+          label: "Endpoint scope",
+          value: "All matching endpoint groups; the screen's Top N display limit is ignored.",
+        },
+        { label: "Source", value: sourceKind === "paste" ? "Pasted text" : fileNames.join("; ") },
+        {
+          label: "Date filter (log-local)",
+          value: filters.dateFilter === "all" ? "All dates" : filters.dateFilter,
+        },
+        {
+          label: "Methods",
+          value: filters.methods.length ? filters.methods.join(", ") : "All methods",
+        },
+        { label: "Path / client search", value: filters.query || "None" },
+        { label: "Status family", value: filters.statusFamily },
+        { label: "Exact HTTP status", value: filters.statusCode || "All statuses" },
+        {
+          label: "Only requests of",
+          value: filters.focus.map(({ label }) => label).join("; ") || "Everything",
+        },
+        { label: "Minimum latency (ms)", value: filters.minMs, format: MS_FMT },
+        { label: "Latency metric", value: timingLabel },
+        {
+          label: "Path grouping",
+          value:
+            filters.normalizeMode === "collapseIds"
+              ? "Collapse IDs and strip query"
+              : filters.normalizeMode === "stripQuery"
+                ? "Strip query"
+                : "Exact path",
+        },
+        { label: "Endpoint sort", value: `${filters.sortKey} (${filters.sortDir})` },
+        {
+          label: "Time grouping",
+          value: "Log-local time; no timezone conversion. Date filters apply to all report tables.",
+        },
+        {
+          label: "Timing values",
+          value:
+            "Milliseconds. Blank = unavailable; zero is measured. Upstream sums recorded attempts. Percentiles are approximate.",
+        },
+        {
+          label: "Breakdown scope",
+          value:
+            "Clients, sites, referrers and user agents: top 100 by requests, exact counts. Shares use all matching requests; these tables may not sum to 100%.",
+        },
+        {
+          label: "Client locations",
+          value:
+            "Only cached lookups from the Clients tab; blank means not resolved. Export performs no network lookups.",
+        },
+        {
+          label: "Diagnostics scope",
+          value:
+            "All input lines, before request filters. Unmatched samples are a limited sample, not all rejected lines.",
+        },
       );
-    if (result.failingEndpoints.length)
-      addSheet(
-        workbook,
-        "Most errors",
-        "Most 4xx / 5xx errors across all matching groups, independent of the endpoint table sort.",
-        hotspotHeaders,
-        hotspotRows(result.failingEndpoints, selectedTiming),
-      );
-    const bucketHeaders = ["Log-local time", ...metricHeaders, ...timingHeaders];
-    addSheet(
-      workbook,
-      "Hourly",
-      `${meta} · Log-local hours`,
-      bucketHeaders,
-      bucketRows(result.hourlyStats, s.count, request, upstream),
-    );
-    addSheet(
-      workbook,
-      "Daily",
-      `${meta} · Log-local dates`,
-      bucketHeaders,
-      bucketRows(result.dailyStats, s.count, request, upstream),
-    );
-    const coverage = (rows: NginxBreakdown[], distinct: number) =>
-      `${rows.length} of ${distinct} values · ${rows.reduce((sum, row) => sum + row.count, 0).toLocaleString()} of ${s.count.toLocaleString()} matching requests · Top 100 by requests`;
-    // Locations already resolved on the Clients tab; export never starts new lookups.
-    const { infos } = useIpInfoStore.getState();
-    addSheet(
-      workbook,
-      "Clients",
-      coverage(result.clients, result.clientCount),
-      ["Client IP", "Country", "Network", "ASN", ...metricHeaders],
-      result.clients.map((row) => {
+      const coverage = (rows: NginxBreakdown[], distinct: number) =>
+        `${formatNum(rows.length)} of ${formatNum(distinct)} values · ${formatNum(rows.reduce((sum, row) => sum + row.count, 0))} of ${formatNum(s.count)} matching requests · Top 100 by requests`;
+      // Locations already resolved on the Clients tab; export never starts new lookups.
+      const { infos } = ipInfoStore.getState();
+      const publicNetwork = (row: NginxBreakdown) => {
         const info = infos[row.value];
-        const network = info?.kind === "public" ? info : null;
-        return [
-          row.value,
-          info?.kind === "private"
-            ? "Private network"
-            : network?.country
-              ? countryName(network.country)
-              : "",
-          network?.org ?? "",
-          network?.asn ?? null,
-          row.count,
-          ratio(row.count, s.count),
-          row.errorCount,
-          ratio(row.errorCount, row.count),
-          row.bodyBytes,
-        ];
-      }),
-    );
-    addSheet(
-      workbook,
-      "Referrers",
-      coverage(result.referrers, result.referrerCount),
-      ["Referrer", ...metricHeaders],
-      breakdownRows(result.referrers, s.count),
-    );
-    addSheet(
-      workbook,
-      "User agents",
-      coverage(result.userAgents, result.userAgentCount),
-      ["User agent", "Type", "Client", "OS", ...metricHeaders],
-      result.userAgents.map((row) => {
-        const agent = parseUserAgent(row.value);
-        return [
-          row.value,
-          agentKindLabel[agent.kind],
-          agent.name,
-          agent.os ?? "",
-          row.count,
-          ratio(row.count, s.count),
-          row.errorCount,
-          ratio(row.errorCount, row.count),
-          row.bodyBytes,
-        ];
-      }),
-    );
-    addSheet(
-      workbook,
-      "Status codes",
-      meta,
-      ["HTTP status", "Status family", "Requests", "Request share %"],
-      result.statusCounts.map((row) => [
-        row.status,
-        `${Math.floor(row.status / 100)}xx`,
-        row.count,
-        ratio(row.count, s.count),
-      ]),
-    );
-    addSheet(
-      workbook,
-      "Diagnostics",
-      "All input lines, before request filters. Invalid timing fields do not imply that the request was rejected.",
-      ["Metric", "Value"],
-      [
-        ["Total input lines", diagnostics.totalLines],
-        ["Matched lines", diagnostics.matchedLines],
-        ["Unmatched lines", diagnostics.unmatchedCount],
-        ["Invalid timing fields", diagnostics.invalidTimingCount],
-        ["Unmatched samples included", diagnostics.unmatchedSample.length],
-      ],
-    );
-    if (diagnostics.unmatchedSample.length)
-      addSheet(
-        workbook,
-        "Unmatched samples",
-        "Limited sample of input lines the parser could not recognize; unaffected by request filters.",
-        ["Sample", "Log line"],
-        diagnostics.unmatchedSample.map((line, index) => [index + 1, line]),
+        return info?.kind === "public" ? info : null;
+      };
+
+      await addMetricSheet(book, "Summary", meta, summaryRows);
+      await addSheet(
+        book,
+        "Endpoints",
+        `${meta} · ${endpoints.length < result.endpointCount ? `First ${formatNum(endpoints.length)} (Excel's row limit) of` : "All"} ${formatNum(result.endpointCount)} groups; sorted by ${filters.sortKey} ${filters.sortDir}`,
+        [
+          { header: "Method", text: (row) => row.method },
+          { header: "Path", text: (row) => row.path },
+          ...metricColumns<NginxEndpoint>(s.count),
+          ...(request ? timeColumns<NginxEndpoint>("Request", (row) => row.requestTime) : []),
+          ...(upstream ? timeColumns<NginxEndpoint>("Upstream", (row) => row.upstreamTime) : []),
+        ],
+        endpoints,
       );
-    const bytes = await workbook.xlsx.writeBuffer();
-    // SAFETY: ExcelJS writeBuffer returns an ArrayBuffer-compatible binary buffer in the browser.
-    const url = URL.createObjectURL(
-      new Blob([bytes as BlobPart], {
-        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      }),
-    );
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `nginx-analysis-${generated.toISOString().slice(0, 10)}.xlsx`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast(`Exported ${result.endpoints.length.toLocaleString()} Nginx endpoints`);
+      if (result.errors.length) {
+        const [client, server] = result.errorGroupCounts;
+        await addSheet<NginxErrorGroup>(
+          book,
+          "Errors",
+          `${meta} · ${formatNum(result.errors.length)} of ${formatNum(client + server)} error statuses per endpoint; the most frequent 4xx and 5xx`,
+          [
+            { header: "HTTP status", number: (row) => row.status },
+            { header: "Method", text: (row) => row.method },
+            { header: "Path", text: (row) => row.path },
+            { header: "Responses", number: (row) => row.count },
+            {
+              header: "Share of endpoint %",
+              number: (row) => ratio(row.count, row.endpointCount),
+            },
+            { header: "Clients", number: (row) => row.clients },
+            { header: "First seen", text: (row) => logTime(row.first) },
+            { header: "Last seen", text: (row) => logTime(row.last) },
+          ],
+          result.errors,
+        );
+      }
+      const bucketColumns = (time: (t: number) => string): ReportColumn<NginxTimeBucket>[] => [
+        { header: "Log-local time", text: (row) => time(row.t) },
+        ...metricColumns<NginxTimeBucket>(s.count),
+        ...(request ? timeColumns<NginxTimeBucket>("Request", (row) => row.requestTime) : []),
+        ...(upstream ? timeColumns<NginxTimeBucket>("Upstream", (row) => row.upstreamTime) : []),
+      ];
+      await addSheet(
+        book,
+        "Hourly",
+        `${meta} · Log-local hours`,
+        bucketColumns((t) => logTime(t).slice(0, 16)),
+        result.hourlyStats,
+      );
+      await addSheet(
+        book,
+        "Daily",
+        `${meta} · Log-local dates`,
+        bucketColumns((t) => logTime(t).slice(0, 10)),
+        result.dailyStats,
+      );
+      await addSheet(
+        book,
+        "Clients",
+        coverage(result.clients, result.clientCount),
+        [
+          { header: "Client IP", text: (row) => row.value },
+          {
+            header: "Country",
+            text: (row) => {
+              if (infos[row.value]?.kind === "private") return "Private network";
+              const country = publicNetwork(row)?.country;
+              return country ? countryName(country) : "";
+            },
+          },
+          { header: "Network", text: (row) => publicNetwork(row)?.org ?? "" },
+          { header: "ASN", number: (row) => publicNetwork(row)?.asn ?? null },
+          ...metricColumns<NginxBreakdown>(s.count),
+        ],
+        result.clients,
+      );
+      await addSheet(
+        book,
+        "Sites",
+        coverage(result.sites, result.siteCount),
+        [
+          { header: "Site", text: (row) => row.value },
+          { header: "Pages", number: (row) => row.pages },
+          ...metricColumns<NginxSite>(s.count),
+        ],
+        result.sites,
+      );
+      await addSheet(
+        book,
+        "Referrers",
+        coverage(result.referrers, result.referrerCount),
+        [
+          { header: "Referrer", text: (row) => row.value },
+          ...metricColumns<NginxBreakdown>(s.count),
+        ],
+        result.referrers,
+      );
+      await addSheet(
+        book,
+        "User agents",
+        coverage(result.userAgents, result.userAgentCount),
+        [
+          { header: "User agent", text: (row) => row.value },
+          { header: "Type", text: (row) => agentKindLabel[row.agent.kind] },
+          { header: "Client", text: (row) => row.agent.name },
+          { header: "OS", text: (row) => row.agent.os ?? "" },
+          ...metricColumns<NginxBreakdown & { agent: ParsedAgent }>(s.count),
+        ],
+        result.userAgents.map((row) => ({ ...row, agent: parseUserAgent(row.value) })),
+      );
+      await addSheet(
+        book,
+        "Status codes",
+        meta,
+        [
+          { header: "HTTP status", number: (row) => row.status },
+          { header: "Status family", text: (row) => `${Math.floor(row.status / 100)}xx` },
+          { header: "Requests", number: (row) => row.count },
+          { header: "Request share %", number: (row) => ratio(row.count, s.count) },
+        ],
+        result.statusCounts,
+      );
+      await addMetricSheet(
+        book,
+        "Diagnostics",
+        "All input lines, before request filters. Invalid timing fields do not imply that the request was rejected.",
+        [
+          { label: "Total input lines", value: diagnostics.totalLines },
+          { label: "Matched lines", value: diagnostics.matchedLines },
+          { label: "Unmatched lines", value: diagnostics.unmatchedCount },
+          { label: "Invalid timing fields", value: diagnostics.invalidTimingCount },
+          { label: "Unmatched samples included", value: diagnostics.unmatchedSample.length },
+        ],
+      );
+      if (diagnostics.unmatchedSample.length)
+        await addSheet(
+          book,
+          "Unmatched samples",
+          "Limited sample of input lines the parser could not recognize; unaffected by request filters.",
+          [
+            { header: "Sample", number: (row) => row.index },
+            { header: "Log line", text: (row) => row.line },
+          ],
+          diagnostics.unmatchedSample.map((line, index) => ({ index: index + 1, line })),
+        );
+    });
+    downloadXlsx(blob, `nginx-analysis-${generated.toISOString().slice(0, 10)}.xlsx`);
+    showToast(`Exported ${formatNum(exported)} Nginx endpoints`);
   } catch (error) {
     showToast(`Export failed: ${error instanceof Error ? error.message : String(error)}`);
   } finally {

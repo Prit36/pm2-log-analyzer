@@ -1,17 +1,20 @@
 //! Shard ingest: byte windows, carry handling, and line acceptance.
 
 use super::{
-    push_unique, trim_line, CheckpointRecord, DriverInfo, Engine, ErrorRecord,
-    INGEST_CAP,
+    Activity, Driver, Engine, EventGroup, INGEST_CAP, MAX_EVENT_GROUPS, NONE, Row, ShapeEntry,
 };
 
 use memchr::memchr;
+use rapidhash::v3::rapidhash_v3;
 
-use crate::fingerprint::{detect_op, generate_fingerprint, MongoOp};
+use crate::fingerprint::{MongoOp, describe, detect_op};
+use crate::json::{members, text};
 use crate::parse::{
-    extract_command_slice, parse_iso_epoch, parse_line, AuthSuccess, ClientMetadata, ParsedLine,
-    ParsedSlowQuery,
+    Action, ActionKind, ClientMetadata, Event, Head, Login, ParsedLine, SlowQuery, parse_event,
+    parse_line,
 };
+
+const HOUR_MS: i64 = 3_600_000;
 
 impl Engine {
     pub fn ingest_ptr(&mut self, len: u32) -> u32 {
@@ -32,7 +35,7 @@ impl Engine {
     }
 
     fn feed_direct(&mut self, len: usize) -> u32 {
-        let before = self.durations_ms.len();
+        let before = self.rows.len();
         let ingest = std::mem::take(&mut self.ingest);
         let view = &ingest[..len];
         let cursor = self.consume_lines(view, 0);
@@ -40,20 +43,20 @@ impl Engine {
             self.carry.extend_from_slice(&view[cursor..]);
         }
         self.ingest = ingest;
-        (self.durations_ms.len() - before) as u32
+        (self.rows.len() - before) as u32
     }
 
     fn feed_with_carry(&mut self, len: usize, _abs_off: u64) -> u32 {
-        let before = self.durations_ms.len();
+        let before = self.rows.len();
         let ingest = std::mem::take(&mut self.ingest);
         let view = &ingest[..len];
         self.consume_lines_with_carry(view);
         self.ingest = ingest;
-        (self.durations_ms.len() - before) as u32
+        (self.rows.len() - before) as u32
     }
 
     pub fn feed_slice(&mut self, slice: &[u8]) -> u32 {
-        let before = self.durations_ms.len();
+        let before = self.rows.len();
         if self.carry.is_empty() {
             let cursor = self.consume_lines(slice, 0);
             if cursor < slice.len() {
@@ -62,7 +65,7 @@ impl Engine {
         } else {
             self.consume_lines_with_carry(slice);
         }
-        (self.durations_ms.len() - before) as u32
+        (self.rows.len() - before) as u32
     }
 
     /// Parse complete lines from `from` on; returns the index of the trailing
@@ -71,10 +74,16 @@ impl Engine {
         let mut cursor = from;
         while let Some(pos) = memchr(b'\n', &view[cursor..]) {
             let line_end = cursor + pos;
-            self.accept_line(&view[cursor..line_end]);
+            self.accept_line(view, cursor, line_end);
             cursor = line_end + 1;
         }
+        self.end_window(view);
         cursor
+    }
+
+    fn end_window(&mut self, window: &[u8]) {
+        self.samples
+            .end_window(window, &self.rows, &self.shapes, &self.namespaces);
     }
 
     /// Finish the carry's partial line, then parse the rest of the view.
@@ -84,25 +93,29 @@ impl Engine {
             return;
         };
         self.carry.extend_from_slice(&view[..pos]);
-        let carry = std::mem::take(&mut self.carry);
-        self.accept_line(&carry);
+        self.accept_carry();
         let cursor = self.consume_lines(view, pos + 1);
         if cursor < view.len() {
             self.carry.extend_from_slice(&view[cursor..]);
         }
     }
 
+    fn accept_carry(&mut self) {
+        let carry = std::mem::take(&mut self.carry);
+        self.accept_line(&carry, 0, carry.len());
+        self.end_window(&carry);
+    }
+
     pub fn end_shard(&mut self) {
         if !self.carry.is_empty() {
-            let carry = std::mem::take(&mut self.carry);
-            self.accept_line(&carry);
+            self.accept_carry();
         }
     }
 
-    /// High-performance multi-core shard ingestion: parses slice [shard_start..shard_end]
-    /// with lookahead into [shard_end..shard_end + MONGO_LINE_EXTEND].
-    /// Guarantees that each log line is parsed by exactly one shard without duplicate
-    /// or missed lines.
+    /// High-performance multi-core shard ingestion: parses the lines that start in
+    /// [shard_start..shard_end], with lookahead into [shard_end..shard_end + MONGO_LINE_EXTEND].
+    /// Past the start of the file, `slice` begins one byte before `shard_start`, which tells
+    /// whether a line starts exactly there, so each line is parsed by exactly one shard.
     pub fn parse_shard(
         &mut self,
         slice: &[u8],
@@ -110,7 +123,8 @@ impl Engine {
         shard_end: usize,
         file_size: usize,
     ) -> usize {
-        let before = self.durations_ms.len();
+        let before = self.rows.len();
+        let slice_start = shard_start.saturating_sub(1);
         let mut cursor = 0usize;
 
         // If not the first shard, skip the partial line at the start (parsed by previous shard)
@@ -122,7 +136,7 @@ impl Engine {
         }
 
         while cursor < slice.len() {
-            let abs_line_start = shard_start + cursor;
+            let abs_line_start = slice_start + cursor;
             if abs_line_start >= shard_end {
                 // Line starts at or beyond this shard's boundary; next shard owns it
                 break;
@@ -130,340 +144,251 @@ impl Engine {
             let line_end = match memchr(b'\n', &slice[cursor..]) {
                 Some(position) => cursor + position,
                 None => {
-                    if shard_start + slice.len() >= file_size {
+                    if slice_start + slice.len() >= file_size {
                         slice.len()
                     } else {
                         break;
                     }
                 }
             };
-            self.accept_line(&slice[cursor..line_end]);
+            self.accept_line(slice, cursor, line_end);
             cursor = line_end + 1;
         }
+        self.end_window(slice);
 
-        self.durations_ms.len() - before
+        self.rows.len() - before
     }
 
-    /// Parse shard slice directly from the Wasm ingest window without copying.
-    pub fn parse_shard_ingest(
-        &mut self,
-        len: u32,
-        shard_start: usize,
-        shard_end: usize,
-        file_size: usize,
-    ) -> usize {
-        let n = (len as usize).min(self.ingest.len());
-        let ingest = std::mem::take(&mut self.ingest);
-        let count = self.parse_shard(&ingest[..n], shard_start, shard_end, file_size);
-        self.ingest = ingest;
-        count
-    }
-
-    pub fn accept_line(&mut self, line: &[u8]) {
+    fn accept_line(&mut self, window: &[u8], start: usize, end: usize) {
         self.total_lines += 1;
-        let line = trim_line(line);
+        let line = window[start..end].trim_ascii_start();
+        let start = end - line.len();
+        let line = line.trim_ascii_end();
         if line.is_empty() {
             return;
         }
-        match parse_line(line) {
-            ParsedLine::SlowQuery(query) => self.accept_slow_query(query),
-            ParsedLine::ConnectionAccepted { connection_count } => {
-                self.conn_accepted += 1;
-                if connection_count > self.conn_peak {
-                    self.conn_peak = connection_count;
-                }
+        let head = Head::read(line);
+        match parse_line(&head, line) {
+            ParsedLine::SlowQuery(query) => {
+                self.accept_slow_query(query, line, start);
+                return;
             }
-            ParsedLine::ConnectionEnded => self.conn_ended += 1,
-            ParsedLine::AuthSuccess(success) => self.accept_auth_success(success),
-            ParsedLine::AuthFail { ctx, user } => self.accept_auth_fail(ctx, user),
+            ParsedLine::Connection {
+                epoch_ms,
+                remote,
+                opened,
+                open_now,
+            } => self.accept_connection(epoch_ms, remote, opened, open_now),
+            ParsedLine::Login(login) => self.accept_login(login),
             ParsedLine::ClientMetadata(metadata) => self.accept_client_metadata(metadata),
-            ParsedLine::Checkpoint { timestamp, msg } => self.accept_checkpoint(timestamp, msg),
-            ParsedLine::Error {
-                timestamp,
-                severity,
-                id,
-                msg,
-            } => self.accept_error(timestamp.to_string(), severity, id, msg),
-            ParsedLine::Ignored => {}
+            ParsedLine::Action(action) => self.accept_action(action),
+            ParsedLine::Other => {}
+        }
+        if let Some(event) = parse_event(&head, line) {
+            self.accept_event(event, line);
         }
     }
 
-    /// A slow query: intern its dimensions, resolve its fingerprint, and push its columns.
-    fn accept_slow_query(&mut self, query: ParsedSlowQuery) {
-        let ids = self.intern_slow_query_ids(&query);
-        self.touch_user(&query, ids.user_id);
-        let fingerprint_id = self.resolve_op_fingerprint(&query, ids.ns_id);
-        self.push_slow_query_columns(&query, &ids, fingerprint_id);
-    }
-
-    /// Intern the namespace, plan, remote, context, and user of one slow query.
-    fn intern_slow_query_ids(&mut self, query: &ParsedSlowQuery) -> SlowQueryIds {
-        let ctx_id = self.intern_ctx(query.ctx);
-        let user_id = if !query.user.is_empty() {
-            self.intern_user(query.user)
-        } else if ctx_id != u16::MAX && (ctx_id as usize) < self.ctx_to_user.len() {
-            self.ctx_to_user[ctx_id as usize]
-        } else {
-            0
+    /// `line` starts at `start` in the window being parsed.
+    fn accept_slow_query(&mut self, query: SlowQuery, line: &[u8], start: usize) {
+        let metrics = &query.metrics;
+        let (op, shape) = self.resolve_shape(&query, line);
+        let host = self.host(metrics.remote.host).0;
+        let user = (!query.user.is_empty()).then(|| self.user(query.user).0);
+        let (ctx, context) = self.connection(query.ctx, host, metrics.remote);
+        if let Some(user) = user {
+            context.user = user;
+        }
+        let row = Row {
+            time_ms: query.epoch_ms,
+            duration_ms: metrics.duration_ms.unwrap_or(0),
+            planning_ms: metrics.planning_ms,
+            read_ms: metrics.read_ms,
+            read_kb: metrics.read_kb,
+            cpu_ms: metrics.cpu_ms,
+            docs: metrics.docs_examined,
+            keys: metrics.keys_examined,
+            returned: metrics.returned,
+            response_bytes: metrics.response_bytes,
+            namespace: self.namespace_of(query.namespace, query.command),
+            plan: self.plans.intern(metrics.plan),
+            shape,
+            host,
+            ctx,
+            flags: metrics.flags,
+            op,
         };
-        SlowQueryIds {
-            ns_id: self.intern_ns(query.ns),
-            plan_id: self.intern_plan(query.plan_summary),
-            remote_id: self.intern_remote(query.remote),
-            ctx_id,
-            user_id,
-        }
-    }
-
-    /// Record the query's first/last sighting and client address on its user.
-    fn touch_user(&mut self, query: &ParsedSlowQuery, user_id: u16) {
-        if user_id == 0 || (user_id as usize) >= self.user_meta.len() {
+        if self.repeats_statements(&row) {
             return;
         }
-        let meta = &mut self.user_meta[user_id as usize];
-        if meta.first_seen_ms == 0 || query.epoch_ms < meta.first_seen_ms {
-            meta.first_seen_ms = query.epoch_ms;
-        }
-        if query.epoch_ms > meta.last_seen_ms {
-            meta.last_seen_ms = query.epoch_ms;
-        }
-        if !query.remote.is_empty() {
-            push_unique(&mut meta.client_ips, host_part(query.remote));
-        }
+        self.rows.push(row);
+        self.samples
+            .offer(&self.rows, &self.shapes, start, line.len());
     }
 
-    /// The query-hash cache lookup, falling back to a fresh fingerprint.
-    fn resolve_op_fingerprint(&mut self, query: &ParsedSlowQuery, ns_id: u16) -> (MongoOp, u16) {
-        if query.query_hash.is_empty() {
-            return self.fingerprint_query(query);
-        }
-        let hash = rapidhash::v3::rapidhash_v3(query.query_hash.as_bytes());
-        let cached = self
-            .last_qhash
-            .filter(|&(last_ns, last_hash, _)| last_ns == ns_id && last_hash == hash)
-            .map(|(_, _, found)| found);
-        if let Some(found) = cached {
-            return found;
-        }
-        let cache_key = (ns_id, hash);
-        if let Some(&cached) = self.query_hash_cache.get(&cache_key) {
-            self.last_qhash = Some((ns_id, hash, cached));
-            return cached;
-        }
-        let computed = self.fingerprint_query(query);
-        self.query_hash_cache.insert(cache_key, computed);
-        self.last_qhash = Some((ns_id, hash, computed));
-        computed
+    /// Whole write commands are logged under `db.$cmd`; their collection is in the command.
+    fn namespace_of(&mut self, namespace: &str, command: &[u8]) -> u32 {
+        let collection = namespace.strip_suffix(".$cmd").and_then(|db| {
+            let (_, value) = members(command).next()?;
+            (value.first() == Some(&b'"')).then(|| format!("{db}.{}", text(value)))
+        });
+        self.namespaces
+            .intern(collection.as_deref().unwrap_or(namespace))
     }
 
-    /// Detect the operation and intern the fingerprint of one slow query.
-    fn fingerprint_query(&mut self, query: &ParsedSlowQuery) -> (MongoOp, u16) {
-        let command = extract_command_slice(query.line).unwrap_or(b"{}");
-        let op = detect_op(command);
-        let fingerprint = generate_fingerprint(op, query.collection, command, query.is_collscan);
-        let id = self.intern_fingerprint(&fingerprint.fingerprint, &fingerprint.index_suggestion);
+    /// The operation and shape of a query. The server's shape hash stands for the whole
+    /// command without its values, so the command is only read once per hash.
+    fn resolve_shape(&mut self, query: &SlowQuery, line: &[u8]) -> (MongoOp, u32) {
+        let metrics = &query.metrics;
+        let op = detect_op(query.command);
+        if metrics.shape_hash.is_empty() {
+            let shape = describe(op, query.command, line);
+            let text_key = rapidhash_v3(shape.text.as_bytes());
+            let id = self.add_shape(ShapeEntry {
+                shape,
+                key: text_key ^ op as u64,
+                text_key,
+                complete: true,
+            });
+            return (op, id);
+        }
+        let key = rapidhash_v3(metrics.shape_hash);
+        if let Some((last_key, id)) = self.last_shape
+            && last_key == key
+        {
+            return (op, id);
+        }
+        let known = self.shape_ids.get(&key).copied();
+        let id = match known {
+            Some(id) if self.shapes[id as usize].complete || metrics.truncated => id,
+            _ => {
+                let shape = describe(op, query.command, line);
+                self.add_shape(ShapeEntry {
+                    text_key: rapidhash_v3(shape.text.as_bytes()),
+                    shape,
+                    key,
+                    complete: !metrics.truncated,
+                })
+            }
+        };
+        if self.shapes[id as usize].complete {
+            self.last_shape = Some((key, id));
+        }
         (op, id)
     }
 
-    /// Append one slow query's values to every column.
-    fn push_slow_query_columns(
-        &mut self,
-        query: &ParsedSlowQuery,
-        ids: &SlowQueryIds,
-        (op, fingerprint_id): (MongoOp, u16),
-    ) {
-        let op_code = op as u8;
-        self.timestamps_ms.push(query.epoch_ms);
-        self.durations_ms.push(query.duration_ms);
-        self.ns_ids.push(ids.ns_id);
-        self.op_ids.push(op_code);
-        self.ops_mask |= 1 << op_code;
-        self.plan_ids.push(ids.plan_id);
-        self.fingerprint_ids.push(fingerprint_id);
-        self.docs_examined.push(query.docs_examined);
-        self.keys_examined.push(query.keys_examined);
-        self.nreturned.push(query.nreturned);
-        self.num_yields.push(query.num_yields);
-        self.reslens.push(query.reslen);
-        self.is_collscan.push(query.is_collscan);
-        self.remote_ids.push(ids.remote_id);
-        self.user_ids.push(ids.user_id);
-        self.ctx_ids.push(ids.ctx_id);
-        self.record_query_date(query.timestamp);
-    }
-
-    /// Record a new calendar date the first time it is seen.
-    fn record_query_date(&mut self, timestamp: &str) {
-        if timestamp.len() < 10 {
-            return;
-        }
-        let date_bytes = timestamp[..10].as_bytes();
-        if date_bytes == self.last_date {
-            return;
-        }
-        self.last_date.copy_from_slice(date_bytes);
-        push_unique(&mut self.dates, &timestamp[..10]);
-    }
-
-    /// A successful authentication: bind the context to the user and count it.
-    fn accept_auth_success(&mut self, success: AuthSuccess) {
-        self.auth_success += 1;
-        let user_id = self.intern_user(success.user);
-        self.bind_ctx_user(success.ctx, user_id);
-        if (user_id as usize) >= self.user_meta.len() {
-            return;
-        }
-        let meta = &mut self.user_meta[user_id as usize];
-        meta.auth_success_count += 1;
-        if !success.db.is_empty() && meta.auth_db.is_empty() {
-            meta.auth_db = success.db.to_string();
-        }
-        if !success.app_name.is_empty() && meta.app_name.is_empty() {
-            meta.app_name = success.app_name.to_string();
-        }
-        if !success.client.is_empty() {
-            push_unique(&mut meta.client_ips, host_part(success.client));
-        }
-        let epoch = parse_iso_epoch(success.timestamp);
-        if meta.first_seen_ms == 0 || (epoch > 0 && epoch < meta.first_seen_ms) {
-            meta.first_seen_ms = epoch;
-        }
-        if epoch > meta.last_seen_ms {
-            meta.last_seen_ms = epoch;
-        }
-    }
-
-    /// A failed authentication: count it against the user, else against the context.
-    fn accept_auth_fail(&mut self, ctx: &str, user: &str) {
-        self.auth_fail += 1;
-        let ctx_id = if ctx.is_empty() {
-            u16::MAX
+    fn accept_connection(&mut self, epoch_ms: i64, remote: &str, opened: bool, now: Option<u32>) {
+        let hour = self
+            .connection_hours
+            .entry(epoch_ms.div_euclid(HOUR_MS))
+            .or_default();
+        if opened {
+            hour.opened += 1;
         } else {
-            self.intern_ctx(ctx)
-        };
-        let user_id = if !user.is_empty() {
-            self.intern_user(user)
-        } else if ctx_id != u16::MAX && (ctx_id as usize) < self.ctx_to_user.len() {
-            self.ctx_to_user[ctx_id as usize]
-        } else {
-            0
-        };
-        if user_id > 0 && (user_id as usize) < self.user_meta.len() {
-            self.user_meta[user_id as usize].auth_fail_count += 1;
-            return;
+            hour.closed += 1;
         }
-        if ctx_id != u16::MAX {
-            let index = ctx_id as usize;
-            if index >= self.ctx_auth_fails.len() {
-                self.ctx_auth_fails.resize(index + 1, 0);
-            }
-            self.ctx_auth_fails[index] += 1;
+        hour.peak = hour.peak.max(now.unwrap_or(0));
+        if opened {
+            self.host(remote).1.opened += 1;
         }
     }
 
-    /// `client metadata`: record the app name per context and the driver versions.
+    fn accept_login(&mut self, login: Login) {
+        let (host, host_info) = self.host(login.remote.host);
+        if login.succeeded {
+            host_info.logins += 1;
+        } else {
+            host_info.failed_logins += 1;
+        }
+        if login.user.is_empty() {
+            return;
+        }
+        let (user, db) = self.user(login.user);
+        if db.is_empty() {
+            *db = login.db.to_string();
+        }
+        let (ctx, context) = self.connection(login.ctx, host, login.remote);
+        if login.succeeded {
+            context.user = user;
+        }
+        self.activities.push(Activity {
+            time_ms: login.epoch_ms,
+            ctx,
+            user,
+            kind: if login.succeeded {
+                ActionKind::Login
+            } else {
+                ActionKind::FailedLogin
+            },
+            name: match login.error {
+                "" => NONE,
+                error => self.texts.intern(error),
+            },
+            target: NONE,
+            detail: NONE,
+        });
+    }
+
+    fn accept_action(&mut self, action: Action) {
+        let ctx = self.context(action.ctx).0;
+        self.activities.push(Activity {
+            time_ms: action.epoch_ms,
+            ctx,
+            user: NONE,
+            kind: action.kind,
+            name: self.texts.intern(action.name),
+            target: self.texts.intern(&action.target),
+            detail: self.texts.intern(&action.detail),
+        });
+    }
+
     fn accept_client_metadata(&mut self, metadata: ClientMetadata) {
-        if !metadata.ctx.is_empty() && !metadata.app_name.is_empty() {
-            self.record_ctx_app_name(metadata.ctx, metadata.app_name);
-        }
-        if let Some(existing) = self.drivers.iter_mut().find(|driver| {
-            driver.name == metadata.driver_name && driver.version == metadata.driver_version
-        }) {
-            existing.count += 1;
-            return;
-        }
-        self.drivers.push(DriverInfo {
-            name: metadata.driver_name.to_string(),
-            version: metadata.driver_version.to_string(),
-            platform: metadata.platform.to_string(),
-            os_name: metadata.os_name.to_string(),
-            os_version: metadata.os_version.to_string(),
-            count: 1,
+        let host = self.host(metadata.remote.host).0;
+        let driver = self.driver_id(Driver {
+            name: metadata.driver,
+            version: metadata.version,
+            platform: metadata.platform,
+            os: metadata.os,
+            app: metadata.app,
         });
+        let context = self.connection(metadata.ctx, host, metadata.remote).1;
+        context.driver = driver;
     }
 
-    /// Remember a context's application name and copy it onto its user.
-    fn record_ctx_app_name(&mut self, ctx: &str, app_name: &str) {
-        let ctx_id = self.intern_ctx(ctx);
-        let index = ctx_id as usize;
-        if index >= self.ctx_app_names.len() {
-            self.ctx_app_names.resize(index + 1, String::new());
-        }
-        if self.ctx_app_names[index].is_empty() {
-            self.ctx_app_names[index] = app_name.to_string();
-        }
-        let user_id = if index < self.ctx_to_user.len() {
-            self.ctx_to_user[index]
-        } else {
-            0
-        };
-        if user_id > 0 && (user_id as usize) < self.user_meta.len() {
-            let meta = &mut self.user_meta[user_id as usize];
-            if meta.app_name.is_empty() {
-                meta.app_name = app_name.to_string();
+    fn accept_event(&mut self, event: Event, line: &[u8]) {
+        let connection = event
+            .ctx
+            .starts_with("conn")
+            .then(|| self.context(event.ctx).0);
+        let index = match self.find_event(event.id, event.code, event.message) {
+            Some(index) => index,
+            None if self.events.len() < MAX_EVENT_GROUPS => {
+                self.events.push(EventGroup {
+                    severity: event.severity,
+                    id: event.id,
+                    component: event.component.to_string(),
+                    message: event.message.to_string(),
+                    code: event.code.to_string(),
+                    first_ms: event.epoch_ms,
+                    last_ms: event.epoch_ms,
+                    sample: line.to_vec(),
+                    ..EventGroup::default()
+                });
+                self.events.len() - 1
             }
+            None => return,
+        };
+        let group = &mut self.events[index];
+        group.count += 1;
+        group.first_ms = group.first_ms.min(event.epoch_ms);
+        group.last_ms = group.last_ms.max(event.epoch_ms);
+        let hour = event.epoch_ms.div_euclid(HOUR_MS);
+        *group.hours.entry(hour).or_default() += 1;
+        if !event.detail.is_empty() {
+            group.add_detail(event.detail, 1);
         }
-    }
-
-    /// Bind a context to its user, when both are known.
-    fn bind_ctx_user(&mut self, ctx: &str, user_id: u16) {
-        if ctx.is_empty() {
-            return;
+        if let Some(id) = connection {
+            *group.contexts.entry(id).or_default() += 1;
         }
-        let ctx_id = self.intern_ctx(ctx) as usize;
-        if ctx_id < self.ctx_to_user.len() {
-            self.ctx_to_user[ctx_id] = user_id;
-        }
-    }
-
-    /// Keep the most recent checkpoints, capped.
-    fn accept_checkpoint(&mut self, timestamp: &str, msg: &str) {
-        if self.checkpoints.len() < 100 {
-            self.checkpoints.push(CheckpointRecord {
-                timestamp: timestamp.to_string(),
-                msg: msg.to_string(),
-            });
-        }
-    }
-
-    /// Keep the first 200 distinct errors, counting repeats.
-    fn accept_error(&mut self, timestamp: String, severity: u8, id: u32, msg: &str) {
-        if let Some(existing) = self
-            .errors
-            .iter_mut()
-            .find(|error| error.id == id && error.msg == msg)
-        {
-            existing.count += 1;
-            return;
-        }
-        if self.errors.len() >= 200 {
-            return;
-        }
-        self.errors.push(ErrorRecord {
-            timestamp,
-            severity,
-            id,
-            msg: msg.to_string(),
-            count: 1,
-        });
-    }
-
-}
-
-/// The interned dimension ids of one slow query.
-#[derive(Clone, Copy)]
-struct SlowQueryIds {
-    ns_id: u16,
-    plan_id: u16,
-    remote_id: u16,
-    ctx_id: u16,
-    user_id: u16,
-}
-
-/// The host part of a `host:port` client or remote address.
-fn host_part(address: &str) -> &str {
-    match address.find(':') {
-        Some(colon) => &address[..colon],
-        None => address,
     }
 }

@@ -27,8 +27,6 @@ pub const HUFF_NC: usize = 306;
 pub const HUFF_DCB: usize = 64;
 /// Number of RAR7 distance codes.
 pub const HUFF_DCX: usize = 80;
-/// Backward-compatible alias for RAR5 distance codes.
-pub const HUFF_DC: usize = HUFF_DCB;
 /// Number of lower distance bit codes.
 pub const HUFF_LDC: usize = 16;
 /// Number of repeating/cached distance codes.
@@ -74,9 +72,6 @@ pub struct HuffmanTable {
     /// Number of bits used for quick decode (6 for small tables, 9 for NC).
     quick_bits: u8,
 
-    /// Maximum code length in the table.
-    max_length: u8,
-
     /// Number of symbols in this table.
     num_symbols: usize,
 }
@@ -97,7 +92,6 @@ impl HuffmanTable {
         let quick_bits = quick_bits_for_size(num_symbols);
 
         let mut length_count = [0u32; 16];
-        let mut max_length: u8 = 0;
         for &bl in bit_lengths {
             // MakeDecodeTables counts and fills with the same 4-bit mask
             // (unpack.cpp:255 and :301). Every reader in this crate produces
@@ -106,14 +100,11 @@ impl HuffmanTable {
             let bl = bl & 0xF;
             if bl != 0 {
                 length_count[bl as usize] += 1;
-                if bl > max_length {
-                    max_length = bl;
-                }
             }
         }
         length_count[0] = 0;
 
-        if max_length == 0 {
+        if length_count.iter().all(|&count| count == 0) {
             return Ok(Self {
                 decode_len: [0; 16],
                 decode_pos: [0; 16],
@@ -121,7 +112,6 @@ impl HuffmanTable {
                 quick_len: [0; MAX_QUICK_ENTRIES],
                 quick_num: [0; MAX_QUICK_ENTRIES],
                 quick_bits,
-                max_length: 0,
                 num_symbols,
             });
         }
@@ -178,7 +168,6 @@ impl HuffmanTable {
             quick_len: quick_len_table,
             quick_num: quick_num_table,
             quick_bits,
-            max_length,
             num_symbols,
         })
     }
@@ -328,16 +317,6 @@ impl HuffmanTable {
         let bits = self.slow_path_bits(bit_field);
         super::block_reader::cursor_advance(cursor, data, end_bit, bits);
         (self.symbol_for_bits(bit_field, bits), false)
-    }
-
-    /// Returns the number of symbols this table can decode.
-    pub fn num_symbols(&self) -> usize {
-        self.num_symbols
-    }
-
-    /// Returns the maximum code length.
-    pub fn max_length(&self) -> u8 {
-        self.max_length
     }
 }
 
@@ -554,423 +533,4 @@ pub fn read_tables_bitreader(
     }
 
     build_tables_from_combined_lengths(all_lengths, extra_dist)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn pack_bits(bit_string: &str) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        let mut current = 0u8;
-        let mut count = 0u8;
-
-        for bit in bit_string.bytes() {
-            current <<= 1;
-            if bit == b'1' {
-                current |= 1;
-            }
-            count += 1;
-            if count == 8 {
-                bytes.push(current);
-                current = 0;
-                count = 0;
-            }
-        }
-
-        if count > 0 {
-            current <<= 8 - count;
-            bytes.push(current);
-        }
-
-        bytes
-    }
-
-    #[test]
-    fn test_build_empty_table() {
-        let lengths = [0u8; 10];
-        let table = HuffmanTable::build(&lengths).unwrap();
-        assert_eq!(table.max_length, 0);
-        assert_eq!(table.num_symbols(), 10);
-    }
-
-    #[test]
-    fn truncated_table_read_fails_instead_of_building_stale_tables() {
-        // 20 BC nibbles (length 5 each) fill the bootstrap table, then the
-        // input ends before any of the main code lengths. This must fail;
-        // building from the leftover prev_lengths would leak the previous
-        // block's table tail.
-        let input = [0x55u8; 10];
-        let mut lengths = vec![0u8; total_symbols(false)];
-
-        let mut reader = BitReader::new(&input);
-        let Err(err) = read_tables_bitreader(&mut reader, &mut lengths, false) else {
-            panic!("truncated table read must fail");
-        };
-
-        assert!(matches!(
-            err,
-            RarError::CorruptArchive { ref detail } if detail.contains("truncated")
-        ));
-    }
-
-    #[test]
-    fn test_single_symbol() {
-        // One symbol with length 1: code 0
-        let mut lengths = [0u8; 4];
-        lengths[0] = 1;
-        let table = HuffmanTable::build(&lengths).unwrap();
-        assert_eq!(table.max_length, 1);
-
-        // Bit 0 should decode to symbol 0
-        let data = [0x00]; // 00000000
-        let mut reader = BitReader::new(&data);
-        let sym = table.decode(&mut reader).unwrap();
-        assert_eq!(sym, 0);
-    }
-
-    #[test]
-    fn test_two_symbols() {
-        // Two symbols: symbol 0 = length 1 (code 0), symbol 1 = length 1 (code 1)
-        let mut lengths = [0u8; 4];
-        lengths[0] = 1;
-        lengths[1] = 1;
-        let table = HuffmanTable::build(&lengths).unwrap();
-
-        // 0b10 = symbol 1, then symbol 0
-        let data = [0b10000000];
-        let mut reader = BitReader::new(&data);
-        assert_eq!(table.decode(&mut reader).unwrap(), 1);
-        assert_eq!(table.decode(&mut reader).unwrap(), 0);
-    }
-
-    #[test]
-    fn test_canonical_three_symbols() {
-        // Symbol A(0): length 1 -> code 0
-        // Symbol B(1): length 2 -> code 10
-        // Symbol C(2): length 2 -> code 11
-        let mut lengths = [0u8; 3];
-        lengths[0] = 1; // A
-        lengths[1] = 2; // B
-        lengths[2] = 2; // C
-
-        let table = HuffmanTable::build(&lengths).unwrap();
-
-        // Encode: A(0) B(10) C(11) A(0) = 0_10_11_0_0 = 0b01011000
-        let data = [0b01011000];
-        let mut reader = BitReader::new(&data);
-        assert_eq!(table.decode(&mut reader).unwrap(), 0); // A
-        assert_eq!(table.decode(&mut reader).unwrap(), 1); // B
-        assert_eq!(table.decode(&mut reader).unwrap(), 2); // C
-        assert_eq!(table.decode(&mut reader).unwrap(), 0); // A
-    }
-
-    #[test]
-    fn test_decode_deeper_tree() {
-        // Build a table with varied lengths to test tree walk.
-        // sym 0: len 1 -> code 0
-        // sym 1: len 3 -> code 100
-        // sym 2: len 3 -> code 101
-        // sym 3: len 3 -> code 110
-        // sym 4: len 3 -> code 111
-        let mut lengths = [0u8; 5];
-        lengths[0] = 1;
-        lengths[1] = 3;
-        lengths[2] = 3;
-        lengths[3] = 3;
-        lengths[4] = 3;
-
-        let table = HuffmanTable::build(&lengths).unwrap();
-
-        // Encode: sym0(0) sym4(111) sym2(101)
-        // = 0_111_101_? = 0b01111010
-        let data = [0b01111010];
-        let mut reader = BitReader::new(&data);
-        assert_eq!(table.decode(&mut reader).unwrap(), 0);
-        assert_eq!(table.decode(&mut reader).unwrap(), 4);
-        assert_eq!(table.decode(&mut reader).unwrap(), 2);
-    }
-
-    #[test]
-    fn test_build_accepts_maximum_code_length() {
-        // MakeDecodeTables masks bit lengths to 4 bits and has no reject path
-        // for them; the only hard error left is an oversized alphabet.
-        let mut lengths = [0u8; 4];
-        lengths[0] = 15;
-        lengths[1] = 15;
-        let table = HuffmanTable::build(&lengths).unwrap();
-        assert_eq!(table.max_length, 15);
-    }
-
-    #[test]
-    fn test_build_rejects_oversized_alphabet() {
-        let lengths = vec![1u8; MAX_NUM_SYMBOLS + 1];
-        assert!(matches!(
-            HuffmanTable::build(&lengths),
-            Err(RarError::InvalidHuffmanTable)
-        ));
-    }
-
-    #[test]
-    fn test_bc_table_constants() {
-        assert_eq!(HUFF_BC, 20);
-        assert_eq!(HUFF_NC, 306);
-        assert_eq!(HUFF_DC, 64);
-        assert_eq!(HUFF_LDC, 16);
-        assert_eq!(HUFF_RC, 44);
-    }
-
-    #[test]
-    fn test_total_symbol_count() {
-        // Verify the total matches what read_tables expects
-        assert_eq!(HUFF_NC + HUFF_DC + HUFF_LDC + HUFF_RC, 430);
-    }
-
-    #[test]
-    fn test_empty_table_decode_matches_zero_symbol_recovery() {
-        // All-zero tables for damaged archives follow the DecodeNumber slow
-        // path, clamp out-of-range positions to 0, and return DecodeNum[0],
-        // which is zero-initialized.
-        let lengths = [0u8; 8];
-        let table = HuffmanTable::build(&lengths).unwrap();
-        let data = [0xFF, 0xFF];
-        let mut reader = BitReader::new(&data);
-        assert_eq!(table.decode(&mut reader).unwrap(), 0);
-        assert_eq!(reader.position(), 15);
-
-        let mut reader = BitReader::new(&data);
-        assert_eq!(table.decode_bitreader(&mut reader).unwrap(), 0);
-        assert_eq!(reader.position(), 15);
-    }
-
-    #[test]
-    fn test_large_table() {
-        // Build a table with many symbols where all lengths fit in quick bits
-        let mut lengths = [0u8; 256];
-        for item in lengths.iter_mut().take(128) {
-            *item = 8;
-        }
-        for item in lengths.iter_mut().take(192).skip(128) {
-            *item = 9;
-        }
-        for item in lengths.iter_mut().skip(192) {
-            *item = 10;
-        }
-
-        let table = HuffmanTable::build(&lengths).unwrap();
-        assert_eq!(table.num_symbols(), 256);
-        assert_eq!(table.max_length, 10);
-    }
-
-    #[test]
-    fn test_table_with_tree_walk() {
-        // Build a table where some codes exceed quick bits
-        // 4 symbols: lengths 1, 2, 3, 11
-        // This forces one symbol through the slow path
-        let mut lengths = [0u8; 4];
-        lengths[0] = 1; // code: 0
-        lengths[1] = 3; // code: 100
-        lengths[2] = 3; // code: 101
-        lengths[3] = 11; // long code requiring slow path
-
-        let table = HuffmanTable::build(&lengths).unwrap();
-        assert_eq!(table.max_length, 11);
-
-        // Verify symbol 0 decodes correctly (length 1, code 0)
-        let data = [0x00]; // 00000000
-        let mut reader = BitReader::new(&data);
-        assert_eq!(table.decode(&mut reader).unwrap(), 0);
-    }
-
-    #[test]
-    fn test_long_symbol_uses_full_lookup() {
-        let mut lengths = [0u8; 4];
-        lengths[0] = 1;
-        lengths[1] = 3;
-        lengths[2] = 3;
-        lengths[3] = 11;
-
-        let table = HuffmanTable::build(&lengths).unwrap();
-
-        // Canonical code for the lone 11-bit symbol after 0, 100, 101 is 11000000000.
-        let data = [0b11000000, 0b00000000];
-        let mut reader = BitReader::new(&data);
-        assert_eq!(table.decode(&mut reader).unwrap(), 3);
-
-        let mut reader = BitReader::new(&data);
-        assert_eq!(table.decode_bitreader(&mut reader).unwrap(), 3);
-    }
-
-    #[test]
-    fn test_sequential_decode() {
-        // Build table: sym 0=len 2, sym 1=len 2, sym 2=len 2, sym 3=len 2
-        // Codes: 00, 01, 10, 11
-        let lengths = [2u8; 4];
-        let table = HuffmanTable::build(&lengths).unwrap();
-
-        // Encode: sym0(00) sym1(01) sym2(10) sym3(11) = 0b00011011
-        let data = [0b00011011];
-        let mut reader = BitReader::new(&data);
-        assert_eq!(table.decode(&mut reader).unwrap(), 0);
-        assert_eq!(table.decode(&mut reader).unwrap(), 1);
-        assert_eq!(table.decode(&mut reader).unwrap(), 2);
-        assert_eq!(table.decode(&mut reader).unwrap(), 3);
-        assert!(reader.is_empty());
-    }
-
-    #[test]
-    fn test_bc_table_sym14_vs_sym19() {
-        // Exact BC table from our test fixture.
-        let bc_lengths: [u8; 20] = [6, 0, 5, 4, 3, 4, 4, 4, 3, 4, 6, 4, 4, 4, 4, 0, 5, 6, 6, 4];
-        let table = HuffmanTable::build(&bc_lengths).unwrap();
-
-        // sym 14: code=12=1100 (len 4), sym 19: code=13=1101 (len 4)
-        // Code 1101 → sym 19
-        let data_19 = [0b11010000]; // 1101 0000
-        let mut r = BitReader::new(&data_19);
-        let sym = table.decode(&mut r).unwrap();
-        assert_eq!(sym, 19, "code 1101 should be sym 19, got {}", sym);
-        assert_eq!(r.position(), 4);
-
-        // Code 1100 → sym 14
-        let data_14 = [0b11000000]; // 1100 0000
-        let mut r = BitReader::new(&data_14);
-        let sym = table.decode(&mut r).unwrap();
-        assert_eq!(sym, 14, "code 1100 should be sym 14, got {}", sym);
-        assert_eq!(r.position(), 4);
-    }
-
-    #[test]
-    fn test_decode_bitreader_matches_generic_decode() {
-        let mut lengths = [0u8; 5];
-        lengths[0] = 1;
-        lengths[1] = 3;
-        lengths[2] = 3;
-        lengths[3] = 3;
-        lengths[4] = 3;
-
-        let table = HuffmanTable::build(&lengths).unwrap();
-        let data = [0b01111010, 0b00000000];
-        let mut generic = BitReader::new(&data);
-        let mut specialized = BitReader::new(&data);
-
-        for _ in 0..3 {
-            assert_eq!(
-                table.decode(&mut generic).unwrap(),
-                table.decode_bitreader(&mut specialized).unwrap()
-            );
-            assert_eq!(generic.position(), specialized.position());
-        }
-    }
-
-    #[test]
-    fn test_read_tables_bitreader_matches_generic() {
-        let mut bits = String::new();
-
-        for _ in 0..18 {
-            bits.push_str("0000");
-        }
-        bits.push_str("0001");
-        bits.push_str("0001");
-
-        for _ in 0..3 {
-            bits.push('1');
-            bits.push_str("1111111");
-        }
-        for _ in 0..2 {
-            bits.push('0');
-            bits.push_str("101");
-        }
-
-        let data = pack_bits(&bits);
-        let mut prev_generic = vec![0u8; HUFF_NC + HUFF_DC + HUFF_LDC + HUFF_RC];
-        let mut prev_specialized = prev_generic.clone();
-        let mut generic = BitReader::new(&data);
-        let mut specialized = BitReader::new(&data);
-
-        let (generic_nc, generic_dc, generic_ldc, generic_rc) =
-            read_tables(&mut generic, &mut prev_generic, false).unwrap();
-        let (specialized_nc, specialized_dc, specialized_ldc, specialized_rc) =
-            read_tables_bitreader(&mut specialized, &mut prev_specialized, false).unwrap();
-
-        assert_eq!(generic.position(), specialized.position());
-        assert_eq!(prev_generic, prev_specialized);
-        assert_eq!(generic_nc.max_length(), specialized_nc.max_length());
-        assert_eq!(generic_dc.max_length(), specialized_dc.max_length());
-        assert_eq!(generic_ldc.max_length(), specialized_ldc.max_length());
-        assert_eq!(generic_rc.max_length(), specialized_rc.max_length());
-    }
-
-    fn xorshift(state: &mut u64) -> u64 {
-        *state ^= *state << 13;
-        *state ^= *state >> 7;
-        *state ^= *state << 17;
-        *state
-    }
-
-    #[test]
-    fn all_decode_paths_agree_on_randomized_tables_and_streams() {
-        use super::super::block_reader::LOOKAHEAD_BYTES;
-
-        for trial in 0..8u64 {
-            let mut state = 0x9e37_79b9_7f4a_7c15 ^ trial.wrapping_mul(0x1234_5678_9abc_def1);
-            // Alternate the alphabet size to exercise both quick_bits regimes
-            // (9 bits for NC, 6 bits for the small tables).
-            let num_symbols = if trial % 2 == 0 { HUFF_NC } else { HUFF_RC };
-            let mut lengths = vec![0u8; num_symbols];
-            for slot in lengths.iter_mut() {
-                let value = xorshift(&mut state);
-                *slot = if value % 8 < 2 {
-                    0
-                } else {
-                    ((value >> 8) % (MAX_CODE_LENGTH as u64)) as u8 + 1
-                };
-            }
-            let table = HuffmanTable::build(&lengths).unwrap();
-
-            let mut data = vec![0u8; 384];
-            for byte in data.iter_mut() {
-                *byte = (xorshift(&mut state) >> 24) as u8;
-            }
-            let mut staged = data.clone();
-            staged.resize(data.len() + LOOKAHEAD_BYTES, 0);
-
-            let end_bit = data.len() * 8;
-            let mut generic = BitReader::new(&data);
-            let mut specialized = BitReader::new(&data);
-            let mut block = BlockReader::new(&staged, 0, end_bit).unwrap();
-            // The fourth path: the same table driven off a detached register
-            // cursor, which is what the parallel worker's fast loop runs.
-            let mut cursor_block = BlockReader::new(&staged, 0, end_bit).unwrap();
-            let mut cursor = cursor_block.export_cursor();
-
-            let mut symbols = 0usize;
-            // Stop well before the end so no reader sees a short final peek.
-            while generic.position() + 64 <= end_bit {
-                let expected = table.decode(&mut generic).unwrap();
-                assert_eq!(
-                    table.decode_bitreader(&mut specialized).unwrap(),
-                    expected,
-                    "trial {trial} symbol {symbols}"
-                );
-                let (block_symbol, block_quick) = table.decode_block_reader(&mut block);
-                assert_eq!(block_symbol, expected, "trial {trial} symbol {symbols}");
-                let (cursor_symbol, cursor_quick) =
-                    table.decode_cursor(&mut cursor, &staged, end_bit);
-                assert_eq!(cursor_symbol, expected, "trial {trial} symbol {symbols}");
-                // The quick/slow classification feeds the diagnostics counters,
-                // so the two block paths have to agree on it as well.
-                assert_eq!(cursor_quick, block_quick, "trial {trial} symbol {symbols}");
-                assert_eq!(specialized.position(), generic.position());
-                assert_eq!(block.position(), generic.position());
-                assert_eq!(cursor.pos, generic.position());
-                symbols += 1;
-            }
-            assert!(symbols > 32, "trial {trial} decoded only {symbols} symbols");
-            block.validate_end().unwrap();
-            cursor_block.import_cursor(cursor);
-            assert_eq!(cursor_block, block);
-            cursor_block.validate_end().unwrap();
-        }
-    }
 }

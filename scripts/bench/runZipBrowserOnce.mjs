@@ -3,7 +3,7 @@
  * Usage: node scripts/bench/runZipBrowserOnce.mjs <baseUrl> <zipPath>
  * Progress logs → stderr; result JSON → stdout.
  */
-import { chromium } from "playwright";
+import { chromium } from "playwright-core";
 import { execFileSync, execSync } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename, resolve } from "node:path";

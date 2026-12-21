@@ -15,7 +15,10 @@
 //! direction is Huffman-table state, and that is resolved before the next
 //! dispatch — see [`LzDecoder::run_block_controller`] for the full argument.
 
-use rayon::ThreadPool;
+#[cfg(target_family = "wasm")]
+use super::no_threads::{Scope, ThreadPool};
+#[cfg(not(target_family = "wasm"))]
+use rayon::{Scope, ThreadPool};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -61,96 +64,139 @@ const MAX_FILTER_BLOCK_SIZE: u32 = 0x400000;
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
-/// A decoded Huffman item — one logical operation extracted from the bitstream.
-///
-/// Everything needed from the bitstream is fully resolved; only sequential
-/// state (window, dist_cache, last_length) is deferred to the apply phase.
-#[derive(Clone, Copy)]
-pub enum DecodedItem {
-    /// Byte range in this block's packed literal storage.
-    LiteralRun { start: u32, len: u32 },
-    /// Compact fixtures for apply-only tests; production emits LiteralRun.
-    #[cfg(test)]
-    Literals { bytes: [u8; 8], count: u8 },
-    /// Inline match (sym >= 262): length and distance fully resolved.
-    /// Distance is 1-based. Length includes distance-based adjustment.
-    /// Distance must be u64: RAR7 (`extra_dist`) match distances exceed 4 GiB.
-    Match { length: u32, distance: u64 },
-    /// Repeat previous match (sym 257), using `last_length` and `dist_cache[0]`.
-    RepeatPrev,
-    /// Cache reference (sym 258–261). Distance resolved from cache during apply.
-    CacheRef { cache_idx: u8, length: u32 },
-    /// Filter marker (sym 256). `block_start_delta` is relative to output_size
-    /// at the point this item is applied (NOT an absolute offset).
-    Filter {
-        filter_type: u8,
-        block_start_delta: u64,
-        block_length: u32,
-        channels: u8,
-    },
-}
-
 /// Recycled operation tape with byte-native literal runs. A worker only
 /// accepts blocks up to LARGE_BLOCK_BITS, and each symbol consumes at least
 /// one bit, bounding both vectors even for hostile Huffman tables. Two batches
 /// retain at most the existing bounded worker/block count.
+///
+/// Each operation is a head word, `lits | length << 16 | kind << 29`, plus
+/// the words its kind adds: first `lits` literal bytes taken in order from
+/// `literals`, then the action. [`KIND_LITERALS`] has none (a literal run
+/// longer than a head holds, or the literals that end a block),
+/// [`KIND_MATCH`] is followed by its distance, [`KIND_REPEAT`] repeats the
+/// last match, `KIND_CACHE + i` names distance cache entry `i`, and
+/// [`KIND_ESCAPE`] holds the rare long match or filter in four more words, its
+/// `length` field naming which. One head per match instead of a separate
+/// literal word keeps the apply loop to one dispatch per match.
 #[derive(Default)]
 pub(super) struct DecodedItems {
-    ops: Vec<DecodedItem>,
+    words: Vec<u32>,
     literals: Vec<u8>,
+    /// Literals from here on belong to the next operation.
+    pending: usize,
+}
+
+const KIND_LITERALS: u32 = 0;
+const KIND_MATCH: u32 = 1;
+const KIND_REPEAT: u32 = 2;
+const KIND_CACHE: u32 = 3;
+const KIND_ESCAPE: u32 = 7;
+const ESCAPE_LONG_MATCH: u32 = 0;
+const ESCAPE_FILTER: u32 = 1;
+const LITS_MASK: u32 = 0xFFFF;
+const LENGTH_SHIFT: u32 = 16;
+/// RAR5 match lengths stay below 0x1005, so 13 bits hold every one.
+const LENGTH_MASK: u32 = 0x1FFF;
+const KIND_SHIFT: u32 = 29;
+
+#[inline(always)]
+fn head_lits(word: u32) -> usize {
+    (word & LITS_MASK) as usize
+}
+
+#[inline(always)]
+fn head_length(word: u32) -> usize {
+    (word >> LENGTH_SHIFT & LENGTH_MASK) as usize
 }
 
 impl DecodedItems {
-    fn new() -> Self {
-        Self::default()
-    }
     fn with_capacity(capacity: usize) -> Self {
         Self {
-            ops: Vec::with_capacity(capacity),
+            words: Vec::with_capacity(capacity * 2),
             literals: Vec::new(),
+            pending: 0,
         }
     }
-    fn clear(&mut self) {
-        self.ops.clear();
+    pub(super) fn clear(&mut self) {
+        self.words.clear();
         self.literals.clear();
+        self.pending = 0;
     }
-    fn finish_literals(&mut self, start: &mut usize) {
-        let len = self.literals.len() - *start;
-        if len != 0 {
-            self.ops.push(DecodedItem::LiteralRun {
-                start: *start as u32,
-                len: len as u32,
-            });
-            *start = self.literals.len();
+    pub(super) fn words(&self) -> &[u32] {
+        &self.words
+    }
+    pub(super) fn literals(&self) -> &[u8] {
+        &self.literals
+    }
+    fn capacity(&self) -> usize {
+        self.words.capacity() / 2
+    }
+    fn reserve(&mut self, additional: usize) {
+        self.words.reserve(additional * 2);
+    }
+    /// The head of the next operation, which takes the literals pushed since
+    /// the previous one.
+    #[inline(always)]
+    fn head(&mut self, kind: u32, length: usize) -> u32 {
+        let mut lits = self.literals.len() - self.pending;
+        self.pending = self.literals.len();
+        while lits > LITS_MASK as usize {
+            self.words.push(LITS_MASK | KIND_LITERALS << KIND_SHIFT);
+            lits -= LITS_MASK as usize;
+        }
+        debug_assert!(length <= LENGTH_MASK as usize);
+        lits as u32 | (length as u32 & LENGTH_MASK) << LENGTH_SHIFT | kind << KIND_SHIFT
+    }
+    /// Ends the tape of a block with the literals no operation took.
+    fn finish_literals(&mut self) {
+        if self.literals.len() != self.pending {
+            let head = self.head(KIND_LITERALS, 0);
+            self.words.push(head);
         }
     }
-}
-
-impl std::ops::Deref for DecodedItems {
-    type Target = Vec<DecodedItem>;
-    fn deref(&self) -> &Self::Target {
-        &self.ops
-    }
-}
-impl std::ops::DerefMut for DecodedItems {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.ops
-    }
-}
-impl<'a> IntoIterator for &'a DecodedItems {
-    type Item = &'a DecodedItem;
-    type IntoIter = std::slice::Iter<'a, DecodedItem>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.ops.iter()
-    }
-}
-#[cfg(test)]
-impl From<Vec<DecodedItem>> for DecodedItems {
-    fn from(ops: Vec<DecodedItem>) -> Self {
-        Self {
-            ops,
-            literals: Vec::new(),
+    #[inline(always)]
+    fn push_match(&mut self, length: usize, distance: usize) {
+        if let Ok(short) = u32::try_from(distance) {
+            let head = self.head(KIND_MATCH, length);
+            self.words.push(head);
+            self.words.push(short);
+        } else {
+            let distance = distance as u64;
+            let head = self.head(KIND_ESCAPE, ESCAPE_LONG_MATCH as usize);
+            self.words.extend_from_slice(&[
+                head,
+                length as u32,
+                distance as u32,
+                (distance >> 32) as u32,
+                0,
+            ]);
         }
+    }
+    #[inline(always)]
+    fn push_repeat(&mut self) {
+        let head = self.head(KIND_REPEAT, 0);
+        self.words.push(head);
+    }
+    #[inline(always)]
+    fn push_cache_ref(&mut self, cache_idx: u8, length: usize) {
+        let head = self.head(KIND_CACHE + u32::from(cache_idx), length);
+        self.words.push(head);
+    }
+    fn push_filter(
+        &mut self,
+        filter_type: u8,
+        block_start_delta: u64,
+        block_length: u32,
+        channels: u8,
+    ) {
+        let head = self.head(KIND_ESCAPE, ESCAPE_FILTER as usize);
+        self.words.extend_from_slice(&[
+            head,
+            u32::from(filter_type) | u32::from(channels) << 8,
+            block_length,
+            block_start_delta as u32,
+            (block_start_delta >> 32) as u32,
+        ]);
     }
 }
 
@@ -402,12 +448,56 @@ fn scan_complete_blocks(
     scan_block_headers(input, header_limit, has_inherited_tables, true)
 }
 
-// ─── Phase 1: Sequential generic-header scan ─────────────────────────────────
-
-/// Scan complete generic block headers without parsing Huffman tables.
-fn scan_blocks(input: &[u8], has_inherited_tables: bool) -> RarResult<ScannedBlocks> {
-    scan_block_headers(input, input.len(), has_inherited_tables, false)
+/// The blocks of one segment: whole blocks that fill `input[..len]` exactly,
+/// the first one carrying Huffman tables. See [`super::split`].
+fn scan_segment(input: &[u8], len: usize) -> RarResult<Vec<BlockInfo>> {
+    let logical = input.get(..len).ok_or_else(|| RarError::CorruptArchive {
+        detail: "RAR5 segment exceeds its buffer".into(),
+    })?;
+    let scanned = scan_block_headers(logical, len, false, false)?;
+    if scanned.consumed_bytes != len {
+        return Err(RarError::CorruptArchive {
+            detail: "RAR5 segment does not end at a block boundary".into(),
+        });
+    }
+    Ok(scanned.blocks)
 }
+
+/// Decodes one segment into `items` without a dictionary. Blocks above the
+/// worker limit are refused, which bounds the tape as it does for workers.
+pub(super) fn decode_segment(
+    input: &[u8],
+    len: usize,
+    extra_dist: bool,
+    code_lengths: &mut [u8],
+    items: &mut DecodedItems,
+    padded: &mut Vec<u8>,
+) -> RarResult<()> {
+    items.clear();
+    let mut tables = None;
+    let mut counters = WorkerCounters::new();
+    for block in &scan_segment(input, len)? {
+        if block.is_large {
+            return Err(RarError::CorruptArchive {
+                detail: "RAR5 segment block is too large to decode apart".into(),
+            });
+        }
+        let prepared = prepare_block(input, block, &mut tables, code_lengths, extra_dist)?;
+        decode_block_symbols_counted(
+            input,
+            &prepared,
+            tables.as_ref().expect("prepared block has tables"),
+            extra_dist,
+            false,
+            items,
+            &mut counters,
+            padded,
+        )?;
+    }
+    Ok(())
+}
+
+// ─── Phase 1: Sequential generic-header scan ─────────────────────────────────
 
 // ─── Phase 2: Per-block Huffman decode (pure, parallelizable) ────────────────
 
@@ -524,12 +614,6 @@ impl BitRead for BlockReader<'_> {
     }
 
     #[inline(always)]
-    fn skip_bits(&mut self, count: u32) -> RarResult<()> {
-        self.advance(count as usize);
-        Ok(())
-    }
-
-    #[inline(always)]
     fn align_byte(&mut self) -> RarResult<()> {
         let padding = (8 - (BlockReader::position(self) & 7)) & 7;
         self.advance(padding);
@@ -571,29 +655,6 @@ impl DecodeBits for BlockReader<'_> {
             detail: format!("RAR5 block reader: {error}"),
         })
     }
-}
-
-/// Decode Huffman symbols from one block into a DecodedItem buffer.
-#[cfg(test)]
-fn decode_block_symbols(
-    input: &[u8],
-    block: &BlockInfo,
-    tables: &TableSet,
-    extra_dist: bool,
-    items: &mut DecodedItems,
-) -> RarResult<()> {
-    let mut counters = WorkerCounters::new();
-    let mut padded = Vec::new();
-    decode_block_symbols_counted(
-        input,
-        block,
-        tables,
-        extra_dist,
-        false,
-        items,
-        &mut counters,
-        &mut padded,
-    )
 }
 
 /// Copy a tail block into `padded` with a zeroed lookahead guard.
@@ -642,15 +703,11 @@ fn decode_block_symbols_counted(
         // Only the lookahead guard is missing: stage a padded copy rather than
         // dropping the rest of the member onto the checked reader.
         if let Some(guarded) = stage_padded_block(padded, slice, block_end_bits) {
-            #[cfg(test)]
-            note_padded_reader_selection();
             fast_reader = BlockReader::new(guarded, bit_remainder, block_end_bits).ok();
         }
     }
 
     if let Some(mut reader) = fast_reader {
-        #[cfg(test)]
-        note_fast_reader_selection();
         if diagnostics {
             decode_block_symbols_fast::<true>(
                 &mut reader,
@@ -705,8 +762,6 @@ fn decode_block_symbols_inner<R: DecodeBits, const DIAGNOSTICS: bool>(
     items: &mut DecodedItems,
     counters: &mut WorkerCounters,
 ) -> RarResult<()> {
-    let mut literal_start = items.literals.len();
-
     while reader.position() < block_end_bits && reader.has_bits() {
         let (sym, quick) = reader.decode_symbol::<DIAGNOSTICS>(&tables.nc)?;
         let sym = u32::from(sym);
@@ -726,8 +781,6 @@ fn decode_block_symbols_inner<R: DecodeBits, const DIAGNOSTICS: bool>(
             continue;
         }
 
-        items.finish_literals(&mut literal_start);
-
         if sym >= 262 {
             if DIAGNOSTICS {
                 counters.record_symbol(SymbolKind::Match);
@@ -742,10 +795,7 @@ fn decode_block_symbols_inner<R: DecodeBits, const DIAGNOSTICS: bool>(
                 counters,
             )?;
             let length = adjust_length_for_distance(length, distance);
-            items.push(DecodedItem::Match {
-                length: length as u32,
-                distance: distance as u64,
-            });
+            items.push_match(length, distance);
             continue;
         }
 
@@ -755,12 +805,7 @@ fn decode_block_symbols_inner<R: DecodeBits, const DIAGNOSTICS: bool>(
             }
             let (filter_type, block_start_delta, block_length, channels) =
                 read_filter_descriptor(reader)?;
-            items.push(DecodedItem::Filter {
-                filter_type,
-                block_start_delta,
-                block_length,
-                channels,
-            });
+            items.push_filter(filter_type, block_start_delta, block_length, channels);
             continue;
         }
 
@@ -768,7 +813,7 @@ fn decode_block_symbols_inner<R: DecodeBits, const DIAGNOSTICS: bool>(
             counters.record_symbol(SymbolKind::Repeat);
         }
         if sym == 257 {
-            items.push(DecodedItem::RepeatPrev);
+            items.push_repeat();
             continue;
         }
 
@@ -782,13 +827,10 @@ fn decode_block_symbols_inner<R: DecodeBits, const DIAGNOSTICS: bool>(
             }
         }
         let length = slot_to_length(reader, slot as usize)?;
-        items.push(DecodedItem::CacheRef {
-            cache_idx,
-            length: length as u32,
-        });
+        items.push_cache_ref(cache_idx, length);
     }
 
-    items.finish_literals(&mut literal_start);
+    items.finish_literals();
 
     reader.validate_end(block_end_bits)
 }
@@ -938,8 +980,6 @@ fn decode_block_symbols_fast_body<'a, const DIAGNOSTICS: bool>(
     debug_assert_eq!(reader.end(), block_end_bits);
     let mut cur = reader.export_cursor();
 
-    let mut literal_start = items.literals.len();
-
     while cur.pos < end {
         let (sym, quick) = tables.nc.decode_cursor(&mut cur, data, end);
         let sym = u32::from(sym);
@@ -958,8 +998,6 @@ fn decode_block_symbols_fast_body<'a, const DIAGNOSTICS: bool>(
             items.literals.push(sym as u8);
             continue;
         }
-
-        items.finish_literals(&mut literal_start);
 
         if sym >= 262 {
             if DIAGNOSTICS {
@@ -983,10 +1021,7 @@ fn decode_block_symbols_fast_body<'a, const DIAGNOSTICS: bool>(
                 }
             };
             let length = adjust_length_for_distance(length, distance);
-            items.push(DecodedItem::Match {
-                length: length as u32,
-                distance: distance as u64,
-            });
+            items.push_match(length, distance);
             continue;
         }
 
@@ -996,12 +1031,7 @@ fn decode_block_symbols_fast_body<'a, const DIAGNOSTICS: bool>(
             }
             let (filter_type, block_start_delta, block_length, channels) =
                 read_filter_descriptor_cursor(&mut cur, data, end);
-            items.push(DecodedItem::Filter {
-                filter_type,
-                block_start_delta,
-                block_length,
-                channels,
-            });
+            items.push_filter(filter_type, block_start_delta, block_length, channels);
             continue;
         }
 
@@ -1009,7 +1039,7 @@ fn decode_block_symbols_fast_body<'a, const DIAGNOSTICS: bool>(
             counters.record_symbol(SymbolKind::Repeat);
         }
         if sym == 257 {
-            items.push(DecodedItem::RepeatPrev);
+            items.push_repeat();
             continue;
         }
 
@@ -1023,13 +1053,10 @@ fn decode_block_symbols_fast_body<'a, const DIAGNOSTICS: bool>(
             }
         }
         let length = slot_to_length_cursor(&mut cur, data, end, slot as usize);
-        items.push(DecodedItem::CacheRef {
-            cache_idx,
-            length: length as u32,
-        });
+        items.push_cache_ref(cache_idx, length);
     }
 
-    items.finish_literals(&mut literal_start);
+    items.finish_literals();
 
     reader.import_cursor(cur);
     DecodeBits::validate_end(reader, block_end_bits)
@@ -1679,7 +1706,7 @@ fn plan_batch_dispatch(
 /// are enabled).
 #[allow(clippy::too_many_arguments)]
 fn spawn_batch_assignments<'scope>(
-    scope: &rayon::Scope<'scope>,
+    scope: &Scope<'scope>,
     input: &'scope [u8],
     blocks: &'scope [BlockInfo],
     assignments: &[BlockAssignment],
@@ -1831,8 +1858,14 @@ fn decoded_item_buffers(buffers: &mut Vec<DecodedItems>, active_len: usize) -> &
     &mut buffers[..active_len]
 }
 
+#[cfg(target_family = "wasm")]
+fn rar_decode_pool() -> Option<&'static ThreadPool> {
+    None
+}
+
 /// Dedicated bounded pool for RAR block decode. Keeps decode fan-out off the
 /// shared global pool and bounds wake/park churn.
+#[cfg(not(target_family = "wasm"))]
 fn rar_decode_pool() -> Option<&'static ThreadPool> {
     use std::sync::OnceLock;
 
@@ -1859,70 +1892,6 @@ fn rar_decode_worker_count() -> usize {
         .map(ThreadPool::current_num_threads)
         .unwrap_or(0)
         .min(MAX_PARALLEL_THREADS)
-}
-
-#[cfg(test)]
-thread_local! {
-    static CONTROLLER_DISPATCH_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static FAST_READER_SELECTION_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static PADDED_READER_SELECTION_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static STREAMING_BLOCK_FALLBACK_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-fn note_controller_dispatch() {
-    CONTROLLER_DISPATCH_COUNT.set(CONTROLLER_DISPATCH_COUNT.get() + 1);
-}
-
-/// Counts entries into the staged paths' mid-block streaming fallback, which
-/// only a block that cannot be staged whole is supposed to reach.
-#[cfg(test)]
-pub(super) fn note_streaming_block_fallback() {
-    STREAMING_BLOCK_FALLBACK_COUNT.set(STREAMING_BLOCK_FALLBACK_COUNT.get() + 1);
-}
-
-#[cfg(test)]
-pub(super) fn reset_streaming_block_fallback_count() {
-    STREAMING_BLOCK_FALLBACK_COUNT.set(0);
-}
-
-#[cfg(test)]
-pub(super) fn streaming_block_fallback_count() -> usize {
-    STREAMING_BLOCK_FALLBACK_COUNT.get()
-}
-
-/// Worker decode runs on pool threads, so tests that drive the full controller
-/// observe fast-reader selections through this process-wide counter; the
-/// thread-local above stays for tests that decode on their own thread and
-/// assert exact counts in isolation.
-#[cfg(test)]
-static GLOBAL_FAST_READER_SELECTIONS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
-#[cfg(test)]
-fn note_fast_reader_selection() {
-    FAST_READER_SELECTION_COUNT.set(FAST_READER_SELECTION_COUNT.get() + 1);
-    GLOBAL_FAST_READER_SELECTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Batches dispatched while the previous batch's apply ran on this thread —
-/// the round-pipelining overlap actually happening, not merely being possible.
-///
-/// Process-wide for the same reason as [`GLOBAL_FAST_READER_SELECTIONS`]: the
-/// controller can be driven from any thread, and a `thread_local!` would read
-/// zero from a test thread that did not happen to own the controller.
-#[cfg(test)]
-static GLOBAL_PIPELINED_DISPATCHES: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
-#[cfg(test)]
-fn note_pipelined_dispatch() {
-    GLOBAL_PIPELINED_DISPATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-}
-
-#[cfg(test)]
-fn note_padded_reader_selection() {
-    PADDED_READER_SELECTION_COUNT.set(PADDED_READER_SELECTION_COUNT.get() + 1);
 }
 
 // ─── Public entry point ──────────────────────────────────────────────────────
@@ -1981,32 +1950,6 @@ impl LzDecoder {
             output_size,
             writer,
             true,
-        )
-    }
-
-    /// Chunked volume-driver entry point: batches stay strictly sequential.
-    ///
-    /// The chunked drivers swap `current_writer` and tally per-volume byte
-    /// counts as apply progresses, so a batch decoded ahead of the boundary
-    /// check would be attributed to the wrong volume. Overlap buys nothing
-    /// there either — the drivers stop at every boundary anyway.
-    pub(super) fn process_buffered_blocks_sequential<W: std::io::Write + ?Sized>(
-        &mut self,
-        input: &[u8],
-        logical_len: usize,
-        header_limit: usize,
-        unpacked_size: u64,
-        output_size: &mut u64,
-        writer: &mut W,
-    ) -> RarResult<usize> {
-        self.process_buffered_blocks_with(
-            input,
-            logical_len,
-            header_limit,
-            unpacked_size,
-            output_size,
-            writer,
-            false,
         )
     }
 
@@ -2283,8 +2226,6 @@ impl LzDecoder {
         let inherited_tables = self.current_tables();
         let initial_code_lengths = self.code_lengths.clone();
         let extra_dist = self.extra_dist;
-        #[cfg(test)]
-        note_controller_dispatch();
         let active = decoded_item_buffers(items, range.end - range.start);
         let outcome = phase_diagnostics::measure(Phase::WorkerDecode, || {
             parallel_decode_static(
@@ -2397,12 +2338,6 @@ impl LzDecoder {
         };
         let apply_items = &pending_items[..pending.apply_len];
         let mut apply_result: RarResult<()> = Ok(());
-        #[cfg(test)]
-        {
-            note_controller_dispatch();
-            note_pipelined_dispatch();
-            self.pipelined_dispatches += 1;
-        }
 
         let BatchScratch {
             assignments,
@@ -2447,6 +2382,32 @@ impl LzDecoder {
             outcome,
             next_scratch,
         )))
+    }
+
+    /// Applies a segment's tape from [`decode_segment`]. See [`super::split`].
+    pub(super) fn apply_segment<W: std::io::Write + ?Sized>(
+        &mut self,
+        words: &[u32],
+        literals: &[u8],
+        output_size: &mut u64,
+        writer: &mut W,
+    ) -> RarResult<()> {
+        let mut decode_limit = self.decode_limit();
+        self.apply_tape(words, literals, &mut decode_limit, output_size, writer)?;
+        Ok(())
+    }
+
+    /// Decodes a segment straight into the window. See [`super::split`].
+    pub(super) fn decode_segment_inline<W: std::io::Write + ?Sized>(
+        &mut self,
+        input: &[u8],
+        len: usize,
+        output_size: &mut u64,
+        writer: &mut W,
+    ) -> RarResult<()> {
+        let blocks = scan_segment(input, len)?;
+        let unpacked_size = self.current_file_unpacked_size;
+        self.decode_span_inline(input, &blocks, unpacked_size, output_size, writer)
     }
 
     fn has_current_tables(&self) -> bool {
@@ -2553,8 +2514,6 @@ impl LzDecoder {
         let initial_code_lengths = self.code_lengths.clone();
         let mut set = self.take_item_buffer_set();
         let mut scratch = self.take_batch_scratch();
-        #[cfg(test)]
-        note_controller_dispatch();
         let result = (|| {
             let active = decoded_item_buffers(&mut set, range.end - range.start);
             let outcome = phase_diagnostics::measure(Phase::WorkerDecode, || {
@@ -2624,8 +2583,6 @@ impl LzDecoder {
         let block_end_bits = bit_remainder + block.payload_bits;
 
         if let Ok(mut reader) = BlockReader::new(slice, bit_remainder, block_end_bits) {
-            #[cfg(test)]
-            note_fast_reader_selection();
             return self.decode_block(&mut reader, unpacked_size, output_size, writer);
         }
 
@@ -2649,79 +2606,135 @@ impl LzDecoder {
     ) -> RarResult<()> {
         let mut decode_limit = self.decode_limit();
         for block_items in all_items {
-            for item in block_items {
-                if *output_size >= decode_limit {
-                    return Ok(());
+            if !self.apply_tape(
+                &block_items.words,
+                &block_items.literals,
+                &mut decode_limit,
+                output_size,
+                writer,
+            )? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies one tape in order. Returns false once the output reached the
+    /// decode limit. A tape from another worker is checked as it is read, so
+    /// a damaged one fails instead of reading past its ends.
+    fn apply_tape<W: std::io::Write + ?Sized>(
+        &mut self,
+        words: &[u32],
+        literals: &[u8],
+        decode_limit: &mut u64,
+        output_size: &mut u64,
+        writer: &mut W,
+    ) -> RarResult<bool> {
+        let mut index = 0usize;
+        let mut literal = 0usize;
+        while index < words.len() {
+            if self.pending_filters.is_empty() {
+                (index, literal) = self.apply_words_fast(
+                    words,
+                    literals,
+                    index,
+                    literal,
+                    *decode_limit,
+                    output_size,
+                );
+                if index == words.len() {
+                    break;
                 }
-                // One comparison per item against the precomputed border, the
-                // same gate the serial symbol loop uses, so both engines write
-                // at identical output offsets.
-                if self.window.total_written() >= self.flush_at {
-                    self.flush_stream_output(writer)?;
+            }
+            // The operation the fast path left: its literals, then its
+            // action, each checked against the decode limit and preceded by a
+            // flush once the border is reached, as the serial symbol loop
+            // does, so both engines write at identical output offsets.
+            let word = words[index];
+            let lits = head_lits(word);
+            let length = head_length(word);
+            let kind = word >> KIND_SHIFT;
+            let extra_words = match kind {
+                KIND_MATCH => 1,
+                KIND_ESCAPE => 4,
+                _ => 0,
+            };
+            let extra = words
+                .get(index + 1..index + 1 + extra_words)
+                .ok_or_else(corrupt_tape)?;
+            let mut bytes = literals
+                .get(literal..literal + lits)
+                .ok_or_else(corrupt_tape)?;
+            index += 1 + extra_words;
+            literal += lits;
+
+            if lits != 0 {
+                if *output_size >= *decode_limit {
+                    return Ok(false);
                 }
-
-                match *item {
-                    DecodedItem::LiteralRun { start, len } => {
-                        let mut bytes = &block_items.literals[start as usize..][..len as usize];
-                        while !bytes.is_empty() && *output_size < decode_limit {
-                            if self.window.total_written() >= self.flush_at {
-                                self.flush_stream_output(writer)?;
-                            }
-                            let room = literal_run_room(
-                                self.flush_at,
-                                self.window.total_written(),
-                                self.window.total_flushed(),
-                                self.window.dict_size(),
-                            );
-                            if room == 0 {
-                                return Err(RarError::CorruptArchive {
-                                    detail: "RAR5 literal replay cannot advance within dictionary window".into(),
-                                });
-                            }
-                            let take = bytes
-                                .len()
-                                .min(room)
-                                .min((decode_limit - *output_size).min(usize::MAX as u64) as usize);
-                            self.window.put_bytes(&bytes[..take]);
-                            *output_size += take as u64;
-                            bytes = &bytes[take..];
-                        }
+                while !bytes.is_empty() && *output_size < *decode_limit {
+                    if self.window.total_written() >= self.flush_at {
+                        self.flush_stream_output(writer)?;
                     }
-                    #[cfg(test)]
-                    DecodedItem::Literals { bytes, count } => {
-                        let n = count as usize + 1;
-                        self.window.put_literal_batch(&bytes, n);
-                        *output_size += n as u64;
+                    let room = literal_run_room(
+                        self.flush_at,
+                        self.window.total_written(),
+                        self.window.total_flushed(),
+                        self.window.dict_size(),
+                    );
+                    if room == 0 {
+                        return Err(RarError::CorruptArchive {
+                            detail: "RAR5 literal replay cannot advance within dictionary window"
+                                .into(),
+                        });
                     }
-                    DecodedItem::Match { length, distance } => {
-                        let full_len = length as usize;
+                    let take = bytes
+                        .len()
+                        .min(room)
+                        .min((*decode_limit - *output_size).min(usize::MAX as u64) as usize);
+                    self.window.put_bytes(&bytes[..take]);
+                    *output_size += take as u64;
+                    bytes = &bytes[take..];
+                }
+            }
+            if kind == KIND_LITERALS {
+                continue;
+            }
+            if *output_size >= *decode_limit {
+                return Ok(false);
+            }
+            if self.window.total_written() >= self.flush_at {
+                self.flush_stream_output(writer)?;
+            }
 
-                        self.insert_old_dist(distance as usize);
-
-                        self.last_length = full_len;
-                        self.replay_match(distance as usize, full_len, output_size, writer)?;
-                    }
-                    DecodedItem::RepeatPrev => {
-                        if self.last_length != 0 {
-                            let distance = self.dist_cache[0];
-                            let full_len = self.last_length;
-                            self.replay_match(distance, full_len, output_size, writer)?;
-                        }
-                    }
-                    DecodedItem::CacheRef { cache_idx, length } => {
-                        let idx = cache_idx as usize;
-                        let distance = self.promote_old_dist(idx)?;
-
-                        let full_len = length as usize;
-                        self.last_length = full_len;
+            match kind {
+                KIND_MATCH => {
+                    let distance = extra[0] as usize;
+                    self.insert_old_dist(distance);
+                    self.last_length = length;
+                    self.replay_match(distance, length, output_size, writer)?;
+                }
+                KIND_REPEAT => {
+                    if self.last_length != 0 {
+                        let distance = self.dist_cache[0];
+                        let full_len = self.last_length;
                         self.replay_match(distance, full_len, output_size, writer)?;
                     }
-                    DecodedItem::Filter {
-                        filter_type,
-                        block_start_delta,
-                        block_length,
-                        channels,
-                    } => {
+                }
+                KIND_ESCAPE => {
+                    if length == ESCAPE_LONG_MATCH as usize {
+                        let length = extra[0] as usize;
+                        let distance = u64::from(extra[1]) | u64::from(extra[2]) << 32;
+                        let distance = usize::try_from(distance)
+                            .map_err(|_| super::distance_out_of_range_error(distance))?;
+                        self.insert_old_dist(distance);
+                        self.last_length = length;
+                        self.replay_match(distance, length, output_size, writer)?;
+                    } else if length == ESCAPE_FILTER as usize {
+                        let filter_type = extra[0] as u8;
+                        let channels = (extra[0] >> 8) as u8;
+                        let block_length = extra[1];
+                        let block_start_delta = u64::from(extra[2]) | u64::from(extra[3]) << 32;
                         // Registration is a queue push, exactly as in the serial
                         // path; only an overflowing queue forces a write.
                         let block_start =
@@ -2737,13 +2750,139 @@ impl LzDecoder {
                         )?;
                         // Same refresh as the serial loop's filter arm: only a
                         // newly queued block can move the bound.
-                        decode_limit = self.decode_limit();
+                        *decode_limit = self.decode_limit();
+                    } else {
+                        return Err(corrupt_tape());
                     }
+                }
+                kind => {
+                    let distance = self.promote_old_dist((kind - KIND_CACHE) as usize)?;
+                    self.last_length = length;
+                    self.replay_match(distance, length, output_size, writer)?;
                 }
             }
         }
 
-        Ok(())
+        Ok(true)
+    }
+
+    /// Applies operations from `index` while nothing can need the exact path:
+    /// no filter is queued, every byte lands before the flush border, the
+    /// decode limit and the end of the ring, and every match reads bytes that
+    /// do not wrap around the ring (see [`super::window::fast_source`]).
+    /// Returns where it stopped, always at the start of an operation; the
+    /// caller applies that one the exact way.
+    #[inline(never)]
+    fn apply_words_fast(
+        &mut self,
+        words: &[u32],
+        literals: &[u8],
+        mut index: usize,
+        mut literal: usize,
+        decode_limit: u64,
+        output_size: &mut u64,
+    ) -> (usize, usize) {
+        let (base, start, ring, dict_size, wrapped) = self.window.fast_begin();
+        let flush_room = self.flush_at.saturating_sub(self.window.total_written());
+        let limit_room = decode_limit.saturating_sub(*output_size);
+        let end = start + flush_room.min(limit_room).min((ring - start) as u64) as usize;
+        let mut pos = start;
+        let mut cache = self.dist_cache;
+        let mut last_length = self.last_length;
+        while index < words.len() {
+            let word = words[index];
+            let lits = head_lits(word);
+            let mut length = head_length(word);
+            if lits > end - pos || lits > literals.len() - literal {
+                break;
+            }
+            let at = pos + lits;
+            let distance;
+            let mut next_cache = cache;
+            let step;
+            match word >> KIND_SHIFT {
+                KIND_MATCH => {
+                    let Some(&next) = words.get(index + 1) else {
+                        break;
+                    };
+                    distance = next as usize;
+                    next_cache = [distance, cache[0], cache[1], cache[2]];
+                    step = 2;
+                }
+                KIND_LITERALS => {
+                    distance = 0;
+                    length = 0;
+                    step = 1;
+                }
+                KIND_REPEAT => {
+                    distance = cache[0];
+                    length = last_length;
+                    step = 1;
+                }
+                KIND_ESCAPE => break,
+                3 => {
+                    distance = cache[0];
+                    step = 1;
+                }
+                4 => {
+                    distance = cache[1];
+                    next_cache = [distance, cache[0], cache[2], cache[3]];
+                    step = 1;
+                }
+                5 => {
+                    distance = cache[2];
+                    next_cache = [distance, cache[0], cache[1], cache[3]];
+                    step = 1;
+                }
+                _ => {
+                    distance = cache[3];
+                    next_cache = [distance, cache[0], cache[1], cache[2]];
+                    step = 1;
+                }
+            }
+            let mut src = 0;
+            if length != 0 {
+                if length > end - at {
+                    break;
+                }
+                // Otherwise the exact path applies this operation.
+                let Some(source) =
+                    super::window::fast_source(at, distance, length, ring, dict_size, wrapped)
+                else {
+                    break;
+                };
+                src = source;
+            } else if word >> KIND_SHIFT != KIND_LITERALS && word >> KIND_SHIFT != KIND_REPEAT {
+                // A zero-length match only comes from a damaged tape.
+                break;
+            }
+            debug_assert!(at <= ring && lits <= literals.len() - literal);
+            // SAFETY: `pos + lits <= end <= ring`, the allocation holds
+            // `COPY_OVERRUN` more bytes, and the literal run is inside
+            // `literals`.
+            unsafe { super::window::fast_literals(base, pos, literals, literal, lits) };
+            literal += lits;
+            index += step;
+            pos = at;
+            if word >> KIND_SHIFT != KIND_REPEAT {
+                cache = next_cache;
+                last_length = if length != 0 { length } else { last_length };
+            }
+            if length != 0 {
+                // SAFETY: `fast_source` accepted this source for `at` and
+                // `length`, `at + length <= end <= ring`, and the source ends
+                // inside the ring as well; the allocation holds
+                // `COPY_OVERRUN` bytes past it.
+                debug_assert!(pos + length <= ring && src + length <= ring);
+                unsafe { super::window::fast_copy(base, src, pos, length) };
+                pos += length;
+            }
+        }
+        self.window.fast_commit(pos, pos - start);
+        *output_size += (pos - start) as u64;
+        self.dist_cache = cache;
+        self.last_length = last_length;
+        (index, literal)
     }
 
     // Literal replay may enter the soft border's match slack while a filter is
@@ -2778,49 +2917,11 @@ impl LzDecoder {
         }
         Ok(())
     }
+}
 
-    /// Attempt parallel decompression. Returns `None` if the input has too few
-    /// blocks to benefit (caller should fall back to single-threaded).
-    pub(super) fn try_decompress_parallel<W: std::io::Write>(
-        &mut self,
-        input: &[u8],
-        unpacked_size: u64,
-        writer: &mut W,
-    ) -> RarResult<Option<u64>> {
-        if !parallel_enabled() {
-            return Ok(None);
-        }
-        let worker_count = rar_decode_worker_count();
-        if worker_count <= 1 {
-            return Ok(None);
-        }
-
-        let has_inherited_tables = self.has_current_tables();
-        let scanned = phase_diagnostics::measure(Phase::HeaderScan, || {
-            scan_blocks(input, has_inherited_tables)
-        })?;
-        if scanned.blocks.len() < MIN_PARALLEL_BLOCKS {
-            return Ok(None);
-        }
-
-        let mut output_size = 0u64;
-        // Single writer, one immutable input slice for the whole member: the
-        // in-memory path pipelines its batches just like the staged loop.
-        let processing_result = self.run_block_controller(
-            input,
-            &scanned.blocks,
-            unpacked_size,
-            &mut output_size,
-            writer,
-            true,
-        );
-
-        self.block_bits_remaining = 0;
-        self.is_last_block = scanned.saw_last_block;
-        processing_result?;
-        self.flush_filters_and_write(writer)?;
-
-        Ok(Some(output_size))
+fn corrupt_tape() -> RarError {
+    RarError::CorruptArchive {
+        detail: "RAR5 decoded segment is damaged".into(),
     }
 }
 
@@ -2832,1438 +2933,4 @@ fn literal_run_room(flush_at: u64, written: u64, flushed: u64, dict_size: usize)
     let retained = written.saturating_sub(flushed);
     let capacity = (dict_size as u64).saturating_sub(retained);
     flush_at.saturating_sub(written).max(1).min(capacity) as usize
-}
-
-#[cfg(test)]
-mod tests {
-    // These tests drive the pre-0.9.0 buffered entry point on purpose: it is
-    // still part of the crate's surface until 0.10.0, and holding the decoder
-    // to it here is what proves the wrappers stay honest.
-    #![allow(deprecated)]
-    use super::*;
-
-    fn reset_dispatch_count() {
-        CONTROLLER_DISPATCH_COUNT.set(0);
-    }
-
-    fn dispatch_count() -> usize {
-        CONTROLLER_DISPATCH_COUNT.get()
-    }
-
-    fn reset_fast_reader_selection_count() {
-        FAST_READER_SELECTION_COUNT.set(0);
-        PADDED_READER_SELECTION_COUNT.set(0);
-    }
-
-    fn fast_reader_selection_count() -> usize {
-        FAST_READER_SELECTION_COUNT.get()
-    }
-
-    fn padded_reader_selection_count() -> usize {
-        PADDED_READER_SELECTION_COUNT.get()
-    }
-
-    fn global_fast_reader_selections() -> usize {
-        GLOBAL_FAST_READER_SELECTIONS.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    /// Monotonic, so a concurrently running test can only add to it: every
-    /// assertion below is on a delta.
-    fn global_pipelined_dispatches() -> usize {
-        GLOBAL_PIPELINED_DISPATCHES.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    /// Pack `symbols` MSB-first as fixed-width codes, guarded for the fast
-    /// reader. With uniform code lengths the canonical Huffman code of a symbol
-    /// is its own index, so a 9-bit code over [`rar7_tables`]'s NC table
-    /// decodes back to the symbol that was written.
-    fn packed_symbols(symbols: &[u16], code_bits: usize) -> Vec<u8> {
-        let total_bits = symbols.len() * code_bits;
-        let mut packed = vec![0u8; total_bits.div_ceil(8) + LOOKAHEAD_BYTES];
-        let mut cursor = 0usize;
-        for &symbol in symbols {
-            for offset in (0..code_bits).rev() {
-                packed[cursor / 8] |= (((symbol >> offset) & 1) as u8) << (7 - cursor % 8);
-                cursor += 1;
-            }
-        }
-        packed
-    }
-
-    /// Literal-only blocks wide enough to fill several controller batches at
-    /// any pool size, plus the bytes they decode to.
-    ///
-    /// Every block carries the same number of 9-bit literal codes, so the
-    /// blocks are byte aligned and their offsets are exact.
-    fn literal_block_stream(block_count: usize) -> (Vec<u8>, Vec<BlockInfo>, Vec<u8>) {
-        const SYMBOLS_PER_BLOCK: usize = 8;
-        const CODE_BITS: usize = 9;
-
-        let symbols: Vec<u16> = (0..block_count * SYMBOLS_PER_BLOCK)
-            .map(|index| (index % 251) as u16)
-            .collect();
-        let input = packed_symbols(&symbols, CODE_BITS);
-        let blocks = (0..block_count)
-            .map(|index| {
-                test_block(
-                    index * SYMBOLS_PER_BLOCK * CODE_BITS,
-                    SYMBOLS_PER_BLOCK * CODE_BITS,
-                    false,
-                )
-            })
-            .collect();
-        let expected = symbols.iter().map(|&symbol| symbol as u8).collect();
-        (input, blocks, expected)
-    }
-
-    /// Drive one controller run on a decoder of its own.
-    ///
-    /// The fourth element is that decoder's pipelined-dispatch count, so a
-    /// caller asserting on overlaps reads a number only this run produced.
-    fn run_controller(
-        input: &[u8],
-        blocks: &[BlockInfo],
-        unpacked_size: u64,
-        pipelined: bool,
-    ) -> (RarResult<()>, u64, Vec<u8>, usize) {
-        let mut decoder = LzDecoder::new(128 * 1024, 1);
-        decoder.install_inline_tables(&rar7_tables());
-        let mut output_size = 0u64;
-        let mut output = Vec::new();
-        let result = decoder.run_block_controller(
-            input,
-            blocks,
-            unpacked_size,
-            &mut output_size,
-            &mut output,
-            pipelined,
-        );
-        decoder.flush_filters_and_write(&mut output).unwrap();
-        (result, output_size, output, decoder.pipelined_dispatches)
-    }
-
-    fn plan_assignments(
-        blocks: &[BlockInfo],
-        start: usize,
-        end: usize,
-        worker_count: usize,
-    ) -> RarResult<Vec<BlockAssignment>> {
-        let mut assignments = Vec::new();
-        build_assignments(blocks, start, end, worker_count, &mut assignments)?;
-        Ok(assignments)
-    }
-
-    fn shifted_payload(payload: &[u8], payload_bits: usize, offset: usize) -> Vec<u8> {
-        let payload_end = offset + payload_bits;
-        let mut shifted = vec![0u8; payload_end.div_ceil(8) + LOOKAHEAD_BYTES];
-        for bit in 0..payload_bits {
-            let value = (payload[bit / 8] >> (7 - bit % 8)) & 1;
-            shifted[(offset + bit) / 8] |= value << (7 - (offset + bit) % 8);
-        }
-        shifted
-    }
-
-    fn rar7_tables() -> TableSet {
-        TableSet {
-            nc: Arc::new(HuffmanTable::build(&[9u8; 306]).unwrap()),
-            dc: Arc::new(HuffmanTable::build(&[7u8; 80]).unwrap()),
-            ldc: Arc::new(HuffmanTable::build(&[4u8; 16]).unwrap()),
-            rc: Arc::new(HuffmanTable::build(&[6u8; 44]).unwrap()),
-        }
-    }
-
-    fn test_block(
-        payload_bit_offset: usize,
-        payload_bits: usize,
-        table_present: bool,
-    ) -> BlockInfo {
-        BlockInfo {
-            payload_bit_offset,
-            payload_bits,
-            table_present,
-            is_large: false,
-        }
-    }
-
-    #[test]
-    fn static_assignments_pack_two_independent_blocks() {
-        let blocks = vec![
-            test_block(0, 1, true),
-            test_block(1, 1, true),
-            test_block(2, 1, true),
-            test_block(3, 1, true),
-        ];
-        // Two workers, four independent blocks: two contiguous pairs. Each
-        // worker decodes a warm sequential run; measured, that locality beats
-        // finer-grained stealing on every profiled workload.
-        let assignments = plan_assignments(&blocks, 0, 4, 2).unwrap();
-        assert_eq!(
-            assignments
-                .iter()
-                .map(|assignment| (assignment.start, assignment.end))
-                .collect::<Vec<_>>(),
-            vec![(0, 2), (2, 4)]
-        );
-        assert!(
-            assignments
-                .iter()
-                .all(|assignment| blocks[assignment.start].table_present)
-        );
-    }
-
-    /// The uniform fast paths chunk a full round into one contiguous run per
-    /// worker, and a round never covers more than [`batch_plan::capacity`]
-    /// blocks.
-    #[test]
-    fn independent_assignments_are_chunked_runs_capped_at_round_capacity() {
-        for worker_count in 2..=MAX_PARALLEL_THREADS {
-            let capacity = batch_plan::capacity(worker_count);
-            for table_present in [true, false] {
-                let blocks = vec![test_block(0, 1, table_present); capacity];
-
-                let assignments = plan_assignments(&blocks, 0, capacity, worker_count).unwrap();
-                assert_eq!(assignments.len(), worker_count, "workers {worker_count}");
-                assert!(
-                    assignments
-                        .iter()
-                        .all(|assignment| assignment.end - assignment.start <= 2)
-                );
-                assert!(
-                    assignments
-                        .windows(2)
-                        .all(|pair| pair[0].end == pair[1].start)
-                );
-                assert_eq!(assignments.first().unwrap().start, 0);
-                assert_eq!(assignments.last().unwrap().end, capacity);
-
-                // The controller never hands over more than a round's worth,
-                // and one block past capacity is rejected rather than split.
-                let oversized = vec![test_block(0, 1, table_present); capacity + 1];
-                assert!(
-                    plan_assignments(&oversized, 0, capacity + 1, worker_count).is_err(),
-                    "workers {worker_count}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn static_assignments_keep_short_tableless_span_together() {
-        let blocks = vec![
-            test_block(0, 1, true),
-            test_block(1, 1, false),
-            test_block(2, 1, true),
-        ];
-        let assignments = plan_assignments(&blocks, 0, 3, 2).unwrap();
-        assert_eq!(assignments.len(), 2);
-        assert_eq!((assignments[0].start, assignments[0].end), (0, 2));
-        assert_eq!((assignments[1].start, assignments[1].end), (2, 3));
-    }
-
-    #[test]
-    fn long_tableless_span_uses_established_tables_in_parallel() {
-        let mut blocks = vec![test_block(0, 1, true)];
-        blocks.extend((1..7).map(|offset| test_block(offset, 1, false)));
-
-        // The table-defining root is decoded first. Once installed, the
-        // inherited-table suffix can be split without reparsing or mutation.
-        assert_eq!(next_controller_batch_end(&blocks, 0, blocks.len(), 4), 0);
-        assert_eq!(next_controller_batch_end(&blocks, 1, blocks.len(), 4), 7);
-
-        // The six-block suffix shares the installed set and splits into
-        // contiguous ≤2-block runs, one per worker at most.
-        let assignments = plan_assignments(&blocks, 1, 7, 4).unwrap();
-        assert_eq!(assignments.len(), 3);
-        assert!(
-            assignments
-                .iter()
-                .all(|assignment| assignment.end - assignment.start <= 2)
-        );
-        assert!(assignments.iter().all(|assignment| {
-            blocks[assignment.start..assignment.end]
-                .iter()
-                .all(|block| !block.table_present)
-        }));
-
-        blocks[4].is_large = true;
-        assert_eq!(next_controller_batch_end(&blocks, 1, blocks.len(), 4), 4);
-    }
-
-    #[test]
-    fn controller_batch_end_caps_workers_and_respects_large_fallback() {
-        let mut blocks = vec![test_block(0, 1, true); 20];
-        blocks[4].is_large = true;
-        assert_eq!(next_controller_batch_end(&blocks, 0, blocks.len(), 3), 4);
-        blocks[4].is_large = false;
-        assert_eq!(next_controller_batch_end(&blocks, 0, blocks.len(), 3), 6);
-        assert_eq!(next_controller_batch_end(&blocks, 0, blocks.len(), 1), 0);
-    }
-
-    #[test]
-    fn literal_only_huffman_block_uses_one_byte_per_symbol() {
-        let symbols = 10_000usize;
-        // The existing uniform nine-bit NC table maps zero bits to literal 0.
-        let bits = symbols * 9;
-        let input = vec![0; bits.div_ceil(8) + LOOKAHEAD_BYTES];
-        let block = BlockInfo {
-            payload_bit_offset: 0,
-            payload_bits: bits,
-            table_present: false,
-            is_large: false,
-        };
-        let mut items = DecodedItems::new();
-        decode_block_symbols(&input, &block, &rar7_tables(), true, &mut items).unwrap();
-        assert_eq!(items.len(), 1, "one operation per literal run");
-        assert_eq!(items.literals, vec![0; symbols]);
-        assert!(items.literals.capacity() <= symbols.next_power_of_two());
-        items.clear();
-        assert!(items.literals.is_empty());
-        assert!(items.is_empty());
-    }
-
-    #[test]
-    fn packed_literal_run_crosses_flush_borders_without_expansion() {
-        let expected: Vec<_> = (0..300_000).map(|i| (i * 31) as u8).collect();
-        let mut items = DecodedItems::new();
-        items.literals.extend_from_slice(&expected);
-        items.finish_literals(&mut 0);
-        assert_eq!(items.len(), 1);
-        let mut decoder = LzDecoder::new(128 * 1024, 0);
-        decoder.begin_file_decode(expected.len() as u64);
-        let mut output = Vec::new();
-        let mut count = 0;
-        decoder
-            .apply_decoded_items_parallel(&[items], &mut count, &mut output)
-            .unwrap();
-        decoder.flush_filters_and_write(&mut output).unwrap();
-        assert_eq!(output, expected);
-        assert_eq!(count, expected.len() as u64);
-    }
-
-    #[test]
-    fn packed_literal_run_honors_declared_output_limit() {
-        let mut items = DecodedItems::new();
-        items.literals.extend_from_slice(b"abcdef");
-        items.finish_literals(&mut 0);
-        let mut decoder = LzDecoder::new(128 * 1024, 0);
-        decoder.begin_file_decode(3);
-        let mut output = Vec::new();
-        let mut count = 0;
-        decoder
-            .apply_decoded_items_parallel(&[items], &mut count, &mut output)
-            .unwrap();
-        decoder.flush_filters_and_write(&mut output).unwrap();
-        assert_eq!(output, b"abc");
-        assert_eq!(count, 3);
-    }
-
-    #[test]
-    fn literal_run_allowance_respects_soft_and_hard_capacity() {
-        for written in 0..=128 {
-            for flushed in 0..=written {
-                for border in [0, written, written + 16] {
-                    let room = literal_run_room(border, written, flushed, 128);
-                    let free = 128 - (written - flushed) as usize;
-                    assert!(room <= free);
-                    assert_eq!(room == 0, free == 0);
-                    if border <= written && free > 0 {
-                        assert_eq!(room, 1, "retry flushing after each literal in the slack");
-                    }
-                }
-            }
-        }
-        assert_eq!(literal_run_room(0, u64::MAX, u64::MAX - 1, 128), 1);
-    }
-
-    #[test]
-    fn decoded_item_stays_cache_sized() {
-        // The apply loop streams these items, so the u64 distance must not grow
-        // the item beyond 16 bytes.
-        assert_eq!(std::mem::size_of::<DecodedItem>(), 16);
-    }
-
-    #[test]
-    fn decode_block_symbols_preserves_rar7_distance_beyond_u32() {
-        // Uniform code lengths make canonical codes equal symbol indices:
-        // NC len 9 (306 syms), DC len 7 (80 syms, RAR7 DCX), LDC len 4, RC len 6.
-        let tables = rar7_tables();
-
-        // Bitstream: NC sym 262 (9 bits) → length slot 0 (len 2, no extra),
-        // DC sym 66 (7 bits) → 32 distance bits: 28 high bits = 0 from the
-        // stream, low 4 bits from LDC sym 3. distance = (2<<32) + 3 + 1.
-        // Packed MSB-first: 100000110 1000010 0^28 0011 = 48 bits.
-        let input = [0x83u8, 0x42, 0x00, 0x00, 0x00, 0x03, 0, 0, 0, 0];
-        let block = BlockInfo {
-            payload_bit_offset: 0,
-            payload_bits: 48,
-            table_present: false,
-            is_large: false,
-        };
-
-        reset_fast_reader_selection_count();
-        // A large block never takes the padded fallback, so this is the
-        // checked-reader reference decode.
-        let checked_block = BlockInfo {
-            is_large: true,
-            ..block.clone()
-        };
-        let mut checked_items = DecodedItems::new();
-        decode_block_symbols(&input, &checked_block, &tables, true, &mut checked_items).unwrap();
-        assert_eq!(fast_reader_selection_count(), 0);
-        assert_eq!(padded_reader_selection_count(), 0);
-
-        // The same unpadded slice as a normal block: the tail is staged into a
-        // guarded scratch instead of falling back to the checked reader.
-        let mut padded_items = DecodedItems::new();
-        decode_block_symbols(&input, &block, &tables, true, &mut padded_items).unwrap();
-        assert_eq!(padded_reader_selection_count(), 1);
-        assert_eq!(fast_reader_selection_count(), 1);
-        assert_eq!(padded_items.len(), checked_items.len());
-
-        let mut guarded_input = input[..6].to_vec();
-        guarded_input.resize(6 + LOOKAHEAD_BYTES, 0);
-        let mut items = DecodedItems::new();
-        decode_block_symbols(&guarded_input, &block, &tables, true, &mut items).unwrap();
-        assert_eq!(fast_reader_selection_count(), 2);
-        assert_eq!(padded_reader_selection_count(), 1);
-
-        assert_eq!(items.len(), 1);
-        let DecodedItem::Match { length, distance } = items[0] else {
-            panic!("expected a match item");
-        };
-        let expected = (2u64 << 32) + 3 + 1;
-        assert!(expected > u32::MAX as u64);
-        assert_eq!(distance, expected);
-        // Base length 2, +3 from the distance-based length adjustment.
-        assert_eq!(length, 5);
-
-        let DecodedItem::Match {
-            length: checked_length,
-            distance: checked_distance,
-        } = checked_items[0]
-        else {
-            panic!("expected a checked-reader match item");
-        };
-        assert_eq!((length, distance), (checked_length, checked_distance));
-
-        let shifted_input = shifted_payload(&input, 48, 3);
-        let shifted_block = BlockInfo {
-            payload_bit_offset: 3,
-            ..block.clone()
-        };
-        let mut shifted_items = DecodedItems::new();
-        decode_block_symbols(
-            &shifted_input,
-            &shifted_block,
-            &tables,
-            true,
-            &mut shifted_items,
-        )
-        .unwrap();
-        assert_eq!(fast_reader_selection_count(), 3);
-        let DecodedItem::Match {
-            length: shifted_length,
-            distance: shifted_distance,
-        } = shifted_items[0]
-        else {
-            panic!("expected an unaligned fast-reader match item");
-        };
-        assert_eq!((length, distance), (shifted_length, shifted_distance));
-
-        let short_block = BlockInfo {
-            payload_bits: 47,
-            ..block
-        };
-        let mut malformed_items = DecodedItems::new();
-        let error = decode_block_symbols(
-            &guarded_input,
-            &short_block,
-            &tables,
-            true,
-            &mut malformed_items,
-        )
-        .unwrap_err();
-        assert!(matches!(error, RarError::CorruptArchive { .. }));
-        assert_eq!(fast_reader_selection_count(), 4);
-    }
-
-    fn differential_xorshift(state: &mut u64) -> u64 {
-        *state ^= *state << 13;
-        *state ^= *state >> 7;
-        *state ^= *state << 17;
-        *state
-    }
-
-    #[derive(Debug, PartialEq, Eq)]
-    enum ItemShape {
-        Literals(Vec<u8>),
-        Match(u32, u64),
-        RepeatPrev,
-        CacheRef(u8, u32),
-        Filter(u8, u64, u32, u8),
-    }
-
-    /// A decoded item reduced to everything the apply phase can observe.
-    ///
-    /// Compare literal bytes, independent of their offset in recycled storage.
-    fn item_shape(item: &DecodedItem, block: &DecodedItems) -> ItemShape {
-        match *item {
-            DecodedItem::LiteralRun { start, len } => {
-                ItemShape::Literals(block.literals[start as usize..][..len as usize].to_vec())
-            }
-            DecodedItem::Literals { bytes, count } => {
-                ItemShape::Literals(bytes[..=count as usize].to_vec())
-            }
-            DecodedItem::Match { length, distance } => ItemShape::Match(length, distance),
-            DecodedItem::RepeatPrev => ItemShape::RepeatPrev,
-            DecodedItem::CacheRef { cache_idx, length } => ItemShape::CacheRef(cache_idx, length),
-            DecodedItem::Filter {
-                filter_type,
-                block_start_delta,
-                block_length,
-                channels,
-            } => ItemShape::Filter(filter_type, block_start_delta, block_length, channels),
-        }
-    }
-
-    /// The register-cursor fast loop and the checked `BitReader` fallback must
-    /// decode the same bits into the same items.
-    ///
-    /// Randomized payloads over the uniform RAR7 tables give a realistic mix:
-    /// mostly literals — so batches flush both at eight and at a run break —
-    /// plus matches with length and distance extra bits, low-distance codes,
-    /// cache references, repeats and the occasional filter descriptor.
-    #[test]
-    fn fast_cursor_and_checked_paths_decode_identical_items() {
-        const BLOCKS: usize = 8;
-        const BLOCK_BYTES: usize = 256;
-        /// Block payload plus a zeroed gap wide enough to be a full guard.
-        const STRIDE: usize = BLOCK_BYTES + LOOKAHEAD_BYTES;
-
-        let tables = rar7_tables();
-        let mut state = 0x243f_6a88_85a3_08d3u64;
-        // Random block payloads separated by zeroed gaps, so everything either
-        // engine can reach past a block's logical end is the same zero run
-        // whichever guard it was given.
-        let mut stream = vec![0u8; BLOCKS * STRIDE + LOOKAHEAD_BYTES];
-        for block in 0..BLOCKS {
-            for byte in 0..BLOCK_BYTES {
-                stream[block * STRIDE + byte] = (differential_xorshift(&mut state) >> 29) as u8;
-            }
-        }
-
-        let mut total_items = 0usize;
-        let mut matches = 0usize;
-        let mut non_literals = 0usize;
-
-        for index in 0..BLOCKS {
-            let bit_remainder = index % 8;
-            let payload_bit_offset = index * STRIDE * 8 + bit_remainder;
-
-            // Walk the logical end down to the largest symbol boundary these
-            // bits actually produce. Any other end leaves the final symbol
-            // straddling the border, which both engines reject — and then they
-            // agree only on failing, which proves much less.
-            let mut payload_bits = BLOCK_BYTES * 8 - bit_remainder;
-            let mut block = test_block(payload_bit_offset, payload_bits, false);
-            let mut items = DecodedItems::new();
-            while decode_block_symbols(&stream, &block, &tables, true, &mut items).is_err() {
-                assert!(
-                    payload_bits > BLOCK_BYTES * 4,
-                    "block {index} never landed on a symbol boundary"
-                );
-                payload_bits -= 1;
-                block = test_block(payload_bit_offset, payload_bits, false);
-                items.clear();
-            }
-
-            reset_fast_reader_selection_count();
-            let mut fast = DecodedItems::new();
-            decode_block_symbols(&stream, &block, &tables, true, &mut fast).unwrap();
-            assert_eq!(
-                fast_reader_selection_count(),
-                1,
-                "block {index} never reached the fast reader"
-            );
-            assert_eq!(padded_reader_selection_count(), 0);
-
-            // Both x86-64 entry points over the same block: the shipped baseline
-            // body and the v3 clone, bypassing the runtime probe so the pair is
-            // compared on every capable host regardless of the override knob.
-            #[cfg(target_arch = "x86_64")]
-            if is_x86_feature_detected!("avx2")
-                && is_x86_feature_detected!("bmi1")
-                && is_x86_feature_detected!("bmi2")
-                && is_x86_feature_detected!("lzcnt")
-                && is_x86_feature_detected!("popcnt")
-            {
-                let slice = &stream[payload_bit_offset / 8..];
-                let block_end_bits = bit_remainder + payload_bits;
-                let mut counters = WorkerCounters::new();
-
-                let mut reader = BlockReader::new(slice, bit_remainder, block_end_bits).unwrap();
-                let mut baseline = DecodedItems::new();
-                decode_block_symbols_fast_body::<false>(
-                    &mut reader,
-                    block_end_bits,
-                    &tables,
-                    true,
-                    &mut baseline,
-                    &mut counters,
-                )
-                .unwrap();
-
-                let mut reader = BlockReader::new(slice, bit_remainder, block_end_bits).unwrap();
-                let mut v3 = DecodedItems::new();
-                // SAFETY: the feature set was detected just above.
-                unsafe {
-                    x86_v3::decode_block_symbols_fast::<false>(
-                        &mut reader,
-                        block_end_bits,
-                        &tables,
-                        true,
-                        &mut v3,
-                        &mut counters,
-                    )
-                }
-                .unwrap();
-
-                assert_eq!(
-                    v3.iter()
-                        .map(|item| item_shape(item, &v3))
-                        .collect::<Vec<ItemShape>>(),
-                    baseline
-                        .iter()
-                        .map(|item| item_shape(item, &baseline))
-                        .collect::<Vec<ItemShape>>(),
-                    "block {index}: v3 clone diverged from the baseline body"
-                );
-            }
-
-            // One byte short of the fast reader's lookahead contract, so its
-            // constructor refuses the block; `is_large` then suppresses the
-            // padded restage, which is the only route to the checked reader.
-            // The checked reader still has 31 readable bytes past the block —
-            // far more than the ~100 bits a single symbol can span — and they
-            // hold the same content as the fast reader's guard.
-            let block_end_bits = bit_remainder + payload_bits;
-            let byte_offset = payload_bit_offset / 8;
-            let guard_start = block_end_bits.div_ceil(8);
-            let truncated = &stream[..byte_offset + guard_start + LOOKAHEAD_BYTES - 1];
-            let checked_block = BlockInfo {
-                is_large: true,
-                ..block.clone()
-            };
-            reset_fast_reader_selection_count();
-            let mut checked = DecodedItems::new();
-            decode_block_symbols(truncated, &checked_block, &tables, true, &mut checked).unwrap();
-            assert_eq!(
-                fast_reader_selection_count(),
-                0,
-                "block {index} stayed on the fast reader"
-            );
-            assert_eq!(padded_reader_selection_count(), 0);
-
-            let fast_shapes: Vec<ItemShape> =
-                fast.iter().map(|item| item_shape(item, &fast)).collect();
-            let checked_shapes: Vec<ItemShape> = checked
-                .iter()
-                .map(|item| item_shape(item, &checked))
-                .collect();
-            assert_eq!(fast_shapes, checked_shapes, "block {index}");
-
-            // The diagnostics instantiation of the fast loop decodes the same
-            // items and counts one Huffman classification per decoded symbol.
-            let mut counters = WorkerCounters::new();
-            let mut padded = Vec::new();
-            let mut diagnostic = DecodedItems::new();
-            decode_block_symbols_counted(
-                &stream,
-                &block,
-                &tables,
-                true,
-                true,
-                &mut diagnostic,
-                &mut counters,
-                &mut padded,
-            )
-            .unwrap();
-            assert_eq!(
-                diagnostic
-                    .iter()
-                    .map(|item| item_shape(item, &diagnostic))
-                    .collect::<Vec<ItemShape>>(),
-                fast_shapes,
-                "block {index} under diagnostics"
-            );
-
-            assert!(!fast.is_empty(), "block {index} decoded nothing");
-            total_items += fast.len();
-            for item in &fast {
-                match item {
-                    DecodedItem::Literals { .. } | DecodedItem::LiteralRun { .. } => {}
-                    DecodedItem::Match { .. } => {
-                        matches += 1;
-                        non_literals += 1;
-                    }
-                    _ => non_literals += 1,
-                }
-            }
-        }
-
-        assert!(total_items > 200, "only {total_items} items decoded");
-        assert!(matches > 0, "randomized stream produced no matches");
-        assert!(
-            non_literals > matches,
-            "randomized stream produced no repeats or cache references"
-        );
-    }
-
-    #[test]
-    fn serial_archive_policy_disables_parallel_controller_locally() {
-        let before = parallel_enabled();
-        {
-            let _scope = crate::DecodeMode::Serial.enter();
-            assert!(!parallel_enabled());
-            {
-                let _nested = crate::DecodeMode::Auto.enter();
-                assert_eq!(parallel_enabled(), before);
-            }
-            assert!(!parallel_enabled());
-        }
-        assert_eq!(parallel_enabled(), before);
-    }
-
-    #[test]
-    fn parallel_enabled_defaults_on() {
-        assert!(parallel_enabled_from_disable_env(None));
-    }
-
-    #[test]
-    fn parallel_disable_env_turns_off_parallel_path() {
-        assert!(!parallel_enabled_from_disable_env(Some(
-            std::ffi::OsStr::new("1")
-        )));
-    }
-
-    #[test]
-    fn decoded_item_buffers_reuse_allocations() {
-        let mut buffers = Vec::new();
-        let first_ptr = {
-            let active = decoded_item_buffers(&mut buffers, 2);
-            active[0].push(DecodedItem::RepeatPrev);
-            active[0].as_ptr()
-        };
-
-        let active = decoded_item_buffers(&mut buffers, 2);
-        assert_eq!(active.len(), 2);
-        assert!(active[0].is_empty());
-        assert!(active[0].capacity() >= DECODED_ITEMS_CAPACITY);
-        assert_eq!(active[0].as_ptr(), first_ptr);
-    }
-
-    #[test]
-    fn parallel_apply_keeps_filter_until_future_bytes_arrive() {
-        let mut decoder = LzDecoder::new(128 * 1024, 0);
-        let mut output_size = 0u64;
-        let mut out = Vec::new();
-        let all_items = vec![
-            vec![
-                DecodedItem::Filter {
-                    filter_type: 7,
-                    block_start_delta: 0,
-                    block_length: 1,
-                    channels: 0,
-                },
-                DecodedItem::Literals {
-                    bytes: [b'X', 0, 0, 0, 0, 0, 0, 0],
-                    count: 0,
-                },
-            ]
-            .into(),
-        ];
-
-        decoder
-            .apply_decoded_items_parallel(&all_items, &mut output_size, &mut out)
-            .unwrap();
-
-        // Registration queues only: the filter is still pending and no byte has
-        // been written, because the write border is far ahead.
-        assert_eq!(output_size, 1);
-        assert!(out.is_empty());
-        assert_eq!(decoder.pending_filters.len(), 1);
-
-        // The member-end flush retires it and suppresses its block.
-        decoder.flush_filters_and_write(&mut out).unwrap();
-
-        assert!(out.is_empty());
-        assert!(decoder.pending_filters.is_empty());
-        assert_eq!(decoder.current_file_written_size, 1);
-    }
-
-    #[test]
-    fn parallel_apply_writes_at_the_border_not_per_item_or_per_block() {
-        struct CountingWriter {
-            writes: usize,
-            bytes: usize,
-        }
-
-        impl std::io::Write for CountingWriter {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.writes += 1;
-                self.bytes += buf.len();
-                Ok(buf.len())
-            }
-
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        let dict_size = 256 * 1024;
-        let mut decoder = LzDecoder::new(dict_size, 0);
-        let mut writer = CountingWriter {
-            writes: 0,
-            bytes: 0,
-        };
-        let mut output_size = 0u64;
-
-        // 64 "blocks" of 512 literal items each: 8 bytes per item.
-        let blocks: Vec<DecodedItems> = (0..64)
-            .map(|_| {
-                vec![
-                    DecodedItem::Literals {
-                        bytes: [0xA5; 8],
-                        count: 7,
-                    };
-                    512
-                ]
-                .into()
-            })
-            .collect();
-        let produced = 64 * 512 * 8;
-
-        decoder
-            .apply_decoded_items_parallel(&blocks, &mut output_size, &mut writer)
-            .unwrap();
-        decoder.flush_filters_and_write(&mut writer).unwrap();
-
-        assert_eq!(output_size, produced);
-        assert_eq!(writer.bytes as u64, produced);
-        let border_span = dict_size as u64 - super::super::MAX_INCREMENTAL_LZ_MATCH;
-        let border_crossings = produced.div_ceil(border_span) as usize + 1;
-        assert!(
-            writer.writes <= border_crossings * 2,
-            "expected at most {} writes, saw {}",
-            border_crossings * 2,
-            writer.writes
-        );
-        // Per-block cadence would have been at least one write per block.
-        assert!(writer.writes < blocks.len(), "saw {} writes", writer.writes);
-    }
-
-    #[test]
-    fn parallel_filter_offsets_include_current_file_base_total() {
-        let mut decoder = LzDecoder::new(128 * 1024, 0);
-        decoder.current_file_base_total = 1_000;
-        let mut output_size = 7u64;
-        let mut out = Vec::new();
-        let all_items = vec![
-            vec![DecodedItem::Filter {
-                filter_type: 1,
-                block_start_delta: 5,
-                block_length: 4,
-                channels: 0,
-            }]
-            .into(),
-        ];
-
-        decoder
-            .apply_decoded_items_parallel(&all_items, &mut output_size, &mut out)
-            .unwrap();
-
-        assert!(out.is_empty());
-        assert_eq!(decoder.pending_filters.len(), 1);
-        assert_eq!(
-            decoder.pending_filters[0].block_start,
-            decoder.current_file_base_total + output_size + 5
-        );
-    }
-
-    #[test]
-    fn match_variants_finish_a_retained_filter_before_reusing_window_space() {
-        for item in [
-            DecodedItem::Match {
-                length: 8,
-                distance: 1,
-            },
-            DecodedItem::RepeatPrev,
-            DecodedItem::CacheRef {
-                cache_idx: 0,
-                length: 8,
-            },
-        ] {
-            let mut decoder = LzDecoder::new(128 * 1024, 0);
-            let size = decoder.window.dict_size();
-            decoder.begin_file_decode((size + 6) as u64);
-            let mut out = Vec::new();
-            decoder
-                .register_pending_filter(
-                    PendingFilter {
-                        filter_type: FilterType::E8,
-                        block_start: 0,
-                        block_length: size,
-                        channels: 0,
-                    },
-                    &mut out,
-                )
-                .unwrap();
-            decoder.window.put_bytes(&vec![b'A'; size - 2]);
-            decoder.dist_cache[0] = 1;
-            decoder.last_length = 8;
-            let mut count = (size - 2) as u64;
-            decoder
-                .apply_decoded_items_parallel(&[vec![item].into()], &mut count, &mut out)
-                .unwrap();
-            decoder.flush_filters_and_write(&mut out).unwrap();
-            assert_eq!(out, vec![b'A'; size + 6]);
-            assert_eq!(count, (size + 6) as u64);
-            assert!(decoder.pending_filters.is_empty());
-        }
-    }
-
-    #[test]
-    fn decoded_match_flushes_before_crossing_write_border() {
-        let mut decoder = LzDecoder::new(8, 0);
-        decoder.window.put_bytes(b"abcdef");
-        let mut output_size = 6;
-        let mut out = Vec::new();
-
-        decoder
-            .apply_decoded_items_parallel(
-                &[vec![DecodedItem::Match {
-                    length: 3,
-                    distance: 1,
-                }]
-                .into()],
-                &mut output_size,
-                &mut out,
-            )
-            .unwrap();
-
-        assert_eq!(out, b"abcdef");
-        assert_eq!(decoder.window.total_flushed(), 6);
-        assert_eq!(output_size, 9);
-    }
-
-    #[test]
-    fn inline_match_flushes_before_crossing_write_border() {
-        let mut decoder = LzDecoder::new(8, 0);
-        let tables = rar7_tables();
-        decoder.install_inline_tables(&tables);
-        decoder.window.put_bytes(b"abcdef");
-        let block = BlockInfo {
-            payload_bit_offset: 0,
-            payload_bits: 16,
-            table_present: false,
-            is_large: false,
-        };
-        let mut output_size = 6;
-        let mut out = Vec::new();
-
-        decoder
-            .decode_block_inline(&[0x83, 0x80], &block, 9, &mut output_size, &mut out)
-            .unwrap();
-
-        assert_eq!(out, b"abcdef");
-        assert_eq!(decoder.window.total_flushed(), 6);
-        assert_eq!(output_size, 9);
-    }
-
-    #[test]
-    fn controller_batch_end_stops_before_large_block() {
-        let blocks = vec![
-            BlockInfo {
-                payload_bit_offset: 0,
-                payload_bits: 1,
-                table_present: true,
-                is_large: false,
-            },
-            BlockInfo {
-                payload_bit_offset: 1,
-                payload_bits: 1,
-                table_present: true,
-                is_large: false,
-            },
-            BlockInfo {
-                payload_bit_offset: 2,
-                payload_bits: 1,
-                table_present: true,
-                is_large: true,
-            },
-            BlockInfo {
-                payload_bit_offset: 3,
-                payload_bits: 1,
-                table_present: true,
-                is_large: false,
-            },
-        ];
-
-        assert_eq!(next_controller_batch_end(&blocks, 0, 4, 4), 2);
-        assert_eq!(next_controller_batch_end(&blocks, 3, 4, 4), 4);
-    }
-
-    #[test]
-    fn inline_span_makes_a_nonleading_large_block_file_sticky() {
-        let mut decoder = LzDecoder::new(128 * 1024, 1);
-        decoder.install_inline_tables(&rar7_tables());
-        let mut blocks = vec![test_block(0, 0, false), test_block(0, 0, false)];
-        blocks[1].is_large = true;
-        let mut output_size = 0;
-        let mut output = Vec::new();
-
-        decoder
-            .decode_span_inline(&[], &blocks, 1, &mut output_size, &mut output)
-            .unwrap();
-
-        assert!(decoder.parallel_mode_exhausted);
-    }
-
-    #[test]
-    fn tableless_block_inherits_worker_table_state() {
-        let mut tables = Some(rar7_tables());
-        let before = tables.as_ref().map(std::ptr::from_ref);
-        let source = test_block(0, 0, false);
-        let mut code_lengths = vec![0u8; 484];
-        let prepared = prepare_block(&[], &source, &mut tables, &mut code_lengths, false).unwrap();
-        assert!(!prepared.table_present);
-        assert_eq!(prepared.payload_bits, 0);
-        assert_eq!(before, tables.as_ref().map(std::ptr::from_ref));
-    }
-
-    #[test]
-    fn table_present_blocks_are_independent_length_table_roots() {
-        let blocks = vec![test_block(0, 1, true), test_block(1, 1, true)];
-        let assignments = plan_assignments(&blocks, 0, blocks.len(), 2).unwrap();
-        assert_eq!(assignments.len(), 2);
-        assert_eq!((assignments[0].start, assignments[0].end), (0, 1));
-        assert_eq!((assignments[1].start, assignments[1].end), (1, 2));
-        assert!(blocks.iter().all(|block| block.table_present));
-    }
-
-    #[test]
-    fn worker_stops_its_assignment_at_the_first_failure() {
-        let input = [0x83u8, 0x42, 0x00, 0x00, 0x00, 0x03, 0, 0, 0, 0];
-        let blocks = vec![
-            test_block((input.len() + 1) * 8, 1, true),
-            test_block(0, 48, false),
-        ];
-        let mut items = vec![DecodedItems::new(), DecodedItems::new()];
-        let result = decode_worker_assignment(
-            &input,
-            &blocks,
-            Batch { start: 0, end: 2 },
-            Some(rar7_tables()),
-            &[0u8; 484],
-            WorkerOptions {
-                extra_dist: true,
-                diagnostics_enabled: false,
-            },
-            &mut items,
-        );
-
-        // The controller applies nothing at or past the failing block and never
-        // installs this assignment's state, so decoding on is wasted work.
-        assert_eq!(result.failure.unwrap().block_index, 0);
-        assert!(items[1].is_empty());
-    }
-
-    #[test]
-    fn worker_leaves_no_partial_table_state_behind_a_rejected_block() {
-        // Tables parse cleanly but claim more bits than the payload holds, so
-        // `prepare_block` must reject before publishing them.
-        let mut code_lengths = vec![0u8; 484];
-        let mut tables = Some(rar7_tables());
-        let before = tables.as_ref().map(|set| Arc::as_ptr(&set.nc));
-        let source = test_block(0, 1, true);
-
-        // 2 KiB of zeros is enough for a full (degenerate) table read; the
-        // block then claims only one payload bit.
-        let result = prepare_block(&[0u8; 2048], &source, &mut tables, &mut code_lengths, true);
-
-        assert!(matches!(result, Err(RarError::CorruptArchive { .. })));
-        assert_eq!(before, tables.as_ref().map(|set| Arc::as_ptr(&set.nc)));
-    }
-
-    #[test]
-    fn controller_applies_only_the_successful_prefix_before_failure() {
-        if rar_decode_worker_count() <= 1 {
-            return;
-        }
-
-        let mut input = vec![0x20, 0x80];
-        input.resize(input.len() + LOOKAHEAD_BYTES, 0);
-        let blocks = vec![
-            test_block(0, 9, false),
-            test_block((input.len() + 1) * 8, 9, false),
-        ];
-        let mut decoder = LzDecoder::new(128 * 1024, 1);
-        decoder.install_inline_tables(&rar7_tables());
-        let mut output_size = 0;
-        let mut output = Vec::new();
-
-        let error = decoder
-            .decode_and_apply_static_batch(
-                &input,
-                &blocks,
-                0..blocks.len(),
-                &mut output_size,
-                &mut output,
-            )
-            .unwrap_err();
-
-        assert!(matches!(error, RarError::CorruptArchive { .. }));
-        assert_eq!(output_size, 1);
-        decoder.flush_filters_and_write(&mut output).unwrap();
-        assert_eq!(output, b"A");
-    }
-
-    #[test]
-    fn worker_failure_returns_after_all_scoped_jobs_join() {
-        let worker_count = rar_decode_worker_count();
-        if worker_count <= 1 {
-            return;
-        }
-        let blocks = vec![test_block(0, 0, true); 4];
-        let mut items = (0..4)
-            .map(|_| DecodedItems::new())
-            .collect::<Vec<DecodedItems>>();
-        let mut scratch = BatchScratch::default();
-        // A uniform span is planned as at most one contiguous run per worker,
-        // so the assignment count follows the pool width, not the block count:
-        // four blocks are four assignments only from four workers up, and two
-        // assignments on a narrower pool. Derive it rather than restate it —
-        // hosts with fewer than four cores are otherwise a false failure.
-        let mut planned = Vec::new();
-        batch_plan::plan_batches_into(0, blocks.len(), worker_count, &mut planned);
-        let result = parallel_decode_static(
-            &[],
-            &blocks,
-            0..blocks.len(),
-            None,
-            &[0u8; 484],
-            false,
-            &mut items,
-            &mut scratch,
-        );
-        let outcome = result.unwrap();
-        assert_eq!(scratch.results.len(), planned.len());
-        // Whatever the width, the first assignment starts at block 0 and fails
-        // there, so the reduced failure is the same on every pool.
-        assert_eq!(outcome.first_failure.unwrap().block_index, 0);
-        // Failing at the first block leaves no assignment safe to install.
-        assert_eq!(outcome.final_state_index, None);
-
-        let input = [0x83u8, 0x42, 0x00, 0x00, 0x00, 0x03, 0, 0, 0, 0];
-        let valid_blocks = vec![test_block(0, 48, false); 2];
-        let tables = rar7_tables();
-        let outcome = parallel_decode_static(
-            &input,
-            &valid_blocks,
-            0..valid_blocks.len(),
-            Some(&tables),
-            &[0u8; 484],
-            true,
-            &mut items[..valid_blocks.len()],
-            &mut scratch,
-        )
-        .unwrap();
-        assert_eq!(scratch.results.len(), 2);
-        assert!(outcome.first_failure.is_none());
-        assert_eq!(outcome.final_state_index, Some(1));
-        assert!(
-            items[..valid_blocks.len()]
-                .iter()
-                .all(|buffer| !buffer.is_empty())
-        );
-        // The scratch is reusable: both batches ran through the same buffers.
-        assert!(scratch.assignments.capacity() >= 2);
-    }
-
-    #[test]
-    fn adaptive_rounds_switch_engines_without_restarting_the_window() {
-        let per_round = batch_plan::capacity(MAX_PARALLEL_THREADS) * 2;
-        let (input, blocks, expected) = literal_block_stream(per_round * 4);
-        let mut decoder = LzDecoder::new(128 * 1024, 1);
-        decoder.install_inline_tables(&rar7_tables());
-        let mut output_size = 0;
-        let mut output = Vec::new();
-        let mut feedback = super::super::adaptive::AdaptiveDecode::default();
-        let bytes = 1024 * 1024;
-        feedback.observe_inline(bytes, std::time::Duration::from_millis(10));
-        for (round, blocks) in blocks.chunks(per_round).enumerate() {
-            feedback.observe_input(
-                bytes,
-                std::time::Duration::from_millis(if round % 2 == 0 { 100 } else { 1 }),
-            );
-            let parallel = feedback.use_parallel(bytes);
-            assert_eq!(parallel, round % 2 == 1);
-            // This decoder's own count, not the process-wide one: the exact
-            // comparison below has to read state no other test can move.
-            let before = decoder.pipelined_dispatches;
-            {
-                let _inline = (!parallel).then(|| crate::DecodeMode::Serial.enter());
-                decoder
-                    .run_block_controller(
-                        &input,
-                        blocks,
-                        expected.len() as u64,
-                        &mut output_size,
-                        &mut output,
-                        true,
-                    )
-                    .unwrap();
-            }
-            if !parallel {
-                assert_eq!(decoder.pipelined_dispatches, before);
-            } else if rar_decode_worker_count() > 1 {
-                assert!(decoder.pipelined_dispatches > before);
-            }
-        }
-        decoder.flush_filters_and_write(&mut output).unwrap();
-        assert_eq!(output_size, expected.len() as u64);
-        assert_eq!(output, expected);
-    }
-
-    #[test]
-    fn pipelined_batches_match_the_sequential_batch_order_byte_for_byte() {
-        if rar_decode_worker_count() <= 1 {
-            return;
-        }
-
-        // Four full batches at the widest pool, more at a narrower one: a batch
-        // holds at most two blocks per worker.
-        let (input, blocks, expected) =
-            literal_block_stream(batch_plan::capacity(MAX_PARALLEL_THREADS) * 4);
-        let unpacked_size = expected.len() as u64;
-
-        let (pipelined_result, pipelined_size, pipelined_output, overlaps) =
-            run_controller(&input, &blocks, unpacked_size, true);
-        let (sequential_result, sequential_size, sequential_output, _) =
-            run_controller(&input, &blocks, unpacked_size, false);
-
-        pipelined_result.unwrap();
-        sequential_result.unwrap();
-        assert_eq!(pipelined_size, unpacked_size);
-        assert_eq!(pipelined_size, sequential_size);
-        assert_eq!(pipelined_output, sequential_output);
-        assert_eq!(pipelined_output, expected);
-        // ...and the overlap really happened: at least one batch was dispatched
-        // while the previous batch's apply was running on this thread.
-        assert!(overlaps > 0, "no batch overlapped a serial apply");
-    }
-
-    #[test]
-    fn pipelined_failure_applies_every_batch_before_the_failing_block() {
-        let worker_count = rar_decode_worker_count();
-        if worker_count <= 1 {
-            return;
-        }
-
-        // Three full batches; the second block of the last one reads past the
-        // end of the input, so its assignment fails there.
-        let batch_blocks = batch_plan::capacity(worker_count);
-        let (input, mut blocks, expected) = literal_block_stream(batch_blocks * 3);
-        let failing_index = batch_blocks * 2 + 1;
-        blocks[failing_index].payload_bit_offset = (input.len() + 1) * 8;
-        let applied = failing_index * 8;
-
-        let (pipelined_result, pipelined_size, pipelined_output, overlaps) =
-            run_controller(&input, &blocks, expected.len() as u64, true);
-        assert!(overlaps > 0);
-        let (sequential_result, sequential_size, sequential_output, _) =
-            run_controller(&input, &blocks, expected.len() as u64, false);
-
-        assert!(matches!(
-            pipelined_result.unwrap_err(),
-            RarError::CorruptArchive { .. }
-        ));
-        assert!(matches!(
-            sequential_result.unwrap_err(),
-            RarError::CorruptArchive { .. }
-        ));
-        // Every block ahead of the failure applied, and nothing at or past it.
-        assert_eq!(pipelined_size, applied as u64);
-        assert_eq!(pipelined_size, sequential_size);
-        assert_eq!(pipelined_output, sequential_output);
-        assert_eq!(pipelined_output, expected[..applied]);
-    }
-
-    #[test]
-    fn pipelined_controller_recycles_both_buffer_sets() {
-        if rar_decode_worker_count() <= 1 {
-            return;
-        }
-
-        let (input, blocks, expected) =
-            literal_block_stream(batch_plan::capacity(MAX_PARALLEL_THREADS) * 2);
-        let mut decoder = LzDecoder::new(128 * 1024, 1);
-        decoder.install_inline_tables(&rar7_tables());
-        let mut output_size = 0u64;
-        let mut output = Vec::new();
-
-        decoder
-            .run_block_controller(
-                &input,
-                &blocks,
-                expected.len() as u64,
-                &mut output_size,
-                &mut output,
-                true,
-            )
-            .unwrap();
-
-        // Both in-flight slots come back, so the next round reuses allocations
-        // instead of building a second pair.
-        assert_eq!(decoder.parallel_item_buffer_sets.len(), PIPELINE_DEPTH);
-        assert_eq!(decoder.parallel_batch_scratch.len(), PIPELINE_DEPTH);
-        assert!(
-            decoder
-                .parallel_item_buffer_sets
-                .iter()
-                .all(|set| !set.is_empty())
-        );
-    }
-
-    /// Existence is the wrong guard under partial Git LFS hydration (see
-    /// stored_layout.rs): the no-fixture CI lane checks fixtures out as
-    /// pointer stubs, which exist and then fail the signature parse.
-    fn rar5_solid_hydrated() -> bool {
-        use std::io::Read;
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/rar5/rar5_solid.rar");
-        let hydrated = std::fs::File::open(&path).is_ok_and(|mut file| {
-            let mut magic = [0u8; 4];
-            file.read_exact(&mut magic).is_ok() && &magic == b"Rar!"
-        });
-        if !hydrated {
-            eprintln!("skipping test: rar5_solid.rar fixture not hydrated (LFS pointer)");
-        }
-        hydrated
-    }
-
-    #[test]
-    fn hydrated_multiblock_extraction_dispatches_controller() {
-        if rar_decode_worker_count() <= 1 || !rar5_solid_hydrated() {
-            return;
-        }
-        reset_dispatch_count();
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/rar5/rar5_solid.rar");
-        let mut archive = crate::RarArchive::open(std::fs::File::open(fixture).unwrap()).unwrap();
-        let options = crate::ExtractOptions::default();
-        for member_index in 0..archive.metadata().members.len() {
-            archive
-                .extract_member(member_index, &options, None)
-                .unwrap();
-            if dispatch_count() > 0 {
-                break;
-            }
-        }
-        assert!(dispatch_count() > 0);
-    }
-
-    #[test]
-    fn staged_straddles_stay_on_the_fast_block_path() {
-        // 83 MB of compressed data against a 4 MiB stage: every refill leaves a
-        // block straddling the staging edge, and none of this member's blocks
-        // is anywhere near large enough to need the mid-block streaming reader.
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/rar5/rar5_solid.rar");
-        if !rar5_solid_hydrated() {
-            let _ = &fixture;
-            return;
-        }
-
-        reset_streaming_block_fallback_count();
-        // Worker decode happens on pool threads, so the thread-local counter on
-        // this thread stays 0; observe the process-wide counter as a delta
-        // instead (monotonic, so concurrent tests can only add to it).
-        let fast_before = global_fast_reader_selections();
-        let overlaps_before = global_pipelined_dispatches();
-
-        let mut archive = crate::RarArchive::open(std::fs::File::open(fixture).unwrap()).unwrap();
-        let unpacked_size = archive.metadata().members[0]
-            .unpacked_size
-            .expect("member declares its size");
-        assert!(unpacked_size > crate::decompress::lz::staged_input::LOGICAL_CAPACITY as u64);
-
-        // `verify` checks CRC32 and BLAKE2sp against the stored hashes, so a
-        // clean extraction is the byte-identical assertion.
-        let options = crate::ExtractOptions {
-            verify: true,
-            ..crate::ExtractOptions::default()
-        };
-        let extracted = archive.extract_member(0, &options, None).unwrap();
-        assert_eq!(extracted.to_bytes().unwrap().len() as u64, unpacked_size);
-
-        // Straddling blocks are deferred to the next staged round, so the
-        // checked mid-block reader is never reached for this member.
-        assert_eq!(streaming_block_fallback_count(), 0);
-        // ...and block decode — on whichever pool thread it landed — took the
-        // bounded fast reader over the padded stage.
-        assert!(global_fast_reader_selections() > fast_before);
-        // A member this wide runs many batches per staged round, so the staged
-        // controller must have hidden applies under worker decode. `verify`
-        // above is the byte-identical assertion for that pipelined output.
-        if rar_decode_worker_count() > 1 {
-            assert!(
-                global_pipelined_dispatches() > overlaps_before,
-                "staged rounds never overlapped a batch with an apply"
-            );
-        }
-    }
-
-    #[test]
-    fn phase_diagnostics_follow_process_opt_in_contract() {
-        if rar_decode_worker_count() <= 1 || !rar5_solid_hydrated() {
-            return;
-        }
-
-        let run = |enabled: bool| {
-            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-            command
-                .arg("hydrated_multiblock_extraction_dispatches_controller")
-                .arg("--nocapture")
-                .arg("--test-threads=1")
-                .env_remove("RARPAR_BENCH_PHASES");
-            if enabled {
-                command.env("RARPAR_BENCH_PHASES", "1");
-            }
-            command.output().unwrap()
-        };
-
-        let enabled = run(true);
-        assert!(enabled.status.success());
-        let enabled_log = format!(
-            "{}{}",
-            String::from_utf8_lossy(&enabled.stdout),
-            String::from_utf8_lossy(&enabled.stderr)
-        );
-        for phase in ["staging", "header_scan", "worker_decode", "serial_apply"] {
-            assert!(
-                enabled_log.contains(&format!("RARPAR_BENCH_PHASE {{\"phase\":\"{phase}\"")),
-                "missing {phase} marker from enabled controller run"
-            );
-        }
-
-        let disabled = run(false);
-        assert!(disabled.status.success());
-        let disabled_log = format!(
-            "{}{}",
-            String::from_utf8_lossy(&disabled.stdout),
-            String::from_utf8_lossy(&disabled.stderr)
-        );
-        assert!(!disabled_log.contains("RARPAR_BENCH_PHASE "));
-    }
 }

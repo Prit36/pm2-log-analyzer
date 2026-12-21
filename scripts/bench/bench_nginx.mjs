@@ -1,7 +1,7 @@
 import { spawn, execFile, execFileSync } from "node:child_process";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
-import { chromium } from "playwright";
+import { chromium } from "playwright-core";
 
 const args = process.argv.slice(2).filter((arg) => arg !== "--");
 const take = (flag, fallback) => {

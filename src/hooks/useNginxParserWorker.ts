@@ -1,20 +1,23 @@
-import NginxParserWorker from "../workers/nginxParserWorker.ts?worker&inline";
+import NginxParserWorker from "../workers/nginxParserWorker.ts?worker";
 import type {
   NginxInput,
   NginxWorkerMessage,
   NginxWorkerResponse,
 } from "../workers/nginxParserWorker";
-import type { NginxFilters, NginxResult } from "../nginx/types";
-import type { NginxSource } from "../store/nginxStore";
-import { useNginxStore } from "../store/nginxStore";
-import { isTauri } from "../utils/platform";
+import type { NginxFilters, NginxQuery, NginxResult } from "../nginx/types";
+import type { NginxSelection, NginxSource } from "../store/nginxStore";
+import { nginxStore } from "../store/nginxStore";
+import { formatNum } from "../utils/format";
+import { isDesktop } from "../utils/platform";
+import { whenIdle } from "../utils/idle";
+import { createLatest } from "../utils/latest";
 import {
   cancelNginxNative,
   clearNginxNative,
   isNativeNginxActive,
   parseNginxTextNative,
   reaggregateNginxNative,
-  getNginxExportNative,
+  queryNginxNative,
 } from "../services/nativeBridge";
 
 export type NginxBench = {
@@ -46,7 +49,10 @@ const {
   setSourceFiles,
   appendSourceFiles,
   setSourcePaste,
-} = useNginxStore.getState();
+  setFilters,
+  resetFilters,
+  select,
+} = nginxStore.getState();
 const pending = new Map<
   number,
   { resolve: (result: NginxResult | null) => void; reject: (error: Error) => void }
@@ -54,7 +60,7 @@ const pending = new Map<
 let worker: Worker | null = null;
 let sequence = 0;
 let uploadGeneration = 0;
-let exportSequence = 0;
+let querySequence = 0;
 
 export function getNginxUploadGeneration(): number {
   return uploadGeneration;
@@ -133,13 +139,13 @@ async function parseInputs(
   if (!inputs.length) return;
   const id = ++sequence;
   const t0 = performance.now();
-  if (isTauri() && isNativeNginxActive()) await clearNginxNative();
+  if (isDesktop() && isNativeNginxActive()) await clearNginxNative();
   if (id !== sequence) return;
   if (mode === "replace") clearAnalysis();
   setParsing(true);
   setError(null);
   setProgress({ stage: "parsing", processed: 0, total: 100, percent: 0 });
-  const filters = useNginxStore.getState().filters;
+  const filters = nginxStore.getState().filters;
   const result = await run(
     { type: "PARSE", id, inputs, filters, append: mode === "append" },
     inputs.flatMap((input) => (input.kind === "buffer" ? [input.buffer] : [])),
@@ -171,8 +177,8 @@ async function completeImport(
     endpointCount: result.endpointCount,
     reaggTimes: [],
   };
-  showToast(`Parsed ${result.summary.count.toLocaleString()} Nginx requests in ${ms}ms`);
-  if (JSON.stringify(filters) !== JSON.stringify(useNginxStore.getState().filters))
+  showToast(`Parsed ${formatNum(result.summary.count)} Nginx requests in ${ms}ms`);
+  if (JSON.stringify(filters) !== JSON.stringify(nginxStore.getState().filters))
     await reaggregateNginx();
 }
 
@@ -210,7 +216,7 @@ export function parseNginxBuffers(
 }
 
 export function parseNginxText(text: string): Promise<void> {
-  if (isTauri()) return parseNginxTextNative(text);
+  if (isDesktop()) return parseNginxTextNative(text);
   const bytes = new TextEncoder().encode(text);
   return parseInputs(
     [{ kind: "buffer", buffer: bytes.buffer, name: "Pasted Nginx logs", size: bytes.byteLength }],
@@ -233,7 +239,7 @@ let streamSession: {
  */
 export function startNginxStreams(mode: "replace" | "append"): void {
   const id = ++sequence;
-  if (isTauri() && isNativeNginxActive()) void clearNginxNative();
+  if (isDesktop() && isNativeNginxActive()) void clearNginxNative();
   if (mode === "replace") clearAnalysis();
   setParsing(true);
   setError(null);
@@ -246,14 +252,15 @@ export function startNginxStreams(mode: "replace" | "append"): void {
   } satisfies NginxWorkerMessage);
 }
 
-export function openNginxStream(streamId: number, name: string, size: number): void {
+/** `source.size` may be a hint; the caller corrects it before closing the stream. */
+export function openNginxStream(streamId: number, source: NginxSource): void {
   if (!streamSession) return;
-  streamSession.sources.push({ name, size });
+  streamSession.sources.push(source);
   getWorker().postMessage({
     type: "STREAM_OPEN",
     id: streamSession.id,
     streamId,
-    size,
+    size: source.size,
   } satisfies NginxWorkerMessage);
 }
 
@@ -279,7 +286,7 @@ export async function finishNginxStreams(): Promise<void> {
   const session = streamSession;
   if (!session) return;
   streamSession = null;
-  const filters = useNginxStore.getState().filters;
+  const filters = nginxStore.getState().filters;
   const result = await run({ type: "STREAMS_FINISH", id: session.id, filters });
   await completeImport(
     session.id,
@@ -293,12 +300,12 @@ export async function finishNginxStreams(): Promise<void> {
 }
 
 export async function reaggregateNginx(): Promise<void> {
-  if (useNginxStore.getState().isParsing || !useNginxStore.getState().hasData) return;
+  if (nginxStore.getState().isParsing || !nginxStore.getState().hasData) return;
   const id = ++sequence;
   const t0 = performance.now();
   setError(null);
-  if (isTauri() && isNativeNginxActive()) await reaggregateNginxNative();
-  else await run({ type: "REAGGREGATE", id, filters: useNginxStore.getState().filters });
+  if (isDesktop() && isNativeNginxActive()) await reaggregateNginxNative();
+  else await run({ type: "REAGGREGATE", id, filters: nginxStore.getState().filters });
   if (id !== sequence) return;
   const ms = Math.round(performance.now() - t0);
   const bench = window.__NGINX_BENCH__;
@@ -308,10 +315,52 @@ export async function reaggregateNginx(): Promise<void> {
   }
 }
 
-export async function getNginxExportResult(filters: NginxFilters): Promise<NginxResult | null> {
-  const options = { ...filters, topN: 0 };
-  if (isTauri() && isNativeNginxActive()) return getNginxExportNative(options);
-  return run({ type: "EXPORT", id: --exportSequence, filters: options });
+export function filterNginx(patch: Partial<NginxFilters>): void {
+  // Endpoints have other names under another grouping.
+  if (patch.normalizeMode) {
+    select(null);
+    patch = {
+      ...patch,
+      focus: nginxStore.getState().filters.focus.filter(({ field }) => field !== "endpoint"),
+    };
+  }
+  setFilters(patch);
+  void reaggregateNginx();
+}
+
+export function resetNginxFilters(): void {
+  resetFilters();
+  void reaggregateNginx();
+}
+
+/** A report beside the dashboard's own, or null when a newer import or filter overtook it. */
+export async function queryNginx(query: NginxQuery): Promise<NginxResult | null> {
+  if (isDesktop() && isNativeNginxActive()) return queryNginxNative(query);
+  return run({ type: "QUERY", id: --querySequence, query });
+}
+
+const latestDetail = createLatest<NginxResult | null>();
+
+/** The requests of one endpoint, client, status and so on, within the dashboard's filters. */
+export function fetchNginxDetail(
+  { focus, status }: NginxSelection,
+  requestSort: "time" | "duration",
+): Promise<NginxResult | null> {
+  return latestDetail(() => {
+    const { filters, result } = nginxStore.getState();
+    return queryNginx({
+      ...filters,
+      ...(status === undefined ? {} : { statusCode: status, statusFamily: "all" }),
+      focus: focus ? [...filters.focus, focus] : filters.focus,
+      sortKey: "count",
+      sortDir: "desc",
+      topN: 50,
+      sourceSort: "count",
+      requests: 50,
+      requestSort,
+      fineMinutes: result?.fineMinutes ?? 0,
+    });
+  });
 }
 
 export function cancelNginx(): void {
@@ -320,7 +369,7 @@ export function cancelNginx(): void {
   worker?.postMessage({ type: "CANCEL", id } satisfies NginxWorkerMessage);
   for (const operation of pending.values()) operation.resolve(null);
   pending.clear();
-  if (isTauri()) cancelNginxNative();
+  if (isDesktop()) cancelNginxNative();
   setParsing(false);
   setProgress(null);
 }
@@ -328,8 +377,10 @@ export function cancelNginx(): void {
 export function clearNginx(): void {
   cancelNginx();
   worker?.postMessage({ type: "CLEAR", id: ++sequence } satisfies NginxWorkerMessage);
-  if (isTauri()) void clearNginxNative();
+  if (isDesktop()) void clearNginxNative();
   clearAnalysis();
 }
 
-getWorker();
+// Prewarm after first paint so the worker script fetch and Wasm compile stay off the load
+// path. The desktop app parses natively, so its workers are created only if a browser path needs them.
+if (!isDesktop()) whenIdle(() => getWorker());

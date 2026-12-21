@@ -1,146 +1,144 @@
-import { useMemo } from "react";
-import { ArrowDown, ArrowUp, ArrowUpDown, Copy } from "lucide-react";
-import { List, type RowComponentProps } from "react-window";
-import { useShallow } from "zustand/react/shallow";
+import { createMemo, createRoot, For, Show } from "solid-js";
+import { Dynamic } from "@solidjs/web";
+import ArrowDown from "@lucide/solid/icons/arrow-down";
+import ArrowUpDown from "@lucide/solid/icons/arrow-up-down";
+import Copy from "@lucide/solid/icons/copy";
 import type { CronAggregated } from "../parser";
-import { EMPTY_CRON, useAnalysisStore, type CronSortKey } from "../store/analysisStore";
+import { EMPTY_CRON, analysisState, analysisStore, type CronSortKey } from "../store/analysisStore";
 import { reaggregate } from "../hooks/useParserWorker";
-import { formatMs, formatNum } from "../utils/format";
+import { formatDuration, formatMs, formatNum } from "../utils/format";
 import { buildCronTsv, sortCronJobs } from "../utils/exportSpreadsheet";
 import { cn } from "../utils/cn";
+import { EmptyNote, ghostButtonClass, MinMsField, SearchInput } from "./ui/primitives";
+import { VirtualList } from "./ui/VirtualList";
+import { MODE_THEME, rowPx } from "./ui/theme";
 
-const fieldClass =
-  "rounded border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 focus:border-blue-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400";
+const GRID =
+  "grid grid-cols-[minmax(0,1.2fr)_56px_56px_56px_64px_64px_64px_64px_64px] items-center gap-2 px-4";
 
-type CronRowProps = { rows: CronAggregated[] };
+const ROW_HEIGHT = 36;
 
-function CronRow({ index, style, rows }: RowComponentProps<CronRowProps>) {
-  const row = rows[index];
-  if (!row) return null;
+/** Cron jobs in table order. */
+export const cronRows = createRoot(() =>
+  createMemo(() =>
+    sortCronJobs(
+      analysisState.result?.cron ?? EMPTY_CRON,
+      analysisState.filters.cronSortKey,
+      analysisState.filters.cronSortDir,
+    ),
+  ),
+);
 
+function CronRow(props: { row: CronAggregated }) {
+  const row = () => props.row;
   return (
     <div
-      style={style}
-      className={cn(
-        "grid grid-cols-[minmax(0,1.2fr)_56px_56px_56px_64px_64px_64px_64px_64px] items-center gap-1 border-b border-slate-100 px-3 text-xs dark:border-slate-800",
-        index % 2 === 0 ? "bg-white dark:bg-slate-900" : "bg-slate-50/50 dark:bg-slate-950/40",
+      class={cn(
+        GRID,
+        "h-full border-b border-slate-100 text-[13px] hover:bg-slate-50 dark:border-slate-800/70 dark:hover:bg-slate-800/40",
       )}
     >
-      <div className="truncate font-mono-data text-[11px] text-slate-800 dark:text-slate-200">
-        {row.name}
+      <div
+        class="truncate font-mono-data text-[12.5px] text-slate-800 dark:text-slate-200"
+        title={row().name}
+      >
+        {row().name}
       </div>
-      <div className="text-right tabular-nums text-slate-700 dark:text-slate-300">
-        {formatNum(row.runs)}
+      <div class="text-right tabular-nums text-slate-700 dark:text-slate-300">
+        {formatNum(row().runs)}
       </div>
-      <div className="text-right tabular-nums text-slate-400 dark:text-slate-500">
-        {formatNum(row.starts)}
+      <div class="text-right tabular-nums text-slate-400 dark:text-slate-500">
+        {formatNum(row().starts)}
       </div>
       <div
-        className={cn(
+        class={cn(
           "text-right tabular-nums",
-          row.fails > 0
+          row().fails > 0
             ? "font-semibold text-rose-600 dark:text-rose-400"
             : "text-slate-400 dark:text-slate-600",
         )}
       >
-        {formatNum(row.fails)}
+        {formatNum(row().fails)}
       </div>
-      <div className="text-right tabular-nums text-slate-700 dark:text-slate-300">
-        {formatMs(row.avgMs)}
+      <div
+        class="text-right tabular-nums text-slate-700 dark:text-slate-300"
+        title={formatMs(row().avgMs)}
+      >
+        {formatDuration(row().avgMs)}
       </div>
-      <div className="text-right tabular-nums font-semibold text-blue-600 dark:text-blue-400">
-        {formatMs(row.p95Ms)}
+      <div
+        class="text-right tabular-nums font-semibold text-blue-600 dark:text-blue-400"
+        title={formatMs(row().p95Ms)}
+      >
+        {formatDuration(row().p95Ms)}
       </div>
-      <div className="text-right tabular-nums text-slate-700 dark:text-slate-300">
-        {formatMs(row.p99Ms)}
+      <div
+        class="text-right tabular-nums text-slate-700 dark:text-slate-300"
+        title={formatMs(row().p99Ms)}
+      >
+        {formatDuration(row().p99Ms)}
       </div>
-      <div className="text-right tabular-nums text-slate-700 dark:text-slate-300">
-        {formatMs(row.maxMs)}
+      <div
+        class="text-right tabular-nums text-slate-700 dark:text-slate-300"
+        title={formatMs(row().maxMs)}
+      >
+        {formatDuration(row().maxMs)}
       </div>
-      <div className="text-right tabular-nums text-slate-400 dark:text-slate-500">
-        {row.lastDurationMs !== undefined ? formatMs(row.lastDurationMs) : "-"}
+      <div class="text-right tabular-nums text-slate-400 dark:text-slate-500">
+        {row().lastDurationMs !== undefined ? formatDuration(row().lastDurationMs ?? 0) : "-"}
       </div>
     </div>
   );
 }
 
-function isCronSortKey(value: string): value is CronSortKey {
-  return (
-    value === "p95Ms" ||
-    value === "p99Ms" ||
-    value === "avgMs" ||
-    value === "maxMs" ||
-    value === "runs" ||
-    value === "fails" ||
-    value === "starts" ||
-    value === "lastDurationMs" ||
-    value === "name"
-  );
-}
+const HEADERS: { label: string; key: CronSortKey }[] = [
+  { label: "Job", key: "name" },
+  { label: "Runs", key: "runs" },
+  { label: "Starts", key: "starts" },
+  { label: "Fails", key: "fails" },
+  { label: "Avg", key: "avgMs" },
+  { label: "p95", key: "p95Ms" },
+  { label: "p99", key: "p99Ms" },
+  { label: "Max", key: "maxMs" },
+  { label: "Last", key: "lastDurationMs" },
+];
 
-export function useFilteredCronRows(): CronAggregated[] {
-  const { cron, sortKey, sortDir } = useAnalysisStore(
-    useShallow((s) => ({
-      cron: s.result?.cron ?? EMPTY_CRON,
-      sortKey: s.filters.cronSortKey,
-      sortDir: s.filters.cronSortDir,
-    })),
-  );
-  return useMemo(() => {
-    return sortCronJobs(cron, sortKey, sortDir);
-  }, [cron, sortKey, sortDir]);
-}
-
-function CronSortHeader({
-  label,
-  colKey,
-  currentKey,
-  currentDir,
-  onSort,
-  align = "right",
-}: {
-  label: string;
-  colKey: CronSortKey;
-  currentKey: CronSortKey;
-  currentDir: "asc" | "desc";
-  onSort: (key: CronSortKey) => void;
-  align?: "left" | "right";
-}) {
-  const isActive = currentKey === colKey;
+function CronSortHeader(props: { label: string; colKey: CronSortKey }) {
+  const active = () => analysisState.filters.cronSortKey === props.colKey;
+  const dir = () => analysisState.filters.cronSortDir;
+  const left = props.colKey === "name";
   return (
     <button
       type="button"
-      onClick={() => onSort(colKey)}
-      className={cn(
-        "group flex w-full items-center gap-1 cursor-pointer select-none transition-colors",
-        align === "right" ? "justify-end text-right" : "justify-start text-left",
-        isActive
+      onClick={() => handleCronSort(props.colKey)}
+      class={cn(
+        "group flex w-full cursor-pointer items-center gap-1 select-none transition-colors",
+        left ? "justify-start text-left" : "justify-end text-right",
+        active()
           ? "font-bold text-blue-600 dark:text-blue-400"
           : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200",
       )}
-      title={`Sort by ${label} (${isActive && currentDir === "desc" ? "descending" : "ascending"})`}
+      title={`Sort by ${props.label} (${active() && dir() === "desc" ? "descending" : "ascending"})`}
     >
-      <span>{label}</span>
-      {isActive ? (
-        currentDir === "asc" ? (
-          <ArrowUp className="size-3 shrink-0" aria-hidden />
-        ) : (
-          <ArrowDown className="size-3 shrink-0" aria-hidden />
-        )
-      ) : (
-        <ArrowUpDown
-          className="size-2.5 shrink-0 opacity-0 group-hover:opacity-60 transition-opacity"
-          aria-hidden
-        />
-      )}
+      <span>{props.label}</span>
+      <Dynamic
+        component={active() ? ArrowDown : ArrowUpDown}
+        class={cn(
+          "shrink-0 transition",
+          active()
+            ? ["size-3", dir() === "asc" && "rotate-180"]
+            : "size-2.5 opacity-0 group-hover:opacity-60",
+        )}
+        aria-hidden="true"
+      />
     </button>
   );
 }
 
-const { setFilters, showToast } = useAnalysisStore.getState();
+const { setFilters, showToast } = analysisStore.getState();
 
 function handleCronSort(key: CronSortKey) {
-  const { cronSortKey: currentKey, cronSortDir: currentDir } = useAnalysisStore.getState().filters;
+  const { cronSortKey: currentKey, cronSortDir: currentDir } = analysisStore.getState().filters;
   if (currentKey === key) {
     setFilters({ cronSortDir: currentDir === "asc" ? "desc" : "asc" });
   } else {
@@ -157,172 +155,90 @@ async function copyCronTsv(rows: CronAggregated[]) {
   showToast("Cron table copied — paste into Excel");
 }
 
-export function CronTable({ rows }: { rows: CronAggregated[] }) {
-  const { cronQuery, cronMinMs, cronShowFailedOnly, cronSortKey, cronSortDir } = useAnalysisStore(
-    useShallow((s) => ({
-      cronQuery: s.filters.cronQuery,
-      cronMinMs: s.filters.cronMinMs,
-      cronShowFailedOnly: s.filters.cronShowFailedOnly,
-      cronSortKey: s.filters.cronSortKey,
-      cronSortDir: s.filters.cronSortDir,
-    })),
-  );
-
-  const height = Math.min(360, Math.max(120, rows.length * 32 + 36));
+export function CronTable() {
+  const rows = cronRows;
+  const filters = () => analysisState.filters;
+  const bodyHeight = () => Math.min(ROW_HEIGHT * 10, rows().length * rowPx(ROW_HEIGHT));
 
   return (
-    <section className="overflow-hidden rounded border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2 dark:border-slate-800">
-        <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
-          Cron jobs
+    <section
+      id="pm2-cron"
+      class="scroll-mt-20 overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
+    >
+      <div class="flex flex-wrap items-center gap-2 border-b border-slate-100 px-3.5 py-2.5 dark:border-slate-800">
+        <h2 class="mr-auto text-sm font-semibold text-slate-900 dark:text-slate-100">
+          Cron jobs{" "}
+          <span class="ml-1 text-xs font-normal text-slate-500 tabular-nums dark:text-slate-400">
+            {formatNum(rows().length)}
+          </span>
         </h2>
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="search"
-            value={cronQuery}
-            onChange={(e) => {
-              setFilters({ cronQuery: e.target.value });
+        <div class="flex flex-wrap items-center gap-2">
+          <SearchInput
+            label="Filter cron jobs by name"
+            placeholder="Filter jobs"
+            value={filters().cronQuery}
+            onInput={(cronQuery) => {
+              setFilters({ cronQuery });
               void reaggregate();
             }}
-            placeholder="Filter jobs…"
-            className={cn(fieldClass, "w-40")}
+            ring={MODE_THEME.pm2.ring}
+            class="w-44"
           />
-          <input
-            type="number"
-            min={0}
-            value={cronMinMs}
-            onChange={(e) => {
-              setFilters({ cronMinMs: Math.max(0, Number(e.target.value) || 0) });
+          <MinMsField
+            label="Minimum run duration in milliseconds"
+            value={filters().cronMinMs}
+            onChange={(cronMinMs) => {
+              setFilters({ cronMinMs });
               void reaggregate();
             }}
-            title="Min duration ms"
-            className={cn(fieldClass, "w-20")}
-            placeholder="Min ms"
           />
-          <label className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400">
+          <label class={cn(ghostButtonClass, "cursor-pointer")}>
             <input
               type="checkbox"
-              checked={cronShowFailedOnly}
+              checked={filters().cronShowFailedOnly}
               onChange={(e) => {
-                setFilters({ cronShowFailedOnly: e.target.checked });
+                setFilters({ cronShowFailedOnly: e.currentTarget.checked });
                 void reaggregate();
               }}
             />
             Failures only
           </label>
-          <select
-            value={cronSortKey}
-            onChange={(e) => {
-              const value = e.target.value;
-              if (isCronSortKey(value)) setFilters({ cronSortKey: value });
-            }}
-            className={fieldClass}
-          >
-            <option value="p95Ms">p95</option>
-            <option value="p99Ms">p99</option>
-            <option value="avgMs">avg</option>
-            <option value="maxMs">max</option>
-            <option value="runs">runs</option>
-            <option value="starts">starts</option>
-            <option value="fails">fails</option>
-            <option value="lastDurationMs">last</option>
-            <option value="name">job</option>
-          </select>
           <button
             type="button"
-            onClick={() => void copyCronTsv(rows)}
-            disabled={rows.length === 0}
-            className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-800 disabled:opacity-40 dark:text-slate-400 dark:hover:text-slate-200"
+            onClick={() => void copyCronTsv(rows())}
+            disabled={rows().length === 0}
+            class={cn(ghostButtonClass, "h-8 text-xs")}
           >
-            <Copy className="size-3" aria-hidden />
-            Copy TSV
+            <Copy class="size-3.5" aria-hidden="true" />
+            Copy table
           </button>
         </div>
       </div>
-      {rows.length === 0 ? (
-        <div className="px-3 py-8 text-center text-sm text-slate-400 dark:text-slate-500">
-          No cron jobs match filters.
-        </div>
-      ) : (
-        <div style={{ height }}>
-          <div className="grid grid-cols-[minmax(0,1.2fr)_56px_56px_56px_64px_64px_64px_64px_64px] items-center gap-1 border-b border-slate-100 bg-slate-50 px-3 py-2 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
-            <CronSortHeader
-              label="Job"
-              colKey="name"
-              currentKey={cronSortKey}
-              currentDir={cronSortDir}
-              onSort={handleCronSort}
-              align="left"
-            />
-            <CronSortHeader
-              label="Runs"
-              colKey="runs"
-              currentKey={cronSortKey}
-              currentDir={cronSortDir}
-              onSort={handleCronSort}
-            />
-            <CronSortHeader
-              label="Starts"
-              colKey="starts"
-              currentKey={cronSortKey}
-              currentDir={cronSortDir}
-              onSort={handleCronSort}
-            />
-            <CronSortHeader
-              label="Fails"
-              colKey="fails"
-              currentKey={cronSortKey}
-              currentDir={cronSortDir}
-              onSort={handleCronSort}
-            />
-            <CronSortHeader
-              label="Avg"
-              colKey="avgMs"
-              currentKey={cronSortKey}
-              currentDir={cronSortDir}
-              onSort={handleCronSort}
-            />
-            <CronSortHeader
-              label="p95"
-              colKey="p95Ms"
-              currentKey={cronSortKey}
-              currentDir={cronSortDir}
-              onSort={handleCronSort}
-            />
-            <CronSortHeader
-              label="p99"
-              colKey="p99Ms"
-              currentKey={cronSortKey}
-              currentDir={cronSortDir}
-              onSort={handleCronSort}
-            />
-            <CronSortHeader
-              label="Max"
-              colKey="maxMs"
-              currentKey={cronSortKey}
-              currentDir={cronSortDir}
-              onSort={handleCronSort}
-            />
-            <CronSortHeader
-              label="Last"
-              colKey="lastDurationMs"
-              currentKey={cronSortKey}
-              currentDir={cronSortDir}
-              onSort={handleCronSort}
-            />
-          </div>
-          <div style={{ height: height - 36 }}>
-            <List
-              rowComponent={CronRow}
-              rowCount={rows.length}
-              rowHeight={32}
-              rowProps={{ rows }}
-              overscanCount={8}
-              style={{ height: "100%", width: "100%" }}
-            />
+      <Show
+        when={rows().length > 0}
+        fallback={<EmptyNote>No cron jobs match these filters.</EmptyNote>}
+      >
+        <div class="overflow-x-auto">
+          <div class="min-w-[680px]">
+            <div
+              class={cn(
+                GRID,
+                "h-9 border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-950/50 dark:text-slate-400",
+              )}
+            >
+              <For each={HEADERS}>{(h) => <CronSortHeader label={h.label} colKey={h.key} />}</For>
+            </div>
+            <VirtualList
+              items={rows()}
+              rowHeight={rowPx(ROW_HEIGHT)}
+              height={bodyHeight()}
+              overscan={8}
+            >
+              {(row) => <CronRow row={row()} />}
+            </VirtualList>
           </div>
         </div>
-      )}
+      </Show>
     </section>
   );
 }

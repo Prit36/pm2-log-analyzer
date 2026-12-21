@@ -17,6 +17,8 @@ export type AggregatedEndpoint = {
   maxMs: number;
   minMs: number;
   errorCount: number;
+  /** Requests per latency histogram bin (`LATENCY_BIN_EDGES_MS`). */
+  latencyBins: ArrayLike<number>;
 };
 
 export type CronAggregated = {
@@ -98,6 +100,13 @@ export type AggregatedResult = {
   unmatchedCount: number;
   dates: string[];
   dailyStats: DaySummary[];
+};
+
+/** One endpoint's filtered requests over time, in the dashboard's day / hour shapes. */
+export type EndpointTimeline = {
+  dailyStats: DaySummary[];
+  /** Hour-of-day profile over every day, for logs without dates. */
+  hourlyStats: HourlyBucket[];
 };
 
 export type CronEventCompact = {

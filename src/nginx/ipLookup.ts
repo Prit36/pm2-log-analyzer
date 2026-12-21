@@ -1,4 +1,6 @@
-import { create } from "zustand";
+import { reactive } from "../store/reactive";
+import { createStore } from "../store/createStore";
+import { preferencesStore } from "../store/preferencesStore";
 
 /**
  * Client IP → country / network lookups through the free country.is API
@@ -25,7 +27,7 @@ type IpInfoState = {
   error: string | null;
 };
 
-export const useIpInfoStore = create<IpInfoState>()(() => ({
+export const ipInfoStore = createStore<IpInfoState>(() => ({
   infos: {},
   loading: 0,
   error: null,
@@ -126,7 +128,7 @@ async function fetchBatch(ips: string[]): Promise<Record<string, IpInfo>> {
 /** Resolves every address not yet known; cached for the session only. */
 export async function resolveIps(values: string[]): Promise<void> {
   lastRequested = values;
-  const { infos } = useIpInfoStore.getState();
+  const { infos } = ipInfoStore.getState();
   const local: Record<string, IpInfo> = {};
   const remote: string[] = [];
   for (const value of values) {
@@ -136,22 +138,22 @@ export async function resolveIps(values: string[]): Promise<void> {
     else local[value] = { kind };
   }
   if (Object.keys(local).length > 0)
-    useIpInfoStore.setState((s) => ({ infos: { ...s.infos, ...local } }));
-  if (remote.length === 0) return;
+    ipInfoStore.setState((s) => ({ infos: { ...s.infos, ...local } }));
+  if (remote.length === 0 || !preferencesStore.getState().ipLookup) return;
   for (const ip of remote) inFlight.add(ip);
-  useIpInfoStore.setState((s) => ({ loading: s.loading + remote.length, error: null }));
+  ipInfoStore.setState((s) => ({ loading: s.loading + remote.length, error: null }));
   for (let start = 0; start < remote.length; start += BATCH) {
     const batch = remote.slice(start, start + BATCH);
     try {
       const resolved = await fetchBatch(batch);
-      useIpInfoStore.setState((s) => ({
+      ipInfoStore.setState((s) => ({
         infos: { ...s.infos, ...resolved },
         loading: s.loading - batch.length,
       }));
     } catch (error) {
       const rest = remote.slice(start);
       for (const ip of rest) inFlight.delete(ip);
-      useIpInfoStore.setState((s) => ({
+      ipInfoStore.setState((s) => ({
         loading: s.loading - rest.length,
         error:
           // fetch rejects with TypeError both offline and when an extension blocks the request.
@@ -170,6 +172,9 @@ export async function resolveIps(values: string[]): Promise<void> {
   }
 }
 
+/** Looks up what the Clients tab last asked for and is still unknown. */
 export function retryIpLookup(): void {
   void resolveIps(lastRequested);
 }
+
+export const ipInfoState = reactive(ipInfoStore);

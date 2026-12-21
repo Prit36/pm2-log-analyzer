@@ -13177,5 +13177,519 @@
         }
       ]
     }
+  },
+  {
+    "at": "2026-12-15T13:30:14.339Z",
+    "note": "9-file batch, HEAD e5e91d1 (December state)",
+    "target": "both",
+    "runs": 3,
+    "gitCommit": "e5e91d1",
+    "runtime": {
+      "platform": "win32",
+      "arch": "x64",
+      "node": "v26.5.0"
+    },
+    "inputs": [
+      {
+        "name": "monday-14-09.zip",
+        "bytes": 90757691
+      },
+      {
+        "name": "16-09-api.zip",
+        "bytes": 38724885
+      },
+      {
+        "name": "21-09-api.zip",
+        "bytes": 42413764
+      },
+      {
+        "name": "12-days-pm2logs-5-to-16-sep.zip",
+        "bytes": 35517
+      },
+      {
+        "name": "pm2.log.2.gz",
+        "bytes": 6041
+      },
+      {
+        "name": "api-error.log.2.gz",
+        "bytes": 51498
+      },
+      {
+        "name": "24-09-api.zip",
+        "bytes": 4079011
+      },
+      {
+        "name": "api-out.log.2.gz",
+        "bytes": 43697321
+      },
+      {
+        "name": "22-09-all-logs.zip",
+        "bytes": 39900982
+      }
+    ],
+    "inputBytes": 259666710,
+    "summary": {
+      "browser": {
+        "uploadToReadyMs": {
+          "avg": 974.4168333333333,
+          "min": 960.1450000000004,
+          "max": 983.6369999999997
+        },
+        "rssPeakMB": {
+          "avg": 1304.3645833333333,
+          "min": 1186.34765625,
+          "max": 1378.1796875
+        },
+        "jsHeapPeakMB": {
+          "avg": 45.385337829589844,
+          "min": 45.364871978759766,
+          "max": 45.408935546875
+        },
+        "nativeMs": null
+      },
+      "native": {
+        "uploadToReadyMs": {
+          "avg": 661,
+          "min": 652,
+          "max": 667
+        },
+        "rssPeakMB": {
+          "avg": 896.2356770833334,
+          "min": 892.28515625,
+          "max": 898.35546875
+        },
+        "jsHeapPeakMB": null,
+        "nativeMs": {
+          "avg": 458,
+          "min": 455,
+          "max": 460
+        }
+      }
+    },
+    "iterations": {
+      "browser": [
+        {
+          "uploadToReadyMs": 983.6369999999997,
+          "archive": {
+            "at": "2026-12-15T13:30:04.789Z",
+            "fileName": "9 archives",
+            "zipBytes": 259666710,
+            "totalDecompressedBytes": 1556570372,
+            "totalFiles": 21,
+            "pm2FilesCount": 20,
+            "mongoFilesCount": 1,
+            "nginxFilesCount": 0,
+            "skippedFilesCount": 5,
+            "extractWallMs": 648
+          },
+          "rssBeforeMB": 290.97265625,
+          "rssPeakMB": 1186.34765625,
+          "rssAfterMB": 813.48828125,
+          "rssSamples": [
+            {
+              "ms": -1,
+              "rssMB": 290.97265625
+            },
+            {
+              "ms": 128,
+              "rssMB": 578.6796875
+            },
+            {
+              "ms": 248,
+              "rssMB": 929.0703125
+            },
+            {
+              "ms": 369,
+              "rssMB": 1110.76953125
+            },
+            {
+              "ms": 496,
+              "rssMB": 1186.34765625
+            },
+            {
+              "ms": 624,
+              "rssMB": 1130.9765625
+            },
+            {
+              "ms": 739,
+              "rssMB": 778.90234375
+            },
+            {
+              "ms": 854,
+              "rssMB": 816.140625
+            },
+            {
+              "ms": 976,
+              "rssMB": 813.48828125
+            }
+          ],
+          "jsHeapPeakMB": 45.364871978759766,
+          "samples": 9,
+          "pm2": {
+            "fileCount": 20,
+            "bytes": 1085587410,
+            "parseWallMs": 791,
+            "requests": 3721413,
+            "endpoints": 111212,
+            "workerWasmHeapMB": 254.875,
+            "stages": {
+              "kind": "parse",
+              "wasmCompileMs": 0,
+              "shardPoolInitMs": 0,
+              "readMs": 0,
+              "copyIngestMs": 46.089999973773956,
+              "feedMs": 270.1299999281764,
+              "endShardMs": 0.6850000023841858,
+              "metaWireMs": 3.314999997615814,
+              "shardWallMaxMs": 318.9199999049306,
+              "mergeMetaMs": 0,
+              "shardCount": 4,
+              "workerWasmHeapMB": 254.875,
+              "paths": 624089,
+              "shardReaggMaxMs": 23.225000001490116,
+              "decodePartialsMs": 0,
+              "finishApiMs": 80.99000000208616,
+              "firstReaggMs": 104.45000000298023,
+              "totalParseMs": 683.7750000059605
+            },
+            "reaggStages": []
+          },
+          "mongo": {
+            "fileCount": 1,
+            "bytes": 470982962,
+            "parseWallMs": 647,
+            "slowQueries": 81844,
+            "patterns": 690
+          },
+          "nginx": null,
+          "uiSummary": "Parsed 3,721,413 requests across 20 files in 791ms"
+        },
+        {
+          "uploadToReadyMs": 979.4685,
+          "archive": {
+            "at": "2026-12-15T13:30:06.492Z",
+            "fileName": "9 archives",
+            "zipBytes": 259666710,
+            "totalDecompressedBytes": 1556570372,
+            "totalFiles": 21,
+            "pm2FilesCount": 20,
+            "mongoFilesCount": 1,
+            "nginxFilesCount": 0,
+            "skippedFilesCount": 5,
+            "extractWallMs": 648
+          },
+          "rssBeforeMB": 453.2109375,
+          "rssPeakMB": 1378.1796875,
+          "rssAfterMB": 962.0625,
+          "rssSamples": [
+            {
+              "ms": -1,
+              "rssMB": 453.2109375
+            },
+            {
+              "ms": 124,
+              "rssMB": 727.84765625
+            },
+            {
+              "ms": 254,
+              "rssMB": 1149.86328125
+            },
+            {
+              "ms": 376,
+              "rssMB": 1303.640625
+            },
+            {
+              "ms": 499,
+              "rssMB": 1378.1796875
+            },
+            {
+              "ms": 619,
+              "rssMB": 1313.859375
+            },
+            {
+              "ms": 735,
+              "rssMB": 908.51953125
+            },
+            {
+              "ms": 842,
+              "rssMB": 957.20703125
+            },
+            {
+              "ms": 964,
+              "rssMB": 962.0625
+            }
+          ],
+          "jsHeapPeakMB": 45.382205963134766,
+          "samples": 9,
+          "pm2": {
+            "fileCount": 20,
+            "bytes": 1085587410,
+            "parseWallMs": 792,
+            "requests": 3721413,
+            "endpoints": 111212,
+            "workerWasmHeapMB": 260.375,
+            "stages": {
+              "kind": "parse",
+              "wasmCompileMs": 0,
+              "shardPoolInitMs": 0,
+              "readMs": 0,
+              "copyIngestMs": 48.68000003695488,
+              "feedMs": 273.0099999308586,
+              "endShardMs": 0.12999999523162842,
+              "metaWireMs": 4.649999998509884,
+              "shardWallMaxMs": 326.344999961555,
+              "mergeMetaMs": 0,
+              "shardCount": 4,
+              "workerWasmHeapMB": 260.375,
+              "paths": 616315,
+              "shardReaggMaxMs": 26.17500000447035,
+              "decodePartialsMs": 0,
+              "finishApiMs": 88.3449999988079,
+              "firstReaggMs": 114.84000000357628,
+              "totalParseMs": 691.2100000008941
+            },
+            "reaggStages": []
+          },
+          "mongo": {
+            "fileCount": 1,
+            "bytes": 470982962,
+            "parseWallMs": 648,
+            "slowQueries": 81844,
+            "patterns": 690
+          },
+          "nginx": null,
+          "uiSummary": "Parsed 3,721,413 requests across 20 files in 792ms"
+        },
+        {
+          "uploadToReadyMs": 960.1450000000004,
+          "archive": {
+            "at": "2026-12-15T13:30:08.179Z",
+            "fileName": "9 archives",
+            "zipBytes": 259666710,
+            "totalDecompressedBytes": 1556570372,
+            "totalFiles": 21,
+            "pm2FilesCount": 20,
+            "mongoFilesCount": 1,
+            "nginxFilesCount": 0,
+            "skippedFilesCount": 5,
+            "extractWallMs": 648
+          },
+          "rssBeforeMB": 454.41796875,
+          "rssPeakMB": 1348.56640625,
+          "rssAfterMB": 963.5,
+          "rssSamples": [
+            {
+              "ms": -1,
+              "rssMB": 454.41796875
+            },
+            {
+              "ms": 120,
+              "rssMB": 709.98046875
+            },
+            {
+              "ms": 256,
+              "rssMB": 1144.171875
+            },
+            {
+              "ms": 385,
+              "rssMB": 1293.06640625
+            },
+            {
+              "ms": 507,
+              "rssMB": 1348.56640625
+            },
+            {
+              "ms": 615,
+              "rssMB": 1227.03515625
+            },
+            {
+              "ms": 735,
+              "rssMB": 944.09375
+            },
+            {
+              "ms": 858,
+              "rssMB": 976.6875
+            },
+            {
+              "ms": 971,
+              "rssMB": 963.5
+            }
+          ],
+          "jsHeapPeakMB": 45.408935546875,
+          "samples": 9,
+          "pm2": {
+            "fileCount": 20,
+            "bytes": 1085587410,
+            "parseWallMs": 767,
+            "requests": 3721413,
+            "endpoints": 111212,
+            "workerWasmHeapMB": 237.8125,
+            "stages": {
+              "kind": "parse",
+              "wasmCompileMs": 0,
+              "shardPoolInitMs": 0,
+              "readMs": 0,
+              "copyIngestMs": 46.079999931156635,
+              "feedMs": 260.6850000396371,
+              "endShardMs": 0.7599999979138374,
+              "metaWireMs": 5.320000000298023,
+              "shardWallMaxMs": 307.9749999642372,
+              "mergeMetaMs": 0,
+              "shardCount": 4,
+              "workerWasmHeapMB": 237.8125,
+              "paths": 603262,
+              "shardReaggMaxMs": 11.755000002682209,
+              "decodePartialsMs": 0,
+              "finishApiMs": 84.24499999731779,
+              "firstReaggMs": 96.17999999970198,
+              "totalParseMs": 666.265000000596
+            },
+            "reaggStages": []
+          },
+          "mongo": {
+            "fileCount": 1,
+            "bytes": 470982962,
+            "parseWallMs": 640,
+            "slowQueries": 81844,
+            "patterns": 690
+          },
+          "nginx": null,
+          "uiSummary": "Parsed 3,721,413 requests across 20 files in 767ms"
+        }
+      ],
+      "native": [
+        {
+          "uiReadyMs": 667,
+          "invokeMs": 461,
+          "assembleMs": 101,
+          "nativeMs": 459,
+          "wallMs": 742,
+          "rssBeforeMB": 359.71875,
+          "rssPeakMB": 898.06640625,
+          "rssAfterMB": 705.84765625,
+          "rssSamples": [
+            {
+              "ms": 0,
+              "rssMB": 359.71875
+            },
+            {
+              "ms": 116,
+              "rssMB": 729.66015625
+            },
+            {
+              "ms": 232,
+              "rssMB": 880.6640625
+            },
+            {
+              "ms": 346,
+              "rssMB": 898.06640625
+            },
+            {
+              "ms": 468,
+              "rssMB": 602.12890625
+            },
+            {
+              "ms": 579,
+              "rssMB": 698.30078125
+            },
+            {
+              "ms": 695,
+              "rssMB": 705.84765625
+            }
+          ],
+          "samples": 7,
+          "maxFrameGapMs": 74,
+          "mongoSlowQueries": 81844,
+          "mongoPatterns": 690,
+          "toast": "UI ready in 0.67s · 37,21,413 requests + 1,28,827 MongoDB lines (both tabs populated)"
+        },
+        {
+          "uiReadyMs": 664,
+          "invokeMs": 464,
+          "assembleMs": 104,
+          "nativeMs": 460,
+          "wallMs": 790,
+          "rssBeforeMB": 359.140625,
+          "rssPeakMB": 892.28515625,
+          "rssAfterMB": 704.85546875,
+          "rssSamples": [
+            {
+              "ms": 0,
+              "rssMB": 359.140625
+            },
+            {
+              "ms": 122,
+              "rssMB": 731.890625
+            },
+            {
+              "ms": 248,
+              "rssMB": 892.28515625
+            },
+            {
+              "ms": 367,
+              "rssMB": 832.9609375
+            },
+            {
+              "ms": 485,
+              "rssMB": 608.140625
+            },
+            {
+              "ms": 592,
+              "rssMB": 691.875
+            },
+            {
+              "ms": 702,
+              "rssMB": 704.85546875
+            }
+          ],
+          "samples": 7,
+          "maxFrameGapMs": 125,
+          "mongoSlowQueries": 81844,
+          "mongoPatterns": 690,
+          "toast": "UI ready in 0.66s · 37,21,413 requests + 1,28,827 MongoDB lines (both tabs populated)"
+        },
+        {
+          "uiReadyMs": 652,
+          "invokeMs": 457,
+          "assembleMs": 100,
+          "nativeMs": 455,
+          "wallMs": 672,
+          "rssBeforeMB": 364.42578125,
+          "rssPeakMB": 898.35546875,
+          "rssAfterMB": 711.47265625,
+          "rssSamples": [
+            {
+              "ms": 0,
+              "rssMB": 364.42578125
+            },
+            {
+              "ms": 117,
+              "rssMB": 731.421875
+            },
+            {
+              "ms": 242,
+              "rssMB": 898.35546875
+            },
+            {
+              "ms": 364,
+              "rssMB": 851.21875
+            },
+            {
+              "ms": 477,
+              "rssMB": 605.49609375
+            },
+            {
+              "ms": 609,
+              "rssMB": 711.47265625
+            }
+          ],
+          "samples": 6,
+          "maxFrameGapMs": 74,
+          "mongoSlowQueries": 81844,
+          "mongoPatterns": 690,
+          "toast": "UI ready in 0.65s · 37,21,413 requests + 1,28,827 MongoDB lines (both tabs populated)"
+        }
+      ]
+    }
   }
 ]

@@ -1,11 +1,6 @@
-import path from "path";
-import { fileURLToPath } from "url";
 import tailwindcss from "@tailwindcss/vite";
-import react from "@vitejs/plugin-react";
+import solid from "@solidjs/vite-plugin";
 import { defineConfig } from "vite";
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
 
 /** COOP/COEP keep crossOriginIsolated available for any SAB use; Wasm path does not require it. */
 const coiHeaders = {
@@ -16,21 +11,16 @@ const coiHeaders = {
 // https://vite.dev/config/
 export default defineConfig({
   clearScreen: false,
-  plugins: [react(), tailwindcss()],
-  resolve: {
-    alias: {
-      "@": path.resolve(__dirname, "src"),
-    },
-  },
+  plugins: [solid(), tailwindcss()],
   server: {
     port: 5173,
     strictPort: true,
     headers: coiHeaders,
-    // Cargo/tauri builds write thousands of files into src-tauri/target, and the
+    // Cargo builds write thousands of files into desktop/target, and the
     // watcher sends every one of those events to the dev server, which stalls
     // module responses for seconds (measured: 16.4s to first paint while a
-    // build runs vs 0.5s idle). Nothing under src-tauri is part of the web app.
-    watch: { ignored: ["**/src-tauri/**", "**/target/**"] },
+    // build runs vs 0.5s idle). Nothing under desktop is part of the web app.
+    watch: { ignored: ["**/desktop/**", "**/target/**"] },
   },
   optimizeDeps: {
     entries: ["index.html"],

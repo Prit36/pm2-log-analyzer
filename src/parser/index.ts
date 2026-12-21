@@ -5,6 +5,7 @@ export type {
   CronEventCompact,
   CronSummary,
   DaySummary,
+  EndpointTimeline,
   HourlyBucket,
   LogMethod,
   LogSummary,
@@ -19,4 +20,6 @@ export {
   finalizeHourlyStats,
   mergeDailyPartials,
   mergeHourlyPartials,
+  mergeTimelineBuckets,
 } from "./aggregate";
+export type { TimelineBucketPartial } from "./aggregate";

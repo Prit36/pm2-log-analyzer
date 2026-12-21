@@ -1,49 +1,34 @@
 //! `[cron]` line shape: `[timestamp] [cron] start|done|fail NAME [DURATIONms]`.
 
-use super::scan::{
-    find_cron_mark, parse_float, skip_ansi, skip_space_ansi, skip_timestamp, strip_ansi_bytes,
-    trim_spaces_and_tabs, trim_spaces_and_tabs_end,
-};
 use super::LineKind;
+use super::scan::{
+    TIMESTAMP_LEN, parse_float, skip_space_ansi, strip_ansi_bytes, trim_spaces_and_tabs,
+    trim_spaces_and_tabs_end,
+};
 
+const CRON_MARK: &[u8] = b"[cron]";
+
+/// `body` is where the line goes on after its timestamp, which starts at `stamp`.
 #[inline]
-pub(super) fn try_cron(buf: &[u8], start: usize, end: usize) -> Option<LineKind> {
-    let index = skip_space_ansi(buf, start, end);
-    let timestamp = skip_timestamp(buf, index, end);
-    let index = match timestamp {
-        Some((body_start, _, _, _, _)) => body_start,
-        None => index,
-    };
-    let cron_index = find_cron_mark(buf, index, end)?;
-    skip_to_cron_index(buf, index, cron_index, end)?;
-    let (event, after_event) = parse_cron_event(buf, cron_index + 6, end)?;
+pub(super) fn try_cron(
+    buf: &[u8],
+    body: usize,
+    end: usize,
+    stamp: Option<usize>,
+) -> Option<LineKind> {
+    if !buf[body..end].starts_with(CRON_MARK) {
+        return None;
+    }
+    let (event, after_event) = parse_cron_event(buf, body + CRON_MARK.len(), end)?;
     let name = parse_cron_name(buf, after_event, end)?;
     let (name, duration_ms) = split_cron_duration(name);
-    let ts = timestamp.map(|(_, ts_start, ts_end, _, _)| buf[ts_start..ts_end].to_vec());
+    let ts = stamp.map(|start| buf[start..start + TIMESTAMP_LEN].to_vec());
     Some(LineKind::Cron {
         event,
         name,
         ts,
         duration_ms,
     })
-}
-
-/// Between the timestamp and `[cron]` only whitespace and ANSI escapes may sit.
-fn skip_to_cron_index(buf: &[u8], start: usize, cron_index: usize, end: usize) -> Option<()> {
-    let mut index = start;
-    while index < cron_index {
-        index = skip_ansi(buf, index, end);
-        if index >= cron_index {
-            break;
-        }
-        let byte = buf[index];
-        if byte == b' ' || byte == b'\t' {
-            index += 1;
-            continue;
-        }
-        return None;
-    }
-    Some(())
 }
 
 /// `start` / `done` / `fail` after the `[cron]` mark, with `event` 0/1/2.

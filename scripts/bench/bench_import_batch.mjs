@@ -4,7 +4,7 @@ import { basename, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { createServer } from "node:net";
 import { performance } from "node:perf_hooks";
-import { chromium } from "playwright";
+import { chromium } from "playwright-core";
 
 const DEFAULT_FILES = [
   "monday-14-09.zip",
@@ -429,7 +429,7 @@ async function runBrowser() {
 }
 
 async function runNative(portStart) {
-  const exePath = resolve("src-tauri/target/release/app.exe");
+  const exePath = resolve("desktop/target/release/app.exe");
   if (!existsSync(exePath)) throw new Error(`Native app not found: ${exePath}`);
   const port = await freePort(portStart);
   const env = {
@@ -439,12 +439,12 @@ async function runNative(portStart) {
       process.env.WEBVIEW2_USER_DATA_FOLDER || resolve(tmpdir(), `bench_wv2_${port}`),
   };
   const child = spawn(exePath, [], {
-    cwd: resolve("src-tauri"),
+    cwd: resolve("desktop"),
     env,
     stdio: "ignore",
   });
   const appPid = child.pid;
-  if (!appPid) throw new Error("Failed to launch the Tauri app");
+  if (!appPid) throw new Error("Failed to launch the desktop app");
 
   let cdp;
   let rssSampler;
@@ -488,7 +488,7 @@ async function runNative(portStart) {
     if (!timing) throw new Error("Timed out waiting for native UI-ready timing");
     const ui = await cdp.evaluate(UI_PROBE_READ_JS);
     const toast = await cdp.evaluate(
-      'document.querySelector(".fixed.bottom-4.right-4")?.textContent ?? null',
+      'document.querySelector("[data-testid=toast]")?.textContent ?? null',
     );
     const mongo = await cdp.evaluate("window.__MONGO_BENCH__ ?? null");
     await rssSampler.stop();
@@ -548,8 +548,8 @@ if (!options.skipBuild) {
     execSync("pnpm run build", { stdio: "inherit" });
   }
   if (targets.includes("native")) {
-    log("building Tauri app");
-    execSync("pnpm tauri:build:exe", { stdio: "inherit" });
+    log("building desktop app");
+    execSync("pnpm build:exe", { stdio: "inherit" });
   }
 }
 

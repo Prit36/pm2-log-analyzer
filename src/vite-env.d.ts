@@ -77,6 +77,7 @@ declare module "../wasm/pkg_mongo/mongo_core.js" {
 }
 
 interface Window {
+  chrome?: { webview?: import("./services/desktop").DesktopHost };
   /** Benchmark hook; installed only when localStorage["pm2-native-bench"] === "1". */
   __nativeUpload?: (paths: string[]) => Promise<void>;
 }

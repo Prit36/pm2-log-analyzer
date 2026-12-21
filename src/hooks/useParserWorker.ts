@@ -4,11 +4,20 @@ import type {
   WorkerMessage,
   WorkerResponse,
 } from "../workers/logParserWorker";
-import LogParserWorker from "../workers/logParserWorker.ts?worker&inline";
-import { useAnalysisStore, workerParseOptions } from "../store/analysisStore";
-import { isTauri } from "../utils/platform";
+import LogParserWorker from "../workers/logParserWorker.ts?worker";
+import { analysisStore, workerParseOptions } from "../store/analysisStore";
+import { formatNum } from "../utils/format";
+import { isDesktop } from "../utils/platform";
+import { whenIdle } from "../utils/idle";
+import { createLatest } from "../utils/latest";
 import { apiFromColumns } from "../wasm/decodePartial";
-import { clearNative, isNativePm2Active, reaggregatePm2Native } from "../services/nativeBridge";
+import type { EndpointTimeline } from "../parser";
+import {
+  clearNative,
+  endpointTimelineNative,
+  isNativePm2Active,
+  reaggregatePm2Native,
+} from "../services/nativeBridge";
 
 type Pm2Bench = {
   at: string;
@@ -65,7 +74,7 @@ function createBenchForParse(source: Pm2Bench["source"], fileName?: string, file
 }
 
 function finalizeBench(parseWallMs: number) {
-  const result = useAnalysisStore.getState().result;
+  const result = analysisStore.getState().result;
   ensureBench({
     parseWallMs,
     matched: result?.summary.matched ?? 0,
@@ -78,11 +87,18 @@ function finalizeBench(parseWallMs: number) {
 }
 
 const { clearAnalysis, setError, setParsing, setProgress, setResult, setWorkerReady, showToast } =
-  useAnalysisStore.getState();
+  analysisStore.getState();
 
 let worker: Worker | null = null;
 let resolveFn: (() => void) | null = null;
 let rejectFn: ((reason: Error) => void) | null = null;
+
+/** Endpoint timeline requests in flight, by request id. */
+const timelineRequests = new Map<
+  number,
+  { resolve: (timeline: EndpointTimeline) => void; reject: (reason: Error) => void }
+>();
+let nextTimelineId = 0;
 
 function handlePerfMessage(payload: ParsePerfStages | ReaggPerfStages) {
   const b = ensureBench();
@@ -93,7 +109,7 @@ function handlePerfMessage(payload: ParsePerfStages | ReaggPerfStages) {
 function handleResultMessage(payload: WorkerResponse & { type: "RESULT" }) {
   const { apiColumns, ...rest } = payload.payload;
   setResult({ ...rest, api: apiFromColumns(apiColumns) });
-  if (useAnalysisStore.getState().isParsing) {
+  if (analysisStore.getState().isParsing) {
     setProgress({ stage: "complete", processed: 100, total: 100, percent: 100 });
     setParsing(false);
   }
@@ -127,6 +143,15 @@ const workerHandlers = {
   ERROR: (msg: WorkerResponse) => {
     // SAFETY: ERROR payload always has message
     handleErrorMessage((msg as Extract<WorkerResponse, { type: "ERROR" }>).payload);
+  },
+  ENDPOINT_TIMELINE: (msg: WorkerResponse) => {
+    // SAFETY: handler invoked only for matching type
+    const { id, timeline, error } = (msg as Extract<WorkerResponse, { type: "ENDPOINT_TIMELINE" }>)
+      .payload;
+    const request = timelineRequests.get(id);
+    timelineRequests.delete(id);
+    if (timeline) request?.resolve(timeline);
+    else request?.reject(new Error(error ?? "Timeline unavailable"));
   },
   DONE: (msg: WorkerResponse) => {
     // SAFETY: DONE payload optional workerWasmHeapMB
@@ -190,7 +215,7 @@ export function runReagg(message: WorkerMessage): Promise<void> {
   });
 }
 
-/** Spin up the shard pool while archives are still being read. */
+/** Spin up the shard pool before an import needs it. */
 export function prewarmPm2Streams(): void {
   getOrCreateWorker().postMessage({ type: "STREAMS_PREWARM" } satisfies WorkerMessage);
 }
@@ -249,58 +274,58 @@ export async function finishPm2Streams(
   fileCount: number,
 ): Promise<void> {
   ensureBench({ fileName, fileBytes });
-  const options = workerParseOptions(useAnalysisStore.getState().filters);
+  const options = workerParseOptions(analysisStore.getState().filters);
   await runParse({ type: "STREAMS_FINISH", payload: { options } });
   const ms = Math.round(performance.now() - streamStartedAt);
   const result = finalizeBench(ms);
   showToast(
     fileCount > 1
-      ? `Parsed ${result?.summary.matched.toLocaleString() ?? 0} requests across ${fileCount} files in ${ms}ms`
-      : `Parsed ${result?.summary.matched.toLocaleString() ?? 0} requests in ${ms}ms`,
+      ? `Parsed ${formatNum(result?.summary.matched ?? 0)} requests across ${fileCount} files in ${ms}ms`
+      : `Parsed ${formatNum(result?.summary.matched ?? 0)} requests in ${ms}ms`,
   );
 }
 
 export async function parseFile(file: File): Promise<void> {
-  const options = workerParseOptions(useAnalysisStore.getState().filters);
+  const options = workerParseOptions(analysisStore.getState().filters);
   createBenchForParse("file", file.name, file.size);
   const t0 = performance.now();
   await runParse({ type: "PARSE_FILE", payload: { file, options } });
   const ms = Math.round(performance.now() - t0);
   const result = finalizeBench(ms);
-  showToast(`Parsed ${result?.summary.matched.toLocaleString() ?? 0} requests in ${ms}ms`);
+  showToast(`Parsed ${formatNum(result?.summary.matched ?? 0)} requests in ${ms}ms`);
 }
 
 export async function parseFiles(files: File[]): Promise<void> {
   if (files.length === 0) return;
   if (files.length === 1) return parseFile(files[0]!);
   const totalBytes = files.reduce((acc, f) => acc + f.size, 0);
-  const options = workerParseOptions(useAnalysisStore.getState().filters);
+  const options = workerParseOptions(analysisStore.getState().filters);
   createBenchForParse("files", `${files.length} files`, totalBytes);
   const t0 = performance.now();
   await runParse({ type: "PARSE_FILES", payload: { files, options } });
   const ms = Math.round(performance.now() - t0);
   const result = finalizeBench(ms);
   showToast(
-    `Parsed ${result?.summary.matched.toLocaleString() ?? 0} requests across ${files.length} files in ${ms}ms`,
+    `Parsed ${formatNum(result?.summary.matched ?? 0)} requests across ${files.length} files in ${ms}ms`,
   );
 }
 
 export async function parseText(text: string): Promise<void> {
-  const options = workerParseOptions(useAnalysisStore.getState().filters);
+  const options = workerParseOptions(analysisStore.getState().filters);
   createBenchForParse("text");
   const t0 = performance.now();
   await runParse({ type: "PARSE_TEXT", payload: { text, options } });
   const ms = Math.round(performance.now() - t0);
   const result = finalizeBench(ms);
-  showToast(`Parsed ${result?.summary.matched.toLocaleString() ?? 0} requests in ${ms}ms`);
+  showToast(`Parsed ${formatNum(result?.summary.matched ?? 0)} requests in ${ms}ms`);
 }
 
 export async function reaggregate(): Promise<void> {
   const t0 = performance.now();
-  if (isTauri() && isNativePm2Active()) {
+  if (isDesktop() && isNativePm2Active()) {
     await reaggregatePm2Native();
   } else {
-    const options = workerParseOptions(useAnalysisStore.getState().filters);
+    const options = workerParseOptions(analysisStore.getState().filters);
     await runReagg({ type: "REAGGREGATE", payload: { options } });
   }
   const ms = Math.round(performance.now() - t0);
@@ -309,8 +334,32 @@ export async function reaggregate(): Promise<void> {
   b.reaggTimes = [...(b.reaggTimes ?? []), ms];
 }
 
+/** One endpoint's requests over time, under the current filters. */
+function requestTimeline(method: string, path: string): Promise<EndpointTimeline> {
+  if (isDesktop() && isNativePm2Active()) return endpointTimelineNative(method, path);
+  const options = workerParseOptions(analysisStore.getState().filters);
+  const id = ++nextTimelineId;
+  return new Promise((resolve, reject) => {
+    timelineRequests.set(id, { resolve, reject });
+    getOrCreateWorker().postMessage({
+      type: "ENDPOINT_TIMELINE",
+      payload: { id, options, method, path },
+    } satisfies WorkerMessage);
+  });
+}
+
+const latestTimeline = createLatest<EndpointTimeline>();
+
+/** One endpoint's days and hours under the current filters; null when a newer request took over. */
+export function fetchEndpointTimeline(
+  method: string,
+  path: string,
+): Promise<EndpointTimeline | null> {
+  return latestTimeline(() => requestTimeline(method, path));
+}
+
 export async function resetPm2Filters(): Promise<void> {
-  useAnalysisStore.getState().resetFilters();
+  analysisStore.getState().resetFilters();
   await reaggregate();
 }
 
@@ -320,11 +369,13 @@ export function cancel(): void {
 }
 
 export function clear(): void {
-  if (isTauri() && isNativePm2Active()) {
+  if (isDesktop() && isNativePm2Active()) {
     void clearNative();
   }
   worker?.postMessage({ type: "CLEAR" } satisfies WorkerMessage);
   clearAnalysis();
 }
 
-getOrCreateWorker();
+// Prewarm after first paint so the worker scripts and Wasm compile stay off the load path. The
+// desktop app parses natively, so its workers are created only if a browser path needs them.
+if (!isDesktop()) whenIdle(() => prewarmPm2Streams());

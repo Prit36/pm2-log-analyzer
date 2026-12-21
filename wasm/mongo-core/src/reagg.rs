@@ -1,581 +1,476 @@
-//! Fast reaggregation kernel in Rust.
+//! Filtered reports over the stored slow queries.
 
-mod diagnostics;
+mod filter;
 mod report;
+mod tally;
+mod users;
 mod write;
 
 use hashbrown::HashMap;
+use std::hash::Hash;
 
-use crate::fingerprint::MongoOp;
-use crate::store::Engine;
-use write::calc_percentiles4;
+use crate::fingerprint::{pattern_fields, plan_indexes};
+use crate::store::{Engine, Interner, NONE, Row};
+use filter::Selection;
+use tally::{DurationBins, Tally, Timeline};
 
-pub struct FilterParams<'a> {
-    pub op: &'a str,
-    pub plan_filter: u8, // 0 = all, 1 = collscan_only, 2 = ixscan_only
-    pub min_duration_ms: u32,
-    pub collection: &'a str,
-    pub search_query: &'a str,
-    pub high_scan_ratio_only: bool,
-    pub user: &'a str,
+pub use filter::Filters;
+pub use users::{LogQuery, log as user_log};
+
+/// Queries listed in a report's `operations`.
+const MAX_OPERATIONS: usize = 300;
+/// Rows of each ranking in a detail report.
+const MAX_DETAIL_ROWS: usize = 8;
+
+/// What a detail report is about.
+enum Focus {
+    Shape { namespace: u32, op: u8, group: u32 },
+    Collection(u32),
+    Client(u32),
+    User(u32),
+    Index { namespace: u32, index: u32 },
 }
 
-pub(super) struct PatternAcc {
-    pub(super) fp_id: u16,
-    pub(super) ns_id: u16,
-    pub(super) plan_id: u16,
-    pub(super) op: u8,
-    pub(super) is_collscan: bool,
-    pub(super) count: u32,
-    pub(super) total_duration_ms: u64,
-    pub(super) min_duration_ms: u32,
-    pub(super) max_duration_ms: u32,
-    pub(super) total_docs: u64,
-    pub(super) total_keys: u64,
-    pub(super) total_returned: u64,
-    pub(super) collscan_count: u32,
-    pub(super) sample_durations: Vec<u32>,
-    pub(super) first_query_idx: usize,
+impl Focus {
+    /// `None` when `key` names nothing in the log.
+    fn parse(context: &Context, kind: &str, key: &str) -> Option<Self> {
+        let engine = context.engine;
+        Some(match kind {
+            "shape" => {
+                let mut parts = key.split('.').map(|part| part.parse().ok());
+                Focus::Shape {
+                    namespace: parts.next()??,
+                    op: parts.next()?? as u8,
+                    group: parts.next()??,
+                }
+            }
+            "collection" => Focus::Collection(engine.namespaces.find(key)?),
+            "client" => Focus::Client(engine.hosts.find(key)?),
+            "user" if key.is_empty() => Focus::User(NONE),
+            "user" => Focus::User(engine.users.find(key)?),
+            "index" => {
+                let (namespace, index) = key.split_once('|')?;
+                Focus::Index {
+                    namespace: engine.namespaces.find(namespace)?,
+                    index: context.indexes.find(index)?,
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    fn covers(&self, context: &Context, row: &Row) -> bool {
+        match *self {
+            Focus::Shape {
+                namespace,
+                op,
+                group,
+            } => row.namespace == namespace && row.op as u8 == op && context.group_of(row) == group,
+            Focus::Collection(namespace) => row.namespace == namespace,
+            Focus::Client(host) => row.host == host,
+            Focus::User(user) => context.engine.user_of(row) == user,
+            Focus::Index { namespace, index } => {
+                row.namespace == namespace
+                    && context.plan_indexes[row.plan as usize].contains(&index)
+            }
+        }
+    }
 }
 
-impl PatternAcc {
-    fn new(row: &MatchedRow, keys_examined: u32) -> Self {
+/// Lookups shared by every row of one report.
+struct Context<'a> {
+    engine: &'a Engine,
+    /// Shape id → the first shape with the same text. The server tells shapes apart that
+    /// look the same here, such as an `$in` with one value and one with many.
+    groups: Vec<u32>,
+    /// The distinct key patterns plans name.
+    indexes: Interner,
+    /// Plan id → ids into `indexes`.
+    plan_indexes: Vec<Vec<u32>>,
+}
+
+impl<'a> Context<'a> {
+    fn new(engine: &'a Engine) -> Self {
+        let mut first: HashMap<&str, u32> = HashMap::new();
+        let groups = engine
+            .shapes
+            .iter()
+            .enumerate()
+            .map(|(id, entry)| *first.entry(&entry.shape.text).or_insert(id as u32))
+            .collect();
+        let mut indexes = Interner::default();
+        let plan_indexes = engine
+            .plans
+            .names
+            .iter()
+            .map(|plan| {
+                plan_indexes(plan)
+                    .into_iter()
+                    .map(|pattern| indexes.intern(pattern))
+                    .collect()
+            })
+            .collect();
         Self {
-            fp_id: row.fingerprint_id,
-            ns_id: row.ns_id,
-            plan_id: row.plan_id,
-            op: row.op,
-            is_collscan: row.is_collscan,
-            count: 1,
-            total_duration_ms: row.duration as u64,
-            min_duration_ms: row.duration,
-            max_duration_ms: row.duration,
-            total_docs: row.docs_examined as u64,
-            total_keys: keys_examined as u64,
-            total_returned: row.nreturned as u64,
-            collscan_count: u32::from(row.is_collscan),
-            sample_durations: vec![row.duration],
-            first_query_idx: row.index,
+            engine,
+            groups,
+            indexes,
+            plan_indexes,
         }
     }
 
-    fn record(&mut self, row: &MatchedRow, keys_examined: u32) {
-        self.count += 1;
-        self.total_duration_ms += row.duration as u64;
-        if row.duration < self.min_duration_ms {
-            self.min_duration_ms = row.duration;
-        }
-        if row.duration > self.max_duration_ms {
-            self.max_duration_ms = row.duration;
-        }
-        self.total_docs += row.docs_examined as u64;
-        self.total_keys += keys_examined as u64;
-        self.total_returned += row.nreturned as u64;
-        if row.is_collscan {
-            self.collscan_count += 1;
-        }
-        self.sample_durations.push(row.duration);
+    fn group_of(&self, row: &Row) -> u32 {
+        self.groups[row.shape as usize]
     }
 }
 
-pub(super) struct CollectionAcc {
-    pub(super) ns_id: u16,
-    pub(super) count: u32,
-    pub(super) total_duration_ms: u64,
-    pub(super) max_duration_ms: u32,
-    pub(super) collscan_count: u32,
-    pub(super) total_docs: u64,
-    pub(super) total_returned: u64,
-    pub(super) sample_durations: Vec<u32>,
-}
-
-impl CollectionAcc {
-    fn new(row: &MatchedRow) -> Self {
-        Self {
-            ns_id: row.ns_id,
-            count: 1,
-            total_duration_ms: row.duration as u64,
-            max_duration_ms: row.duration,
-            collscan_count: u32::from(row.is_collscan),
-            total_docs: row.docs_examined as u64,
-            total_returned: row.nreturned as u64,
-            sample_durations: vec![row.duration],
-        }
-    }
-
-    fn record(&mut self, row: &MatchedRow) {
-        self.count += 1;
-        self.total_duration_ms += row.duration as u64;
-        if row.duration > self.max_duration_ms {
-            self.max_duration_ms = row.duration;
-        }
-        if row.is_collscan {
-            self.collscan_count += 1;
-        }
-        self.total_docs += row.docs_examined as u64;
-        self.total_returned += row.nreturned as u64;
-        self.sample_durations.push(row.duration);
-    }
-}
-
-pub(super) struct TimeBucketAcc {
-    pub(super) count: u32,
-    pub(super) collscan_count: u32,
-    pub(super) total_duration_ms: u64,
-    pub(super) max_duration_ms: u32,
-    pub(super) sample_durations: Vec<u32>,
-}
-
-impl TimeBucketAcc {
-    fn new(row: &MatchedRow) -> Self {
-        Self {
-            count: 1,
-            collscan_count: u32::from(row.is_collscan),
-            total_duration_ms: row.duration as u64,
-            max_duration_ms: row.duration,
-            sample_durations: vec![row.duration],
-        }
-    }
-
-    fn record(&mut self, row: &MatchedRow) {
-        self.count += 1;
-        self.total_duration_ms += row.duration as u64;
-        if row.duration > self.max_duration_ms {
-            self.max_duration_ms = row.duration;
-        }
-        if row.is_collscan {
-            self.collscan_count += 1;
-        }
-        self.sample_durations.push(row.duration);
-    }
-}
-
-pub(super) struct UserQueryAcc {
-    pub(super) count: u32,
-    pub(super) collscan_count: u32,
-    pub(super) total_duration_ms: u64,
-    pub(super) min_duration_ms: u32,
-    pub(super) max_duration_ms: u32,
-    pub(super) total_docs: u64,
-    pub(super) total_keys: u64,
-    pub(super) total_returned: u64,
-    pub(super) sample_durations: Vec<u32>,
-    pub(super) ops: HashMap<u8, u32>,
-    pub(super) colls: HashMap<u16, (u32, u64, u32)>,
-}
-
-impl UserQueryAcc {
-    fn new(row: &MatchedRow, keys_examined: u32) -> Self {
-        let mut ops = HashMap::new();
-        ops.insert(row.op, 1);
-        let mut colls = HashMap::new();
-        colls.insert(row.ns_id, (1, row.duration as u64, u32::from(row.is_collscan)));
-        Self {
-            count: 1,
-            collscan_count: u32::from(row.is_collscan),
-            total_duration_ms: row.duration as u64,
-            min_duration_ms: row.duration,
-            max_duration_ms: row.duration,
-            total_docs: row.docs_examined as u64,
-            total_keys: keys_examined as u64,
-            total_returned: row.nreturned as u64,
-            sample_durations: vec![row.duration],
-            ops,
-            colls,
-        }
-    }
-
-    fn record(&mut self, row: &MatchedRow, keys_examined: u32) {
-        self.count += 1;
-        self.total_duration_ms += row.duration as u64;
-        if row.duration > self.max_duration_ms {
-            self.max_duration_ms = row.duration;
-        }
-        if row.duration < self.min_duration_ms {
-            self.min_duration_ms = row.duration;
-        }
-        if row.is_collscan {
-            self.collscan_count += 1;
-        }
-        self.total_docs += row.docs_examined as u64;
-        self.total_keys += keys_examined as u64;
-        self.total_returned += row.nreturned as u64;
-        self.sample_durations.push(row.duration);
-        *self.ops.entry(row.op).or_insert(0) += 1;
-        let coll = self.colls.entry(row.ns_id).or_insert((0, 0, 0));
-        coll.0 += 1;
-        coll.1 += row.duration as u64;
-        if row.is_collscan {
-            coll.2 += 1;
-        }
-    }
-}
-
-/// One row's values, once it has passed every filter.
-#[derive(Clone, Copy)]
-struct MatchedRow {
-    index: usize,
-    duration: u32,
-    ns_id: u16,
+/// Queries of one collection, operation and shape.
+struct ShapeTally {
+    namespace: u32,
     op: u8,
-    plan_id: u16,
-    fingerprint_id: u16,
-    remote_id: u16,
-    user_id: u16,
-    docs_examined: u32,
-    keys_examined: u32,
-    nreturned: u32,
-    is_collscan: bool,
+    group: u32,
+    tally: Tally,
+    /// `(plan, total ms)`, few enough for a linear search.
+    plans: Vec<(u32, u64)>,
 }
 
-/// Filter-independent totals over the matched set.
+impl ShapeTally {
+    fn id(&self) -> String {
+        shape_id(self.namespace, self.op, self.group)
+    }
+
+    /// The plan that took the most time.
+    fn main_plan(&self) -> u32 {
+        self.plans
+            .iter()
+            .max_by_key(|&&(plan, total)| (total, std::cmp::Reverse(plan)))
+            .map_or(NONE, |&(plan, ..)| plan)
+    }
+}
+
+fn shape_id(namespace: u32, op: u8, group: u32) -> String {
+    format!("{namespace}.{op}.{group}")
+}
+
+/// What queries are grouped by. A log has far fewer combinations than queries, so each
+/// query is counted once, and every grouping adds up its combinations.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Cell {
+    namespace: u32,
+    group: u32,
+    plan: u32,
+    host: u32,
+    user: u32,
+    op: u8,
+}
+
+/// The selected rows and their totals.
 #[derive(Default)]
-pub(super) struct QueryTotals {
-    pub(super) docs_examined: u64,
-    pub(super) keys_examined: u64,
-    pub(super) nreturned: u64,
-    pub(super) collscans: u32,
-    pub(super) max_duration: u32,
-    pub(super) sum_duration: u64,
+struct Groups {
+    cells: HashMap<Cell, Tally>,
+    bins: DurationBins,
+    hourly: Timeline,
+    rows: Vec<u32>,
 }
 
-impl QueryTotals {
-    fn record(&mut self, row: &MatchedRow) {
-        self.sum_duration += row.duration as u64;
-        if row.duration > self.max_duration {
-            self.max_duration = row.duration;
+impl Groups {
+    fn record(&mut self, context: &Context, index: usize, row: &Row) {
+        self.rows.push(index as u32);
+        self.bins.add(row.duration_ms);
+        // Lines without a timestamp stay out of the timelines.
+        if row.time_ms > 0 {
+            self.hourly.add(row);
         }
-        if row.is_collscan {
-            self.collscans += 1;
-        }
-        self.docs_examined += row.docs_examined as u64;
-        self.keys_examined += row.keys_examined as u64;
-        self.nreturned += row.nreturned as u64;
-    }
-}
-
-/// Every row that passed the filters, plus the accumulators built from them.
-pub(super) struct Matches {
-    pub(super) pattern_map: HashMap<u64, PatternAcc>,
-    pub(super) collection_map: HashMap<u16, CollectionAcc>,
-    pub(super) time_buckets: [Option<TimeBucketAcc>; 24],
-    pub(super) user_map: HashMap<u16, UserQueryAcc>,
-    pub(super) matched_indices: Vec<usize>,
-    pub(super) percentiles: [u32; 4],
-    pub(super) totals: QueryTotals,
-    all_durations: Vec<u32>,
-}
-
-impl Matches {
-    fn new(count: usize) -> Self {
-        Self {
-            pattern_map: HashMap::new(),
-            collection_map: HashMap::new(),
-            time_buckets: Default::default(),
-            user_map: HashMap::new(),
-            matched_indices: Vec::with_capacity(count),
-            percentiles: [0; 4],
-            totals: QueryTotals::default(),
-            all_durations: Vec::with_capacity(count),
-        }
-    }
-
-    fn record_row(&mut self, engine: &Engine, row: MatchedRow) {
-        self.matched_indices.push(row.index);
-        self.all_durations.push(row.duration);
-        self.totals.record(&row);
-        self.record_pattern(&row);
-        self.record_collection(&row);
-        self.record_hour(engine, &row);
-        self.record_user(engine, &row);
-    }
-
-    fn finish(&mut self) {
-        self.percentiles = calc_percentiles4(&mut self.all_durations);
-    }
-
-    /// Group by `(namespace, op, plan, fingerprint)`; the composite key keeps
-    /// unrelated collections and plans from colliding.
-    fn record_pattern(&mut self, row: &MatchedRow) {
-        let key = ((row.ns_id as u64) << 48)
-            | ((row.op as u64) << 40)
-            | ((row.plan_id as u64) << 24)
-            | (row.fingerprint_id as u64);
-        match self.pattern_map.get_mut(&key) {
-            Some(acc) => acc.record(row, row.keys_examined),
-            None => {
-                self.pattern_map
-                    .insert(key, PatternAcc::new(row, row.keys_examined));
-            }
-        }
-    }
-
-    fn record_collection(&mut self, row: &MatchedRow) {
-        match self.collection_map.get_mut(&row.ns_id) {
-            Some(acc) => acc.record(row),
-            None => {
-                self.collection_map.insert(row.ns_id, CollectionAcc::new(row));
-            }
-        }
-    }
-
-    fn record_hour(&mut self, engine: &Engine, row: &MatchedRow) {
-        let seconds = (engine.timestamps_ms[row.index] / 1000) as i64;
-        let hour = ((((seconds % 86400) + 86400) % 86400) / 3600) as usize;
-        match &mut self.time_buckets[hour] {
-            Some(acc) => acc.record(row),
-            slot => *slot = Some(TimeBucketAcc::new(row)),
-        }
-    }
-
-    fn record_user(&mut self, engine: &Engine, row: &MatchedRow) {
-        let keys_examined = engine.keys_examined[row.index];
-        match self.user_map.get_mut(&row.user_id) {
-            Some(acc) => acc.record(row, keys_examined),
-            None => {
-                self.user_map
-                    .insert(row.user_id, UserQueryAcc::new(row, keys_examined));
-            }
-        }
-    }
-}
-
-/// The per-query filter predicates, resolved once per aggregation.
-#[derive(Default)]
-struct SearchCache {
-    namespaces: Vec<Option<Box<str>>>,
-    fingerprints: Vec<Option<Box<str>>>,
-    plans: Vec<Option<Box<str>>>,
-    remotes: Vec<Option<Box<str>>>,
-    users: Vec<Option<Box<str>>>,
-}
-
-impl SearchCache {
-    fn new(engine: &Engine, enabled: bool) -> Self {
-        if !enabled {
-            return Self::default();
-        }
-        Self {
-            namespaces: vec![None; engine.ns_strings.len()],
-            fingerprints: vec![None; engine.fingerprint_strings.len()],
-            plans: vec![None; engine.plan_strings.len()],
-            remotes: vec![None; engine.remote_strings.len()],
-            users: vec![None; engine.user_strings.len()],
-        }
-    }
-}
-
-#[inline]
-fn search_contains(cache: &mut [Option<Box<str>>], id: u16, value: &str, query: &str) -> bool {
-    let Some(cached) = cache.get_mut(id as usize) else {
-        return value.to_lowercase().contains(query);
-    };
-    cached
-        .get_or_insert_with(|| value.to_lowercase().into_boxed_str())
-        .contains(query)
-}
-
-struct FilterSpec<'a> {
-    min_duration_ms: u32,
-    plan_filter: u8,
-    op_filter: u8,
-    collection: &'a str,
-    target_user_id: Option<u16>,
-    high_scan_ratio_only: bool,
-    search_lower: String,
-    search_cache: SearchCache,
-}
-
-impl<'a> FilterSpec<'a> {
-    fn new(engine: &Engine, filters: &'a FilterParams<'a>) -> Self {
-        let search_lower = filters.search_query.to_lowercase();
-        Self {
-            min_duration_ms: filters.min_duration_ms,
-            plan_filter: filters.plan_filter,
-            op_filter: op_code(filters.op),
-            collection: filters.collection,
-            target_user_id: if filters.user != "all" && !filters.user.is_empty() {
-                engine.user_table.get(filters.user).copied()
-            } else {
-                None
-            },
-            high_scan_ratio_only: filters.high_scan_ratio_only,
-            search_cache: SearchCache::new(engine, !search_lower.is_empty()),
-            search_lower,
-        }
-    }
-
-    /// `Some(row)` when the entry at `index` passes every filter.
-    fn matching_row(&mut self, engine: &Engine, index: usize) -> Option<MatchedRow> {
-        let duration = engine.durations_ms[index];
-        let is_collscan = engine.is_collscan[index];
-        if duration < self.min_duration_ms || !self.plan_allows(is_collscan) {
-            return None;
-        }
-        let op = engine.op_ids[index];
-        if self.op_filter != 0 && op != self.op_filter {
-            return None;
-        }
-        let ns_id = engine.ns_ids[index];
-        let namespace = &engine.ns_strings[ns_id as usize];
-        if self.collection != "all" && namespace != self.collection {
-            return None;
-        }
-        let user_id = engine.user_ids.get(index).copied().unwrap_or(0);
-        if self.target_user_id.is_some_and(|target| user_id != target) {
-            return None;
-        }
-        let docs_examined = engine.docs_examined[index];
-        let nreturned = engine.nreturned[index];
-        if self.high_scan_ratio_only && scan_ratio(docs_examined, nreturned) < 100.0 {
-            return None;
-        }
-        let row = MatchedRow {
-            index,
-            duration,
-            ns_id,
-            op,
-            plan_id: engine.plan_ids[index],
-            fingerprint_id: engine.fingerprint_ids[index],
-            remote_id: engine.remote_ids[index],
-            user_id,
-            docs_examined,
-            keys_examined: engine.keys_examined[index],
-            nreturned,
-            is_collscan,
+        let cell = Cell {
+            namespace: row.namespace,
+            group: context.group_of(row),
+            plan: row.plan,
+            host: row.host,
+            user: context.engine.user_of(row),
+            op: row.op as u8,
         };
-        self.search_allows(engine, &row, namespace).then_some(row)
+        self.cells.entry(cell).or_default().add(row);
     }
 
-    fn plan_allows(&self, is_collscan: bool) -> bool {
-        match self.plan_filter {
-            1 => is_collscan,
-            2 => !is_collscan,
-            _ => true,
-        }
+    fn summary(&self) -> Tally {
+        let mut summary = Tally::default();
+        self.cells.values().for_each(|tally| summary.merge(tally));
+        summary
     }
 
-    /// The free-text search spans namespace, fingerprint, plan, remote, and user.
-    fn search_allows(&mut self, engine: &Engine, row: &MatchedRow, namespace: &str) -> bool {
-        if self.search_lower.is_empty() {
-            return true;
+    /// Totals per `key`.
+    fn by<K: Eq + Hash>(&self, key: impl Fn(&Cell) -> K) -> HashMap<K, Tally> {
+        let mut totals: HashMap<K, Tally> = HashMap::new();
+        for (cell, tally) in &self.cells {
+            totals.entry(key(cell)).or_default().merge(tally);
         }
-        if search_contains(
-            &mut self.search_cache.namespaces,
-            row.ns_id,
-            namespace,
-            &self.search_lower,
-        ) {
-            return true;
+        totals
+    }
+
+    /// Totals per namespace and index.
+    fn indexes(&self, context: &Context) -> HashMap<(u32, u32), Tally> {
+        let mut totals: HashMap<(u32, u32), Tally> = HashMap::new();
+        for (cell, tally) in &self.cells {
+            for &index in &context.plan_indexes[cell.plan as usize] {
+                let total = totals.entry((cell.namespace, index)).or_default();
+                total.merge(tally);
+            }
         }
-        let fingerprint = &engine.fingerprint_strings[row.fingerprint_id as usize];
-        if search_contains(
-            &mut self.search_cache.fingerprints,
-            row.fingerprint_id,
-            fingerprint,
-            &self.search_lower,
-        ) {
-            return true;
+        totals
+    }
+
+    /// Every shape, most time first.
+    fn shapes(&self) -> Vec<ShapeTally> {
+        let mut shapes: HashMap<(u32, u8, u32), ShapeTally> = HashMap::new();
+        for (cell, tally) in &self.cells {
+            let shape = shapes
+                .entry((cell.namespace, cell.op, cell.group))
+                .or_insert_with(|| ShapeTally {
+                    namespace: cell.namespace,
+                    op: cell.op,
+                    group: cell.group,
+                    tally: Tally::default(),
+                    plans: Vec::new(),
+                });
+            shape.tally.merge(tally);
+            match shape.plans.iter_mut().find(|known| known.0 == cell.plan) {
+                Some(known) => known.1 += tally.total_ms,
+                None => shape.plans.push((cell.plan, tally.total_ms)),
+            }
         }
-        let plan = &engine.plan_strings[row.plan_id as usize];
-        if search_contains(
-            &mut self.search_cache.plans,
-            row.plan_id,
-            plan,
-            &self.search_lower,
-        ) {
-            return true;
+        let mut shapes: Vec<ShapeTally> = shapes.into_values().collect();
+        shapes.sort_unstable_by_key(|shape| {
+            (
+                std::cmp::Reverse(shape.tally.total_ms),
+                shape.namespace,
+                shape.op,
+                shape.group,
+            )
+        });
+        shapes
+    }
+
+    /// The `limit` rows that come first by `order`.
+    fn top_rows(&self, engine: &Engine, order: &str, limit: usize) -> Vec<u32> {
+        let rank = |&index: &u32| {
+            let row = &engine.rows[index as usize];
+            let value = match order {
+                "time" => row.time_ms,
+                "docs" => i64::from(row.docs),
+                "read" => i64::from(row.read_kb),
+                "planning" => i64::from(row.planning_ms),
+                _ => i64::from(row.duration_ms),
+            };
+            (std::cmp::Reverse((value, row.duration_ms)), index)
+        };
+        let mut rows = self.rows.clone();
+        if rows.len() > limit {
+            rows.select_nth_unstable_by_key(limit - 1, rank);
+            rows.truncate(limit);
         }
-        let remote = &engine.remote_strings[row.remote_id as usize];
-        if search_contains(
-            &mut self.search_cache.remotes,
-            row.remote_id,
-            remote,
-            &self.search_lower,
-        ) {
-            return true;
-        }
-        let user = engine
-            .user_strings
-            .get(row.user_id as usize)
-            .map(String::as_str)
-            .unwrap_or("");
-        search_contains(
-            &mut self.search_cache.users,
-            row.user_id,
-            user,
-            &self.search_lower,
-        )
+        rows.sort_unstable_by_key(rank);
+        rows
     }
 }
 
-/// Examined-per-returned ratio, floored at one returned row.
-fn scan_ratio(examined: u32, returned: u32) -> f64 {
-    (examined as f64) / ((returned as f64).max(1.0))
+/// An index that would serve queries which now read far more than they return.
+struct Suggestion {
+    namespace: u32,
+    pattern: String,
+    tally: SuggestionTally,
+    /// Ids of the shapes it serves, slowest first.
+    shapes: Vec<String>,
+    /// The plan those queries use now.
+    current_plan: u32,
 }
 
-/// The op code a filter string selects; `0` means every op.
-fn op_code(op: &str) -> u8 {
-    match op {
-        "find" => MongoOp::Find as u8,
-        "aggregate" => MongoOp::Aggregate as u8,
-        "distinct" => MongoOp::Distinct as u8,
-        "getMore" => MongoOp::GetMore as u8,
-        "insert" => MongoOp::Insert as u8,
-        "update" => MongoOp::Update as u8,
-        "delete" => MongoOp::Delete as u8,
-        "findAndModify" => MongoOp::FindAndModify as u8,
-        _ => 0,
+#[derive(Default)]
+struct SuggestionTally {
+    count: u32,
+    total_ms: u64,
+    docs: u64,
+    returned: u64,
+}
+
+/// Shapes examining this many documents per query, and this many per returned one, are
+/// worth an index.
+const WASTEFUL_DOCS: u64 = 1000;
+const WASTEFUL_RATIO: u64 = 100;
+
+/// The key patterns that would serve a shape which now scans, sorts in memory or reads far
+/// more than it returns. Empty when the indexes it uses already cover them.
+fn missing_indexes<'a>(context: &Context<'a>, shape: &ShapeTally) -> Vec<&'a str> {
+    let tally = &shape.tally;
+    let reads_too_much = tally.docs >= WASTEFUL_DOCS * u64::from(tally.count)
+        && tally.docs >= WASTEFUL_RATIO * tally.returned.max(1);
+    if tally.collscans == 0 && tally.sorts == 0 && !reads_too_much {
+        return Vec::new();
     }
+    let used: Vec<Vec<&str>> = shape
+        .plans
+        .iter()
+        .flat_map(|&(plan, ..)| &context.plan_indexes[plan as usize])
+        .map(|&index| pattern_fields(context.indexes.name(index)))
+        .collect();
+    let wanted = &context.engine.shapes[shape.group as usize].shape.indexes;
+    wanted
+        .lines()
+        .filter(|pattern| {
+            let fields = pattern_fields(pattern);
+            !used.iter().any(|index| index.starts_with(&fields))
+        })
+        .collect()
 }
 
-pub fn reaggregate(engine: &Engine, filters: FilterParams) -> String {
-    let matches = collect_matches(engine, &filters);
-    let mut out = String::with_capacity(1024 * 1024);
-    report::write_summary(
-        &mut out,
-        engine,
-        &matches,
-        matches.pattern_map.len(),
-        matches.collection_map.len(),
-    );
-
-    let Matches {
-        pattern_map,
-        collection_map,
-        time_buckets,
-        user_map,
-        matched_indices,
-        ..
-    } = matches;
-
-    report::write_patterns(&mut out, engine, pattern_map);
-    report::write_collections(&mut out, engine, collection_map);
-    report::write_time_buckets(&mut out, time_buckets);
-    report::write_slow_queries(&mut out, engine, matched_indices);
-    diagnostics::write_connections(&mut out, engine);
-    diagnostics::write_errors(&mut out, engine);
-    diagnostics::write_checkpoints(&mut out, engine);
-    diagnostics::write_dates(&mut out, engine);
-    diagnostics::write_operations(&mut out, engine);
-
-    let candidates = diagnostics::candidate_user_ids(engine, &user_map);
-    diagnostics::write_users(&mut out, engine, user_map, &candidates);
-    out.push_str(r#","userNames":["#);
-    diagnostics::write_user_names(&mut out, engine, &candidates);
-    out.push_str("]}");
-    out
-}
-
-/// The filtered scan that every report section is built from.
-fn collect_matches(engine: &Engine, filters: &FilterParams) -> Matches {
-    let mut spec = FilterSpec::new(engine, filters);
-    let mut matches = Matches::new(engine.durations_ms.len());
-    for index in 0..engine.durations_ms.len() {
-        if let Some(row) = spec.matching_row(engine, index) {
-            matches.record_row(engine, row);
+fn suggestions(context: &Context, shapes: &[ShapeTally]) -> Vec<Suggestion> {
+    let mut found: Vec<Suggestion> = Vec::new();
+    // `shapes` come slowest first, which orders each suggestion's shapes too.
+    for shape in shapes {
+        let tally = &shape.tally;
+        for pattern in missing_indexes(context, shape) {
+            let known = found
+                .iter_mut()
+                .find(|known| known.namespace == shape.namespace && known.pattern == pattern);
+            let suggestion = match known {
+                Some(known) => known,
+                None => {
+                    found.push(Suggestion {
+                        namespace: shape.namespace,
+                        pattern: pattern.to_string(),
+                        tally: SuggestionTally::default(),
+                        shapes: Vec::new(),
+                        current_plan: shape.main_plan(),
+                    });
+                    found.last_mut().expect("just pushed")
+                }
+            };
+            suggestion.tally.count += tally.count;
+            suggestion.tally.total_ms += tally.total_ms;
+            suggestion.tally.docs += tally.docs;
+            suggestion.tally.returned += tally.returned;
+            suggestion.shapes.push(shape.id());
         }
     }
-    matches.finish();
-    matches
+    fold_prefixes(&mut found);
+    found.sort_by(|left, right| {
+        right
+            .tally
+            .total_ms
+            .cmp(&left.tally.total_ms)
+            .then_with(|| left.pattern.cmp(&right.pattern))
+    });
+    found
+}
+
+/// An index also serves queries on its leading fields, so a suggestion that is the start of
+/// a longer one for the same collection is folded into it.
+fn fold_prefixes(found: &mut Vec<Suggestion>) {
+    let mut index = 0;
+    while index < found.len() {
+        let start = found[index].pattern.trim_end_matches(" }").to_string() + ", ";
+        let namespace = found[index].namespace;
+        let longer = found
+            .iter()
+            .position(|other| other.namespace == namespace && other.pattern.starts_with(&start));
+        let Some(longer) = longer else {
+            index += 1;
+            continue;
+        };
+        let shorter = found.remove(index);
+        let longer = if longer > index { longer - 1 } else { longer };
+        let target = &mut found[longer];
+        target.tally.count += shorter.tally.count;
+        target.tally.total_ms += shorter.tally.total_ms;
+        target.tally.docs += shorter.tally.docs;
+        target.tally.returned += shorter.tally.returned;
+        target.shapes.extend(shorter.shapes);
+    }
+}
+
+/// The dashboard's data for the queries that pass `filters`.
+pub fn reaggregate(engine: &Engine, filters: &Filters) -> String {
+    let context = Context::new(engine);
+    let selection = Selection::new(&context, filters);
+    let mut groups = Groups::default();
+    let mut issues = filter::IssueTotals::default();
+    for (index, row) in engine.rows.iter().enumerate() {
+        if !selection.matches(engine, row) {
+            continue;
+        }
+        let found = filter::issues_of(engine, row);
+        issues.add(row, found);
+        if selection.issue_allows(found) {
+            groups.record(&context, index, row);
+        }
+    }
+    report::write_report(&context, &selection, groups, &issues, filters.order)
+}
+
+/// One shape, collection, client, user or index within the current filters; `null` when
+/// nothing matches.
+pub fn detail(engine: &Engine, filters: &Filters, kind: &str, key: &str) -> String {
+    let context = Context::new(engine);
+    let Some(focus) = Focus::parse(&context, kind, key) else {
+        return "null".into();
+    };
+    let selection = Selection::new(&context, filters);
+    let mut groups = Groups::default();
+    for (index, row) in engine.rows.iter().enumerate() {
+        if focus.covers(&context, row)
+            && selection.matches(engine, row)
+            && selection.issue_allows(filter::issues_of(engine, row))
+        {
+            groups.record(&context, index, row);
+        }
+    }
+    let activities: Option<Vec<_>> = match focus {
+        Focus::User(user) => Some(
+            users::activities(engine, &selection)
+                .filter(|(_, activity)| engine.actor_of(activity) == user)
+                .collect(),
+        ),
+        _ => None,
+    };
+    if groups.rows.is_empty() && activities.as_ref().is_none_or(Vec::is_empty) {
+        return "null".into();
+    }
+    report::write_detail(&context, groups, activities.as_deref())
+}
+
+/// The log line of a query or event: `{"exact":…,"line":…}`, or `null`.
+///
+/// Only the slowest queries keep their line; for any other one this is the slowest query of
+/// the same shape, with `exact` false.
+pub fn log_line(engine: &Engine, kind: &str, index: u32) -> String {
+    let line = match kind {
+        "event" => engine
+            .events
+            .get(index as usize)
+            .map(|event| (true, &event.sample[..])),
+        _ => query_line(engine, index),
+    };
+    let Some((exact, line)) = line else {
+        return "null".into();
+    };
+    let mut json = write::Json::with_capacity(line.len() + 64);
+    json.object(|json| {
+        json.key("exact").number(exact);
+        json.key("line").string(&String::from_utf8_lossy(line));
+    });
+    json.finish()
+}
+
+fn query_line(engine: &Engine, index: u32) -> Option<(bool, &[u8])> {
+    if let Some(line) = engine.samples.lines.get(&index) {
+        return Some((true, line));
+    }
+    let wanted = engine.rows.get(index as usize)?;
+    let text = |row: &Row| &engine.shapes[row.shape as usize].shape.text;
+    engine
+        .samples
+        .lines
+        .iter()
+        .map(|(&index, line)| (&engine.rows[index as usize], line))
+        .filter(|(row, _)| row.namespace == wanted.namespace && text(row) == text(wanted))
+        .max_by_key(|(row, _)| (row.duration_ms, std::cmp::Reverse(row.time_ms)))
+        .map(|(_, line)| (false, &line[..]))
 }

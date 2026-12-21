@@ -1,13 +1,13 @@
 //! PM2 log analyzer Wasm core: parse bytes → columnar store → filter reagg.
 
-pub use relhist::RelHist;
+pub use relhist::{EndpointHist, RelHist};
 pub use normalize::{NormalizeMode, normalize_into};
-pub use relhist::relhist_key;
+pub use relhist::{LATENCY_BINS, LATENCY_BIN_EDGES_MS, latency_bin_of_key, relhist_key};
 pub use store::{
     decode_pm2_partial, encode_cron_vec, encode_daily_vec, encode_dates_vec, encode_hourly_vec,
     encode_unmatched_vec, merge_decoded_partials, merge_pm2_columns, merge_pm2_partials,
     merge_two_decoded, CronEv,
-    DailyAcc, DecodedEndpoint, DecodedPartial, DecodedSummary, Engine, HourlyAcc,
+    DailyAcc, DecodedEndpoint, DecodedPartial, DecodedSummary, Engine, HourCell, HourlyAcc, TimelineBucket,
 };
 
 mod normalize;
@@ -15,11 +15,11 @@ mod parse;
 mod relhist;
 mod store;
 
-#[cfg(feature = "wasm-bindings")]
+#[cfg(all(feature = "wasm-bindings", target_arch = "wasm32"))]
 use wasm_bindgen::prelude::*;
 
 /// Merge shard PM2P partials into browser API columns; see [`store::merge_pm2_columns`].
-#[cfg(feature = "wasm-bindings")]
+#[cfg(all(feature = "wasm-bindings", target_arch = "wasm32"))]
 #[wasm_bindgen(js_name = merge_pm2_columns)]
 pub fn merge_pm2_columns_wasm(
     wires: &[u8],
@@ -33,7 +33,7 @@ pub fn merge_pm2_columns_wasm(
 
 /// Opaque engine handle for JS.
 #[cfg(feature = "wasm-bindings")]
-#[wasm_bindgen]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct Pm2Engine {
     inner: Engine,
 }
@@ -55,12 +55,41 @@ impl Pm2Engine {
         self.inner
             .reaggregate_decoded(normalize_mode, status_family, min_ms, date_filter, need_summary)
     }
+
+    /// See [`Engine::begin_lines`].
+    pub fn begin_lines(&mut self, bytes: usize) {
+        self.inner.begin_lines(bytes);
+    }
+
+    /// See [`Engine::parse_lines`].
+    pub fn parse_lines(&mut self, lines: &[u8]) -> (Vec<CronEv>, Vec<Vec<u8>>) {
+        self.inner.parse_lines(lines)
+    }
+
+    /// See [`Engine::set_ordered`].
+    pub fn set_ordered(&mut self, cron_events: Vec<CronEv>, unmatched_sample: Vec<Vec<u8>>) {
+        self.inner.set_ordered(cron_events, unmatched_sample);
+    }
+
+    /// See [`Engine::endpoint_timeline`].
+    pub fn endpoint_timeline_buckets(
+        &mut self,
+        normalize_mode: u8,
+        status_family: u8,
+        min_ms: f32,
+        date_filter: &[u8],
+        method: u8,
+        path: &[u8],
+    ) -> Vec<TimelineBucket> {
+        self.inner
+            .endpoint_timeline(normalize_mode, status_family, min_ms, date_filter, method, path)
+    }
 }
 
 #[cfg(feature = "wasm-bindings")]
-#[wasm_bindgen]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 impl Pm2Engine {
-    #[wasm_bindgen(constructor)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
     pub fn new() -> Pm2Engine {
         Pm2Engine {
             inner: Engine::new(),
@@ -161,6 +190,26 @@ impl Pm2Engine {
     ) -> Vec<u8> {
         self.inner
             .reaggregate(normalize_mode, status_family, min_ms, date_filter, need_summary)
+    }
+
+    /// One endpoint's filtered hits by date and hour; see [`store::encode_timeline`].
+    pub fn endpoint_timeline(
+        &mut self,
+        normalize_mode: u8,
+        status_family: u8,
+        min_ms: f32,
+        date_filter: &[u8],
+        method: u8,
+        path: &[u8],
+    ) -> Vec<u8> {
+        store::encode_timeline(&self.inner.endpoint_timeline(
+            normalize_mode,
+            status_family,
+            min_ms,
+            date_filter,
+            method,
+            path,
+        ))
     }
 
     pub fn path_bytes(&self, path_id: u32) -> Option<Vec<u8>> {

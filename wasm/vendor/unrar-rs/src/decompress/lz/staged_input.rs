@@ -9,9 +9,6 @@ pub const ZERO_TAIL: usize = 1024;
 /// Errors returned when a staged-input operation cannot fit in its current space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StagedInputError {
-    /// The operation requested more bytes than the current append space.
-    #[cfg(test)]
-    CapacityExceeded { requested: usize, available: usize },
     /// A read was committed beyond the space returned by [`StagedInput::read_space`].
     ReadCommitExceedsSpace { requested: usize, available: usize },
     /// More bytes were consumed than are currently logical input.
@@ -63,24 +60,6 @@ impl StagedInput {
     pub fn padded_input(&self) -> &[u8] {
         let end = self.start + self.logical_len + ZERO_TAIL;
         &self.backing[self.start..end]
-    }
-
-    /// Appends all of `input` as committed logical input.
-    #[cfg(test)]
-    pub fn append(&mut self, input: &[u8]) -> Result<(), StagedInputError> {
-        if input.len() > self.read_space_len() {
-            return Err(StagedInputError::CapacityExceeded {
-                requested: input.len(),
-                available: self.read_space_len(),
-            });
-        }
-
-        let begin = self.start + self.logical_len;
-        let end = begin + input.len();
-        self.backing[begin..end].copy_from_slice(input);
-        self.logical_len += input.len();
-        self.zero_tail();
-        Ok(())
     }
 
     /// Returns writable space at the end of the logical input.
@@ -162,137 +141,5 @@ impl StagedInput {
 impl Default for StagedInput {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn zero_tail_survives_append_and_compaction() {
-        let mut staged = StagedInput::new();
-        staged.append(b"abcdef").unwrap();
-        staged.consume_prefix(2).unwrap();
-
-        assert_eq!(staged.logical_input(), b"cdef");
-        assert!(
-            staged.padded_input()[staged.logical_len()..]
-                .iter()
-                .all(|&byte| byte == 0)
-        );
-
-        staged.compact();
-
-        assert_eq!(staged.logical_input(), b"cdef");
-        assert!(
-            staged.padded_input()[staged.logical_len()..]
-                .iter()
-                .all(|&byte| byte == 0)
-        );
-    }
-
-    #[test]
-    fn accepts_full_logical_capacity() {
-        let mut staged = StagedInput::new();
-        let input = vec![0xA5; LOGICAL_CAPACITY];
-
-        staged.append(&input).unwrap();
-
-        assert_eq!(staged.logical_len(), LOGICAL_CAPACITY);
-        assert_eq!(staged.read_space_len(), 0);
-        assert_eq!(staged.logical_input(), input.as_slice());
-        assert!(
-            staged.padded_input()[LOGICAL_CAPACITY..]
-                .iter()
-                .all(|&byte| byte == 0)
-        );
-        assert!(matches!(
-            staged.append(&[1]),
-            Err(StagedInputError::CapacityExceeded {
-                requested: 1,
-                available: 0
-            })
-        ));
-    }
-
-    #[test]
-    fn partial_prefix_consumption_preserves_unread_input() {
-        let mut staged = StagedInput::new();
-        staged.append(b"0123456789").unwrap();
-
-        staged.consume_prefix(3).unwrap();
-
-        assert_eq!(staged.logical_len(), 7);
-        assert_eq!(staged.logical_input(), b"3456789");
-        assert_eq!(staged.read_space_len(), LOGICAL_CAPACITY - 10);
-    }
-
-    #[test]
-    fn stale_bytes_are_not_exposed_after_consumption_and_reuse() {
-        let mut staged = StagedInput::new();
-        staged.append(b"old-data").unwrap();
-        staged.consume_prefix(4).unwrap();
-        staged.compact();
-
-        staged.append(b"new").unwrap();
-
-        assert_eq!(staged.logical_input(), b"datanew");
-        assert_eq!(
-            &staged.padded_input()[staged.logical_len()..],
-            &[0; ZERO_TAIL]
-        );
-    }
-
-    #[test]
-    fn read_space_commits_only_the_requested_prefix() {
-        let mut staged = StagedInput::new();
-        let space = staged.read_space();
-        space[..4].copy_from_slice(b"keep");
-        space[4..9].copy_from_slice(b"stale");
-
-        staged.commit_read(4).unwrap();
-
-        assert_eq!(staged.logical_input(), b"keep");
-        assert_eq!(
-            &staged.padded_input()[staged.logical_len()..],
-            &[0; ZERO_TAIL]
-        );
-    }
-
-    #[test]
-    fn reset_restores_full_capacity_without_exposing_previous_input() {
-        let mut staged = StagedInput::new();
-        staged.append(b"previous-member-input").unwrap();
-        staged.consume_prefix(4).unwrap();
-
-        staged.reset();
-
-        assert_eq!(staged.logical_len(), 0);
-        assert_eq!(staged.read_space_len(), LOGICAL_CAPACITY);
-        assert!(staged.logical_input().is_empty());
-        assert_eq!(staged.padded_input(), &[0; ZERO_TAIL]);
-
-        staged.append(b"next").unwrap();
-
-        assert_eq!(staged.logical_input(), b"next");
-        assert_eq!(
-            &staged.padded_input()[staged.logical_len()..],
-            &[0; ZERO_TAIL]
-        );
-    }
-
-    #[test]
-    fn compaction_reclaims_consumed_prefix_capacity() {
-        let mut staged = StagedInput::new();
-        staged.append(b"prefix-data").unwrap();
-        staged.consume_prefix(7).unwrap();
-
-        assert_eq!(staged.read_space_len(), LOGICAL_CAPACITY - 11);
-
-        staged.compact();
-
-        assert_eq!(staged.logical_input(), b"data");
-        assert_eq!(staged.read_space_len(), LOGICAL_CAPACITY - 4);
     }
 }

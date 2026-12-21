@@ -1,12 +1,15 @@
 import type { AggregatedEndpoint, DaySummary, HourlyBucket } from "../parser";
-import { formatDate, formatMs, formatNum } from "./format";
+import { formatHour } from "./dateTime";
+import { formatCountAxisTick, formatDate, formatMs, formatNum } from "./format";
+import { latencyDistribution } from "./latencyBins";
 import { PALETTE } from "./palette";
+import { nextTask } from "./xlsx";
 
 export type ChartImageResults = {
-  timeVsLatency?: string | undefined;
-  hourlyVolume?: string | undefined;
-  distribution?: string | undefined;
-  dailyTrend?: string | undefined;
+  timeVsLatency?: ImageBitmap | undefined;
+  hourlyVolume?: ImageBitmap | undefined;
+  distribution?: ImageBitmap | undefined;
+  dailyTrend?: ImageBitmap | undefined;
 };
 
 export type ChartTheme = "light" | "dark";
@@ -170,43 +173,7 @@ function drawRoundedBar(
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
-function latencyClassify(ms: number): number {
-  if (ms < 50) return 0;
-  if (ms < 100) return 1;
-  if (ms < 300) return 2;
-  if (ms < 500) return 3;
-  if (ms < 1000) return 4;
-  if (ms < 3000) return 5;
-  return 6;
-}
-
-function createLatencyBuckets() {
-  return [
-    { label: "<50ms", count: 0, fill: PALETTE.distribution[0] },
-    { label: "50-100ms", count: 0, fill: PALETTE.distribution[1] },
-    { label: "100-300ms", count: 0, fill: PALETTE.distribution[2] },
-    { label: "300-500ms", count: 0, fill: PALETTE.distribution[3] },
-    { label: "500ms-1s", count: 0, fill: PALETTE.distribution[4] },
-    { label: "1s-3s", count: 0, fill: PALETTE.distribution[5] },
-    { label: ">3s", count: 0, fill: PALETTE.distribution[6] },
-  ];
-}
-
-function fillLatencyBuckets(buckets: { count: number }[], rows: AggregatedEndpoint[]): void {
-  for (const r of rows) {
-    if (r.count <= 0) continue;
-    const c50 = Math.round(r.count * 0.5);
-    const c90 = Math.round(r.count * 0.4);
-    const c95 = Math.round(r.count * 0.05);
-    const c99 = Math.round(r.count * 0.04);
-    const cMax = Math.max(0, r.count - c50 - c90 - c95 - c99);
-    buckets[latencyClassify(r.p50Ms)]!.count += c50;
-    buckets[latencyClassify((r.p50Ms + r.p90Ms) / 2)]!.count += c90;
-    buckets[latencyClassify((r.p90Ms + r.p95Ms) / 2)]!.count += c95;
-    buckets[latencyClassify((r.p95Ms + r.p99Ms) / 2)]!.count += c99;
-    buckets[latencyClassify(r.maxMs)]!.count += cMax;
-  }
-}
+const countTick = (top: number) => (value: number) => formatCountAxisTick(value, top);
 
 function maxLatencyMs(stats: HourlyBucket[]): number {
   if (!stats.length) return 100;
@@ -277,8 +244,8 @@ function drawTimeVsLatencyLegend(ctx: CanvasRenderingContext2D, isDark: boolean)
 export function renderTimeVsLatencyChart(
   hourlyStats: HourlyBucket[],
   theme: ChartTheme = "light",
-): string {
-  if (!hourlyStats.length) return "";
+): Promise<ImageBitmap> | undefined {
+  if (!hourlyStats.length) return undefined;
   const maxMs = maxLatencyMs(hourlyStats);
   const chart = initChart(
     600,
@@ -287,18 +254,18 @@ export function renderTimeVsLatencyChart(
     { top: 52, right: 24, bottom: 48, left: 68 },
     maxMs,
     formatMs,
-    hourlyStats.map((h) => h.label),
+    hourlyStats.map((h) => formatHour(h.hour * 3_600_000)),
     undefined,
     undefined,
     false,
     theme,
   );
-  if (!chart) return "";
+  if (!chart) return undefined;
   const { canvas, ctx, graphHeight, getX, getY, isDark } = chart;
   const count = hourlyStats.length;
   drawTimeVsLatencySeries(ctx, hourlyStats, getX, getY, count, 52, 52 + graphHeight, isDark);
   drawTimeVsLatencyLegend(ctx, isDark);
-  return canvas.toDataURL("image/png");
+  return createImageBitmap(canvas);
 }
 
 function drawHourlyBars(
@@ -364,8 +331,8 @@ function drawHourlyVolumeLegend(ctx: CanvasRenderingContext2D, isDark: boolean) 
 export function renderHourlyVolumeChart(
   hourlyStats: HourlyBucket[],
   theme: ChartTheme = "light",
-): string {
-  if (!hourlyStats.length) return "";
+): Promise<ImageBitmap> | undefined {
+  if (!hourlyStats.length) return undefined;
   const maxCount = Math.ceil(Math.max(...hourlyStats.map((h) => h.count)) * 1.15) || 10;
   const maxError = Math.ceil(Math.max(...hourlyStats.map((h) => h.errorCount)) * 1.2) || 5;
   const chart = initChart(
@@ -374,19 +341,19 @@ export function renderHourlyVolumeChart(
     "Hourly Request Volume & Errors",
     { top: 52, right: 65, bottom: 48, left: 65 },
     maxCount,
-    formatNum,
-    hourlyStats.map((h) => h.label),
-    formatNum,
+    countTick(maxCount),
+    hourlyStats.map((h) => formatHour(h.hour * 3_600_000)),
+    countTick(maxError),
     maxError,
     true,
     theme,
   );
-  if (!chart) return "";
+  if (!chart) return undefined;
   const { canvas, ctx, graphHeight, getX, isDark } = chart;
   drawHourlyBars(ctx, hourlyStats, getX, hourlyStats.length, graphHeight, maxCount, isDark);
   drawHourlyErrorLine(ctx, hourlyStats, getX, hourlyStats.length, graphHeight, maxError, isDark);
   drawHourlyVolumeLegend(ctx, isDark);
-  return canvas.toDataURL("image/png");
+  return createImageBitmap(canvas);
 }
 
 function drawDailyBars(
@@ -452,8 +419,8 @@ function drawDailyTrendLegend(ctx: CanvasRenderingContext2D, isDark: boolean) {
 export function renderDailyTrendChart(
   dailyStats: DaySummary[],
   theme: ChartTheme = "light",
-): string {
-  if (!dailyStats.length) return "";
+): Promise<ImageBitmap> | undefined {
+  if (!dailyStats.length) return undefined;
   const maxCount = Math.ceil(Math.max(...dailyStats.map((d) => d.count)) * 1.15) || 10;
   const maxP95 = Math.ceil(Math.max(...dailyStats.map((d) => d.p95Ms)) * 1.2) || 100;
   const chart = initChart(
@@ -462,19 +429,19 @@ export function renderDailyTrendChart(
     "Daily Trend: Requests & Latency",
     { top: 52, right: 65, bottom: 48, left: 65 },
     maxCount,
-    formatNum,
+    countTick(maxCount),
     dailyStats.map((d) => formatDate(d.date)),
     formatMs,
     maxP95,
     true,
     theme,
   );
-  if (!chart) return "";
+  if (!chart) return undefined;
   const { canvas, ctx, graphHeight, getX, isDark } = chart;
   drawDailyBars(ctx, dailyStats, getX, dailyStats.length, graphHeight, maxCount, isDark);
   drawDailyP95Line(ctx, dailyStats, getX, dailyStats.length, graphHeight, maxP95, isDark);
   drawDailyTrendLegend(ctx, isDark);
-  return canvas.toDataURL("image/png");
+  return createImageBitmap(canvas);
 }
 
 function drawDistributionBars(
@@ -510,9 +477,11 @@ function drawDistributionBars(
 export function renderDistributionChart(
   rows: AggregatedEndpoint[],
   theme: ChartTheme = "light",
-): string {
-  const buckets = createLatencyBuckets();
-  fillLatencyBuckets(buckets, rows);
+): Promise<ImageBitmap> | undefined {
+  const buckets = latencyDistribution(rows).map((range, i) => ({
+    ...range,
+    fill: PALETTE.distribution[i]!,
+  }));
   const maxCount = Math.ceil(Math.max(...buckets.map((b) => b.count)) * 1.15) || 10;
   const chart = initChart(
     600,
@@ -520,17 +489,17 @@ export function renderDistributionChart(
     "Latency Distribution Breakdown",
     { top: 52, right: 24, bottom: 48, left: 68 },
     maxCount,
-    formatNum,
+    countTick(maxCount),
     buckets.map((b) => b.label),
     undefined,
     undefined,
     true,
     theme,
   );
-  if (!chart) return "";
+  if (!chart) return undefined;
   const { canvas, ctx, graphHeight, getX, isDark } = chart;
   drawDistributionBars(ctx, buckets, getX, buckets.length, graphHeight, maxCount, isDark);
-  return canvas.toDataURL("image/png");
+  return createImageBitmap(canvas);
 }
 
 export async function generateAllChartImages(
@@ -539,11 +508,16 @@ export async function generateAllChartImages(
   dailyStats: DaySummary[] = [],
   theme: ChartTheme = "light",
 ): Promise<ChartImageResults> {
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  return {
-    timeVsLatency: renderTimeVsLatencyChart(hourlyStats, theme),
-    hourlyVolume: renderHourlyVolumeChart(hourlyStats, theme),
-    distribution: renderDistributionChart(rows, theme),
-    dailyTrend: dailyStats.length > 1 ? renderDailyTrendChart(dailyStats, theme) : undefined,
-  };
+  // One task each, so the page and starting workers get a turn in between, and the one that
+  // reads every endpoint last.
+  await nextTask();
+  const timeVsLatency = await renderTimeVsLatencyChart(hourlyStats, theme);
+  await nextTask();
+  const hourlyVolume = await renderHourlyVolumeChart(hourlyStats, theme);
+  await nextTask();
+  const dailyTrend =
+    dailyStats.length > 1 ? await renderDailyTrendChart(dailyStats, theme) : undefined;
+  await nextTask();
+  const distribution = await renderDistributionChart(rows, theme);
+  return { timeVsLatency, hourlyVolume, distribution, dailyTrend };
 }

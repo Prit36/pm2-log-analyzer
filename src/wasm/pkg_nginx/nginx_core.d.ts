@@ -4,7 +4,7 @@
 export class NginxAggregator {
     free(): void;
     [Symbol.dispose](): void;
-    add_partial(bytes: Uint8Array): void;
+    add_partial(bytes: Uint8Array | number[]): void;
     finish(filters_json: string): string;
     constructor();
 }
@@ -39,9 +39,9 @@ export interface InitOutput {
     readonly nginxengine_partial: (a: number, b: number, c: number) => [number, number, number, number];
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
+    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __externref_table_dealloc: (a: number) => void;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
-    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_start: () => void;
 }
 

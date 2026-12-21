@@ -9,10 +9,16 @@ license = "MIT"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-wasm-bindgen = "=0.2.126"
-hashbrown = "0.17"
+hashbrown = { version = "0.17", default-features = false, features = [
+  "default-hasher",
+  "inline-more",
+] }
 rapidhash = "4"
 memchr = "2.8"
+simd-core = { path = "../simd-core" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.130"
 
 [profile.release]
 opt-level = 3

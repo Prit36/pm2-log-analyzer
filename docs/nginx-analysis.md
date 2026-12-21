@@ -1,6 +1,6 @@
 # Nginx access analysis
 
-The Nginx tab runs the same Rust core in browser Wasm and the Tauri desktop application. It accepts standard combined access logs, including rotated files and entries inside the existing supported archive formats. Custom `log_format` layouts and Nginx error logs are outside this version.
+The Nginx tab runs the same Rust core in browser Wasm and the desktop application. It accepts standard combined access logs, including rotated files and entries inside the existing supported archive formats. Custom `log_format` layouts and Nginx error logs are outside this version.
 
 ## Formats and metrics
 
@@ -17,21 +17,23 @@ All HTTP methods are counted. The errors metric includes 4xx and 5xx responses. 
 
 Path normalization matches PM2's existing Exact / Strip query / Collapse IDs modes. Filters affect every report aggregate. A positive minimum-duration threshold excludes requests lacking the selected metric; the default zero threshold retains untimed requests. Percentiles use nearest-rank selection over logarithmic buckets with approximately 1% relative accuracy, including valid zero measurements. With two measured times of 0 and 845 ms, p95 selects the positive sample's bucket rather than zero.
 
-Endpoint results are sorted globally before Top N is applied. The overview's "Slowest endpoints" (p95 of the selected timing, endpoints with timed requests) and "Most errors" lists are ranked over all endpoint groups in the core, independent of the table sort and Top N. Clients, referrers, and user agents show the exact top 100 by requests, plus total distinct counts. Their logged values are retained without user-agent classification or referrer rewriting. Spreadsheet export includes the displayed report, both timing metrics, coverage, and filter metadata; it does not export every raw request.
+Endpoint results are sorted globally before Top N is applied. Error groups (one status of one endpoint) are ranked in the core over all endpoints, independent of the table sort and Top N. Clients, referring sites, referrers, and user agents show the exact top 100 by the chosen column, plus total distinct counts. Spreadsheet export includes every matching endpoint, the error groups, the top 100 sources by requests, both timing metrics, coverage, and filter metadata; it does not export every raw request.
 
 ## Dashboard and client search
 
-The Endpoints tab opens with the endpoint table. Standard logs without timings show only request count, error rate, bandwidth, and unique clients; unavailable latency KPIs, columns, sorting presets, and empty timing cards are hidden. Request volume and the core-ranked error endpoints sit alongside the table on wide screens. Detailed status codes, bandwidth, and available latency charts/profile live in Traffic. Clients, referrers, and user agents remain accessible in their own tabs.
+Six views share one KPI card and filter bar: Endpoints, Errors, Traffic, Clients, Referrers and User agents. Logs without timings hide every latency figure, column and card. Time is counted in 5-minute slots; charts offer 5 minutes, hours or days depending on the log's length.
 
-Search matches endpoint paths or logged client addresses, case-insensitively. An IP address or `ip:217.165.49.189` selects a client; `217.165.49.189 /api/admin` combines that client with path search. Clicking a client switches to its endpoint report while retaining the path search and other filters. IP filtering applies to every aggregate, including KPIs, traffic, rankings, and export. Ordinary IP search uses substring matching; use `ip:` for exact addresses.
+Any row opens a drawer with that endpoint, error, client, site, page or user agent: its timeline, status codes, latency, the top endpoints, clients, referrers and user agents, and up to 50 single requests. Rows inside the drawer open further, and Filter narrows the whole dashboard to what is open. The drawer runs the same query as the dashboard with a `focus` filter, so every number follows the current filters.
+
+Search matches endpoint paths or logged client addresses, case-insensitively. An IP address or `ip:217.165.49.189` selects a client; `217.165.49.189 /api/admin` combines that client with path search. IP filtering applies to every aggregate, including KPIs, traffic, rankings, and export. Ordinary IP search uses substring matching; use `ip:` for exact addresses.
 
 The Clients tab looks up country and network (ASN / organization) for the public client IPs it lists through the free [country.is](https://country.is/) API (MaxMind GeoLite2 data, no key, commercial use allowed, 100 IPs per request). Lookups start only when the Clients tab opens and are cached in memory for the session; private and reserved addresses are classified locally and never sent. Only client IPs are sent, never other log contents. Countries are approximate network locations, not proof of a client's physical location. Failed or rate-limited lookups show a retry action; the spreadsheet export includes locations already resolved and never starts new lookups.
 
-Status filters accept a family, `Errors` (4xx + 5xx), or an exact code chosen from the Traffic status card. Active filters appear as removable chips with the matching request share. Clicking an endpoint path filters every report to it. Clients, Referrers, and User agents use sortable, searchable tables with summary panels (countries and networks; referring sites; client type, browser, and OS) that narrow the table; summary panels aggregate the core's top-100 rows and state their request coverage.
+Status filters accept a family or an exact code. Active filters appear as removable chips. Clients group by address, country or network, referrers by site or page, and user agents by browser, system or type; groups built from the core's top 100 rows state their request coverage, while sites are counted over all requests.
 
 ## Execution and memory
 
-- Rust retains compact request rows and interned strings; React receives aggregated reports.
+- Rust retains compact request rows and interned strings; the UI receives aggregated reports.
 - Browser input is split on newline boundaries across at most four persistent workers. Each uses a reusable ingest window of at most 32 MiB, with each file boundary flushed independently.
 - Extracted archive buffers transfer directly to the parser; they are not retained as placeholder files for later reparsing.
 - Partial reports use a binary wire format with quantile buckets and full group counts. Global merging precedes any top-list truncation.
@@ -42,7 +44,7 @@ Status filters accept a family, `Errors` (4xx + 5xx), or an exact code chosen fr
 
 Measured on the local Windows system on 2026-10-19 with a generated 166.4 MiB log containing 1,048,576 requests, 128 normalized endpoint groups, 256 clients, and 32 user agents. Both request and upstream timings are present on approximately 80% of requests. Three runs used the real production browser app and the release Tauri app.
 
-| Metric | Browser Wasm | Native Tauri |
+| Metric | Browser Wasm | Native Desktop |
 |---|---:|---:|
 | Upload to painted KPIs | 405–482 ms | 115–141 ms |
 | Parse and aggregate | 356–440 ms | 95–103 ms |
@@ -60,7 +62,7 @@ pnpm wasm:build
 pnpm lint
 pnpm build
 pnpm bench:nginx /path/to/access.log --runs 3 --skip-build
-pnpm tauri build --no-bundle
+pnpm build:exe
 pnpm bench:native:nginx /path/to/access.log --runs 3
 # Mixed PM2/Mongo/Nginx archive, with peak working-set sampling:
 pnpm bench:batch /path/to/mixed.zip --expect all --no-history

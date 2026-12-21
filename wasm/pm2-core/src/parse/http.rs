@@ -2,9 +2,10 @@
 //! `ms METHOD path`.
 
 use super::scan::{
-    is_digit, only_space_ansi_left, parse_float, read_token, skip_space_ansi, skip_timestamp,
+    decimal, is_digit, only_space_ansi_left, parse_float, read_token, skip_space_ansi,
 };
 use super::{LineKind, Method};
+use simd_core::{Template, leading_digits};
 
 #[inline(always)]
 fn parse_method(buf: &[u8], mut index: usize, end: usize) -> Option<(Method, usize)> {
@@ -16,8 +17,7 @@ fn parse_method(buf: &[u8], mut index: usize, end: usize) -> Option<(Method, usi
     if let Some(hit) = match_method_with_space(buf, index, end) {
         return Some(hit);
     }
-    let (method, length) = match_bare_method(buf, index, end)?;
-    let after = index + length;
+    let (method, after) = match_bare_method(buf, index, end)?;
     if after < end {
         let next = buf[after];
         if next != b' ' && next != b'\t' && next != 0x1b {
@@ -75,53 +75,101 @@ fn match_bare_method(buf: &[u8], index: usize, end: usize) -> Option<(Method, us
     }
 }
 
-#[inline]
+#[inline(always)]
 pub(super) fn try_http_a(
     buf: &[u8],
-    start: usize,
+    body: usize,
     end: usize,
-    timestamp_body_start: &mut Option<usize>,
+    stamp: Option<usize>,
 ) -> Option<LineKind> {
-    let index = skip_space_ansi(buf, start, end);
-    let (index, hour, date) = parse_timestamp_prefix(buf, index, end, timestamp_body_start);
-    let (method, after_method) = parse_method(buf, index, end)?;
-    let (path_start, path_end, path_end_index) = read_token(buf, after_method, end)?;
-    let after_path = skip_space_ansi(buf, path_end_index, end);
-    let (status, after_status) = parse_status(buf, after_path, end)?;
-    let (duration, after_duration) = parse_duration_and_separator(buf, after_status, end)?;
-    let after_length = skip_response_length(buf, after_duration, end)?;
-    if !only_space_ansi_left(buf, after_length, end) {
-        return None;
-    }
+    let (method, after_method) = parse_method(buf, body, end)?;
+    let (path_start, path_end) = read_token(buf, after_method, end)?;
+    let (status, duration_ms) = match read_dev_tail(buf, path_end, end) {
+        Some(tail) => tail,
+        None => read_tail(buf, path_end, end)?,
+    };
     Some(LineKind::Http {
         method,
         path_start,
         path_end,
         status,
-        duration_ms: duration,
-        hour,
-        date,
+        duration_ms,
+        stamp,
     })
 }
 
-/// Body start plus hour/date of an optional leading `YYYY-MM-DD[T ]HH:MM:SS:`.
-fn parse_timestamp_prefix(
-    buf: &[u8],
-    index: usize,
-    end: usize,
-    timestamp_body_start: &mut Option<usize>,
-) -> (usize, Option<u8>, Option<[u8; 10]>) {
-    match skip_timestamp(buf, index, end) {
-        Some((body_start, _, _, hour, date)) => {
-            *timestamp_body_start = Some(body_start);
-            let index = if body_start != index { body_start } else { index };
-            (index, (hour < 24).then_some(hour), Some(date))
-        }
-        None => {
-            *timestamp_body_start = None;
-            (index, None, None)
-        }
+/// Status and duration of the one layout nearly every request has, the end of morgan's
+/// `dev` format: ` ESC[32m200ESC[0m 21.629 ms - 112ESC[0m`. Anything else is left to
+/// [`read_tail`].
+#[inline(always)]
+fn read_dev_tail(buf: &[u8], path_end: usize, end: usize) -> Option<(u16, f32)> {
+    const STATUS: Template = Template::new(b" \x1b[00m000\x1b[0m 0?");
+    const STATUS_LEN: usize = 14;
+    const RESET: u32 = u32::from_le_bytes(*b"\x1b[0m");
+    const UNIT: u64 = u64::from_le_bytes(*b" ms - \0\0");
+    let head = buf.get(path_end..)?.first_chunk::<16>()?;
+    if !STATUS.matches(head) {
+        return None;
     }
+    let digit = |at: usize| u16::from(head[at] - b'0');
+    let status = digit(6) * 100 + digit(7) * 10 + digit(8);
+
+    let start = path_end + STATUS_LEN;
+    let number = buf.get(start..)?.first_chunk::<16>()?;
+    let whole = leading_digits(number);
+    // morgan rounds to three decimals; longer numbers do not fit one load.
+    if whole > 8 || number[whole] != b'.' {
+        return None;
+    }
+    let rest = buf.get(start + whole + 1..)?.first_chunk::<16>()?;
+    if leading_digits(rest) != 3 {
+        return None;
+    }
+    let unit = u64::from_le_bytes(*rest[3..].first_chunk()?);
+    if unit << 16 != UNIT << 16 {
+        return None;
+    }
+    let length = start + whole + 1 + 3 + 6;
+    let reset = end.checked_sub(4).filter(|&at| at > length)?;
+    if u32::from_le_bytes(*buf[reset..].first_chunk()?) != RESET {
+        return None;
+    }
+    let length = &buf[length..reset];
+    if length != b"-" && !length.iter().all(|&byte| is_digit(byte)) {
+        return None;
+    }
+    Some((
+        status,
+        decimal(eight_digits(number, whole), three_digits(rest), 3),
+    ))
+}
+
+/// The number in the first `count` (1 to 8) digits.
+#[inline(always)]
+fn eight_digits(bytes: &[u8; 16], count: usize) -> u32 {
+    // The digits move to the top bytes, so the zeros below them lead; then pairs are
+    // joined into wider lanes three times.
+    let word = u64::from_le_bytes(*bytes.first_chunk().expect("eight bytes"));
+    let digits = (word << (64 - count * 8)) & 0x0F0F_0F0F_0F0F_0F0F;
+    let pairs = (digits.wrapping_mul(2561) >> 8) & 0x00FF_00FF_00FF_00FF;
+    let fours = (pairs.wrapping_mul(6_553_601) >> 16) & 0x0000_FFFF_0000_FFFF;
+    (fours.wrapping_mul(42_949_672_960_001) >> 32) as u32
+}
+
+#[inline(always)]
+fn three_digits(bytes: &[u8; 16]) -> u32 {
+    let digit = |at: usize| u32::from(bytes[at] - b'0');
+    digit(0) * 100 + digit(1) * 10 + digit(2)
+}
+
+/// Status and duration of any other ` status ms - length` end.
+#[cold]
+fn read_tail(buf: &[u8], path_end: usize, end: usize) -> Option<(u16, f32)> {
+    let after_path = skip_space_ansi(buf, path_end, end);
+    let (status, after_status) = parse_status(buf, after_path, end)?;
+    let (duration, after_duration) = parse_duration_and_separator(buf, after_status, end)?;
+    let after_length = skip_response_length(buf, after_duration, end)?;
+    only_space_ansi_left(buf, after_length, end).then_some((status, duration))
 }
 
 /// Three status digits followed by a delimiter or the end of line.
@@ -142,7 +190,8 @@ fn parse_status(buf: &[u8], index: usize, end: usize) -> Option<(u16, usize)> {
             return None;
         }
     }
-    let status = ((hundreds - b'0') as u16) * 100 + ((tens - b'0') as u16) * 10 + (ones - b'0') as u16;
+    let status =
+        ((hundreds - b'0') as u16) * 100 + ((tens - b'0') as u16) * 10 + (ones - b'0') as u16;
     Some((status, after_status))
 }
 
@@ -184,17 +233,16 @@ fn skip_response_length(buf: &[u8], index: usize, end: usize) -> Option<usize> {
 }
 
 #[inline]
-pub(super) fn try_http_b(buf: &[u8], start: usize, end: usize) -> Option<LineKind> {
-    let index = skip_space_ansi(buf, start, end);
-    let (duration, after_duration) = parse_float(buf, index, end)?;
+pub(super) fn try_http_b(buf: &[u8], body: usize, end: usize) -> Option<LineKind> {
+    let (duration_ms, after_duration) = parse_float(buf, body, end)?;
     let index = skip_space_ansi(buf, after_duration, end);
     if index + 1 >= end || buf[index] != b'm' || buf[index + 1] != b's' {
         return None;
     }
     let index = skip_space_ansi(buf, index + 2, end);
     let (method, after_method) = parse_method(buf, index, end)?;
-    let (path_start, path_end, after_path) = read_token(buf, after_method, end)?;
-    if !only_space_ansi_left(buf, after_path, end) {
+    let (path_start, path_end) = read_token(buf, after_method, end)?;
+    if !only_space_ansi_left(buf, path_end, end) {
         return None;
     }
     Some(LineKind::Http {
@@ -202,8 +250,7 @@ pub(super) fn try_http_b(buf: &[u8], start: usize, end: usize) -> Option<LineKin
         path_start,
         path_end,
         status: 0,
-        duration_ms: duration,
-        hour: None,
-        date: None,
+        duration_ms,
+        stamp: None,
     })
 }

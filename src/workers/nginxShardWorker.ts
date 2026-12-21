@@ -1,3 +1,5 @@
+import type { LinePiece } from "../utils/lineCutter";
+import { FEED_BYTES, freeChunk } from "../utils/wasmFeed";
 import init, { NginxEngine } from "../wasm/pkg_nginx/nginx_core.js";
 
 export type NginxShardSource =
@@ -10,13 +12,11 @@ export type NginxShardRequest =
   /** Starts a streamed import: later FEED pieces go into one pending engine. */
   | { type: "BEGIN"; id: number; epoch: number }
   /** Whole lines, `[start, end)` of each buffer. Sends no reply; END reports failures. */
-  | { type: "FEED"; epoch: number; pieces: NginxStreamPiece[] }
+  | { type: "FEED"; epoch: number; pieces: LinePiece[] }
   | { type: "END"; id: number; epoch: number }
   | { type: "PARTIAL"; id: number; filters: string; pending: boolean }
   | { type: "COMMIT" | "ROLLBACK" | "CLEAR"; id: number }
   | { type: "CANCEL"; epoch: number };
-
-export type NginxStreamPiece = { buffer: ArrayBuffer; start: number; end: number };
 
 export type NginxShardResponse =
   | { type: "OK"; id: number }
@@ -56,6 +56,15 @@ function checkCancelled(epoch: number): void {
   if (epoch <= cancelledEpoch) throw new Error("Nginx parsing cancelled");
 }
 
+function feed(engine: NginxEngine, bytes: Uint8Array): void {
+  for (let offset = 0; offset < bytes.byteLength; offset += FEED_BYTES) {
+    const part = bytes.subarray(offset, offset + FEED_BYTES);
+    const pointer = engine.ingest_ptr(part.byteLength);
+    new Uint8Array(memory.buffer, pointer, part.byteLength).set(part);
+    engine.feed(part.byteLength);
+  }
+}
+
 async function parseSources(message: Extract<NginxShardRequest, { type: "PARSE" }>): Promise<void> {
   if (message.replace) clearEngines();
   else discardPending();
@@ -85,9 +94,8 @@ async function parseSources(message: Extract<NginxShardRequest, { type: "PARSE" 
           : new Uint8Array(await reads.shift()!);
         readAhead();
         checkCancelled(message.epoch);
-        const pointer = pending.ingest_ptr(take);
-        new Uint8Array(memory.buffer, pointer, take).set(bytes);
-        pending.feed(take);
+        feed(pending, bytes);
+        freeChunk(bytes);
         // The runtime only switches a function to optimized code on a later call. One
         // throwaway aggregate while more input remains lets that compile finish in the
         // background, so the real first aggregate does not run in the baseline tier.
@@ -121,9 +129,7 @@ function feedPieces(message: Extract<NginxShardRequest, { type: "FEED" }>): void
       const bytes = new Uint8Array(piece.buffer, piece.start, piece.end - piece.start);
       for (let offset = 0; offset < bytes.byteLength; offset += WINDOW) {
         const take = Math.min(WINDOW, bytes.byteLength - offset);
-        const pointer = pending.ingest_ptr(take);
-        new Uint8Array(memory.buffer, pointer, take).set(bytes.subarray(offset, offset + take));
-        pending.feed(take);
+        feed(pending, bytes.subarray(offset, offset + take));
         // See parseSources: a throwaway aggregate gets the aggregate path optimized early.
         if (streamProcessed === 0) pending.partial("{}");
         streamProcessed += take;

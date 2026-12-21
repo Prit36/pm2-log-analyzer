@@ -1,45 +1,9 @@
-//! Socket.IO / socket connection noise detection.
-
-use super::scan::{skip_space_ansi, skip_timestamp};
-
-/// Socket.IO / socket connection noise: preflight `OPTIONS` is handled by dropping
-/// the method; these are the chat/tracking lines that are pure noise for HTTP analysis.
-#[inline]
-pub(super) fn is_socket_noise(
-    buf: &[u8],
-    start: usize,
-    end: usize,
-    timestamp_body_start: Option<usize>,
-) -> bool {
-    let body = match timestamp_body_start {
-        Some(body_start) => &buf[body_start..end],
-        None => noise_body(buf, start, end),
-    };
-    match body.first() {
-        None => false,
-        Some(first) if first.is_ascii_alphabetic() => is_socket_word_noise(body),
-        Some(_) => is_socket_frame_noise(body),
-    }
-}
-
-/// Line content after the optional PM2 timestamp + leading whitespace.
-fn noise_body<'a>(buf: &'a [u8], start: usize, end: usize) -> &'a [u8] {
-    let mut index = skip_space_ansi(buf, start, end);
-    if let Some((body_start, _, _, _, _)) = skip_timestamp(buf, index, end) {
-        if body_start != index {
-            index = body_start;
-        }
-    }
-    let mut content_start = index;
-    while content_start < end && (buf[content_start] == b' ' || buf[content_start] == b'\t') {
-        content_start += 1;
-    }
-    &buf[content_start..end]
-}
+//! Socket.IO / socket connection noise detection: the chat and tracking lines that mean
+//! nothing for HTTP analysis. `body` is the line after its timestamp and leading space.
 
 /// Keyword shapes: `New Connection {`, `disconnected {`, `join {`, `leave {`,
 /// `Token parts: [`, `method: 'join'`, `address: '::ffff:`, `id: '…`.
-fn is_socket_word_noise(body: &[u8]) -> bool {
+pub(super) fn is_word_noise(body: &[u8]) -> bool {
     let word_len = body
         .iter()
         .take_while(|&&byte| byte.is_ascii_alphanumeric())
@@ -61,7 +25,7 @@ fn is_socket_word_noise(body: &[u8]) -> bool {
 
 /// Frame shapes: bare `{`/`}`/`[`/`]` (optionally with trailing comma/space),
 /// `{ 'socketId': … }` maps, and `] { …` / `] Length: N` leave-frame tails.
-fn is_socket_frame_noise(body: &[u8]) -> bool {
+pub(super) fn is_frame_noise(body: &[u8]) -> bool {
     let bare = body[1..]
         .iter()
         .all(|&byte| byte == b' ' || byte == b'\t' || byte == b',');

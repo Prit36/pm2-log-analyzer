@@ -4,6 +4,7 @@ import type {
   CronAggregated,
   CronEventCompact,
   DaySummary,
+  EndpointTimeline,
   HourlyBucket,
   ParseOptions,
 } from "./types";
@@ -35,12 +36,6 @@ type CronBucket = {
   lastRunTs?: string;
   lastDurationMs?: number;
 };
-
-function shouldSkipCronEvent(ev: CronEventCompact, dateFilter: string | null, q: string): boolean {
-  if (dateFilter && ev.ts && !ev.ts.startsWith(dateFilter)) return true;
-  if (q && !ev.name.toLowerCase().includes(q)) return true;
-  return false;
-}
 
 function getOrCreateCronBucket(map: Map<string, CronBucket>, name: string): CronBucket {
   let bucket = map.get(name);
@@ -84,8 +79,11 @@ function handleCronCompletion(
   startMap.delete(ev.name);
   if (dur !== undefined) {
     bucket.durations.push(dur);
-    bucket.lastDurationMs = dur;
-    if (ev.ts) bucket.lastRunTs = ev.ts;
+    // Rotated logs may come newest first.
+    if (!ev.ts || !bucket.lastRunTs || ev.ts >= bucket.lastRunTs) {
+      bucket.lastDurationMs = dur;
+      if (ev.ts) bucket.lastRunTs = ev.ts;
+    }
   }
   if (ev.event === "fail") bucket.fails++;
 }
@@ -128,7 +126,13 @@ export function aggregateCron(events: CronEventCompact[], options: ParseOptions)
   const startMap = new Map<string, string | undefined>();
 
   for (const ev of events) {
-    if (shouldSkipCronEvent(ev, dateFilter, q)) continue;
+    if (q && !ev.name.toLowerCase().includes(q)) continue;
+    if (dateFilter && ev.ts && !ev.ts.startsWith(dateFilter)) {
+      // A run that ends on the filtered day may have started before midnight.
+      if (ev.event === "start") startMap.set(ev.name, ev.ts);
+      else startMap.delete(ev.name);
+      continue;
+    }
     const bucket = getOrCreateCronBucket(map, ev.name);
     if (ev.event === "start") handleCronStart(bucket, ev, startMap);
     else handleCronCompletion(bucket, ev, startMap, minMs);
@@ -302,6 +306,85 @@ export function finalizeDailyStats(partial: MergedDailyResult): DaySummary[] {
       hourlyStats,
     };
   });
+}
+
+/** One shard's hits of one endpoint in one hour of one date (`date` null: undated lines). */
+export type TimelineBucketPartial = HourlyBucketPartial & {
+  date: string | null;
+  hour: number;
+  slowCount: number;
+};
+
+type TimelineAcc = { count: number; errorCount: number; sum: number; max: number; sketch: RelHist };
+
+function timelineAcc(): TimelineAcc {
+  return { count: 0, errorCount: 0, sum: 0, max: 0, sketch: makeRelHist() };
+}
+
+function addTimelineBucket(acc: TimelineAcc, bucket: TimelineBucketPartial): void {
+  acc.count += bucket.count;
+  acc.errorCount += bucket.errorCount;
+  acc.sum += bucket.sum;
+  if (bucket.max > acc.max) acc.max = bucket.max;
+  acc.sketch.mergeWire(bucket.sketch);
+}
+
+function timelineHour(hour: number, acc: TimelineAcc | undefined): HourlyBucket {
+  const count = acc?.count ?? 0;
+  return {
+    hour,
+    label: `${String(hour).padStart(2, "0")}:00`,
+    count,
+    errorCount: acc?.errorCount ?? 0,
+    avgMs: acc && count > 0 ? Math.round(acc.sum / count) : 0,
+    p95Ms: acc ? Math.round(sketchQuantile(acc.sketch, 0.95, count)) : 0,
+    p99Ms: acc ? Math.round(sketchQuantile(acc.sketch, 0.99, count)) : 0,
+    maxMs: acc ? Math.round(acc.max) : 0,
+  };
+}
+
+/**
+ * Every shard's (date, hour) buckets for one endpoint → its days (with their hours) and
+ * hour-of-day profile, as `finalizeDailyStats` / `finalizeHourlyStats` give the dashboard.
+ * Only touched hours get a sketch.
+ */
+export function mergeTimelineBuckets(buckets: TimelineBucketPartial[]): EndpointTimeline {
+  const profile: (TimelineAcc | undefined)[] = [];
+  const days = new Map<
+    string,
+    { total: TimelineAcc; slowCount: number; hours: (TimelineAcc | undefined)[] }
+  >();
+  for (const bucket of buckets) {
+    if (bucket.hour < 24) addTimelineBucket((profile[bucket.hour] ??= timelineAcc()), bucket);
+    if (bucket.date === null) continue;
+    let day = days.get(bucket.date);
+    if (!day) {
+      day = { total: timelineAcc(), slowCount: 0, hours: [] };
+      days.set(bucket.date, day);
+    }
+    addTimelineBucket(day.total, bucket);
+    day.slowCount += bucket.slowCount;
+    if (bucket.hour < 24) addTimelineBucket((day.hours[bucket.hour] ??= timelineAcc()), bucket);
+  }
+  const dailyStats: DaySummary[] = [];
+  for (const [date, { total, slowCount, hours }] of days) {
+    dailyStats.push({
+      date,
+      count: total.count,
+      errorCount: total.errorCount,
+      slowCount,
+      avgMs: total.count > 0 ? Math.round(total.sum / total.count) : 0,
+      p95Ms: Math.round(sketchQuantile(total.sketch, 0.95, total.count)),
+      p99Ms: Math.round(sketchQuantile(total.sketch, 0.99, total.count)),
+      maxMs: Math.round(total.max),
+      hourlyStats: Array.from({ length: 24 }, (_, hour) => timelineHour(hour, hours[hour])),
+    });
+  }
+  dailyStats.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  return {
+    dailyStats,
+    hourlyStats: Array.from({ length: 24 }, (_, hour) => timelineHour(hour, profile[hour])),
+  };
 }
 
 export function finalizeHourlyStats(partial: HourlyPartial): HourlyBucket[] {

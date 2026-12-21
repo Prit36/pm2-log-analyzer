@@ -1,5 +1,5 @@
-import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { reactive } from "./reactive";
+import { createStore } from "./createStore";
 import type {
   AggregatedEndpoint,
   AggregatedResult,
@@ -77,11 +77,14 @@ const DEFAULT_FILTERS: AnalysisFilters = {
 };
 
 export type Theme = "light" | "dark";
-export type ChartLayout = "split" | "wide";
+
+const darkQuery = matchMedia("(prefers-color-scheme: dark)");
+const systemTheme = (): Theme => (darkQuery.matches ? "dark" : "light");
 
 type AnalysisState = {
   theme: Theme;
-  chartLayout: ChartLayout;
+  /** Whether `theme` follows the system's. */
+  systemTheme: boolean;
   sourceKind: SourceKind;
   fileName: string | null;
   fileNames: string[];
@@ -98,9 +101,7 @@ type AnalysisState = {
   pasteOpen: boolean;
 
   toggleTheme: () => void;
-  setTheme: (theme: Theme) => void;
-  toggleChartLayout: () => void;
-  setChartLayout: (layout: ChartLayout) => void;
+  setTheme: (theme: Theme | "system") => void;
   setWorkerReady: (ready: boolean) => void;
   setParsing: (parsing: boolean) => void;
   setProgress: (progress: ParseProgress | null) => void;
@@ -124,196 +125,157 @@ type AnalysisState = {
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
-export const useAnalysisStore = create<AnalysisState>()(
-  persist(
-    (set, get) => ({
-      theme: "light",
-      chartLayout: "split",
-      sourceKind: "none",
-      fileName: null,
-      fileNames: [],
-      fileSize: null,
-      loadedFiles: [],
-      hasData: false,
-      result: null,
-      isParsing: false,
-      isWorkerReady: false,
-      progress: null,
-      error: null,
-      filters: { ...DEFAULT_FILTERS },
-      toast: null,
-      pasteOpen: false,
+export const analysisStore = createStore<AnalysisState>(
+  (set, get) => ({
+    theme: "light",
+    systemTheme: false,
+    sourceKind: "none",
+    fileName: null,
+    fileNames: [],
+    fileSize: null,
+    loadedFiles: [],
+    hasData: false,
+    result: null,
+    isParsing: false,
+    isWorkerReady: false,
+    progress: null,
+    error: null,
+    filters: { ...DEFAULT_FILTERS },
+    toast: null,
+    pasteOpen: false,
 
-      toggleTheme: () => {
-        const next = get().theme === "light" ? "dark" : "light";
-        document.documentElement.classList.toggle("dark", next === "dark");
-        set({ theme: next });
-      },
-      setTheme: (theme) => {
+    toggleTheme: () => get().setTheme(get().theme === "light" ? "dark" : "light"),
+    setTheme: (picked) => {
+      const theme = picked === "system" ? systemTheme() : picked;
+      const apply = () => {
         document.documentElement.classList.toggle("dark", theme === "dark");
-        set({ theme });
-      },
-      toggleChartLayout: () => {
-        const next = get().chartLayout === "split" ? "wide" : "split";
-        set({ chartLayout: next });
-      },
-      setChartLayout: (chartLayout) => set({ chartLayout }),
-      setWorkerReady: (ready) => set({ isWorkerReady: ready }),
-      setParsing: (parsing) => set({ isParsing: parsing }),
-      setProgress: (progress) => set({ progress }),
-      setResult: (result) =>
-        set({
-          result,
-          hasData:
-            result !== null &&
-            (result.summary.matched > 0 ||
-              result.cronSummary.jobs > 0 ||
-              result.unmatchedCount > 0),
-        }),
-      setError: (error) => set({ error }),
-      setSourceFile: (name, size) =>
-        set({
-          sourceKind: "file",
-          fileName: name,
-          fileNames: [name],
-          fileSize: size,
-          pasteOpen: false,
-        }),
-      setSourceFiles: (files) => {
-        const totalSize = files.reduce((acc, f) => acc + f.size, 0);
-        const names = files.map((f) => f.name);
-        const displayName =
-          files.length === 1
-            ? files[0]!.name
-            : `${files.length} log files (${files[0]!.name}, ...)`;
-        set({
-          sourceKind: "file",
-          fileName: displayName,
-          fileNames: names,
-          fileSize: totalSize,
-          pasteOpen: false,
-        });
-      },
-      setLoadedFiles: (files) => {
-        const seenSizes = new Set<number>();
-        const uniqueFiles: File[] = [];
-        for (const file of files) {
-          if (!seenSizes.has(file.size)) {
-            seenSizes.add(file.size);
-            uniqueFiles.push(file);
-          }
-        }
-        if (uniqueFiles.length < files.length) {
-          const skipped = files.length - uniqueFiles.length;
-          get().showToast(
-            `Skipped ${skipped} duplicate file${skipped > 1 ? "s" : ""} (identical file size)`,
-          );
-        }
-        const totalSize = uniqueFiles.reduce((acc, f) => acc + f.size, 0);
-        const names = uniqueFiles.map((f) => f.name);
-        const displayName =
-          uniqueFiles.length === 1
-            ? uniqueFiles[0]!.name
-            : `${uniqueFiles.length} log files (${uniqueFiles[0]!.name}, ...)`;
-        set({
-          sourceKind: "file",
-          fileName: displayName,
-          fileNames: names,
-          fileSize: totalSize,
-          loadedFiles: uniqueFiles,
-          pasteOpen: false,
-        });
-        return uniqueFiles;
-      },
-      appendLoadedFiles: (newFiles) => {
-        const existing = get().loadedFiles;
-        const seenSizes = new Set(existing.map((f) => f.size));
-        const uniqueNew: File[] = [];
-        for (const file of newFiles) {
-          if (!seenSizes.has(file.size)) {
-            seenSizes.add(file.size);
-            uniqueNew.push(file);
-          }
-        }
-        if (uniqueNew.length === 0) {
-          get().showToast("All selected files are already loaded (identical file size)");
-          return existing;
-        }
-        if (uniqueNew.length < newFiles.length) {
-          const skipped = newFiles.length - uniqueNew.length;
-          get().showToast(
-            `Skipped ${skipped} duplicate file${skipped > 1 ? "s" : ""} (already loaded with same size)`,
-          );
-        }
-        const combined = [...existing, ...uniqueNew];
-        const totalSize = combined.reduce((acc, f) => acc + f.size, 0);
-        const names = combined.map((f) => f.name);
-        const displayName =
-          combined.length === 1
-            ? combined[0]!.name
-            : `${combined.length} log files (${combined[0]!.name}, ...)`;
-        set({
-          sourceKind: "file",
-          fileName: displayName,
-          fileNames: names,
-          fileSize: totalSize,
-          loadedFiles: combined,
-          pasteOpen: false,
-        });
-        return combined;
-      },
-      setSourcePaste: () =>
-        set({
-          sourceKind: "paste",
-          fileName: null,
-          fileNames: [],
-          fileSize: null,
-          loadedFiles: [],
-        }),
-      setFilters: (patch) => set({ filters: { ...get().filters, ...patch } }),
-      setDateFilter: (dateFilter) => set({ filters: { ...get().filters, dateFilter } }),
-      setMethodFilter: (methods) => set({ filters: { ...get().filters, methods } }),
-      toggleMethod: (method) => {
-        const { methods } = get().filters;
-        const next = methods.includes(method)
-          ? methods.filter((m) => m !== method)
-          : [...methods, method];
-        set({ filters: { ...get().filters, methods: next } });
-      },
-      showToast: (message) => {
-        if (toastTimer) clearTimeout(toastTimer);
-        set({ toast: message });
-        toastTimer = setTimeout(() => {
-          set({ toast: null });
-        }, 3200);
-      },
-      clearToast: () => {
-        if (toastTimer) clearTimeout(toastTimer);
-        set({ toast: null });
-      },
-      setPasteOpen: (open) => set({ pasteOpen: open }),
-      resetFilters: () => set({ filters: { ...DEFAULT_FILTERS } }),
-      clearAnalysis: () =>
-        set({
-          sourceKind: "none",
-          fileName: null,
-          fileNames: [],
-          fileSize: null,
-          loadedFiles: [],
-          hasData: false,
-          result: null,
-          progress: null,
-          error: null,
-          isParsing: false,
-          pasteOpen: false,
-        }),
-    }),
-    {
-      name: "pm2-analyzer-filters",
-      partialize: (s) => ({ filters: s.filters, theme: s.theme, chartLayout: s.chartLayout }),
+        set({ theme, systemTheme: picked === "system" });
+      };
+      // Cross-fades the window (see index.css); older browsers switch at once.
+      // Toggling again cuts the fade short, which rejects `ready`.
+      if (theme !== get().theme && "startViewTransition" in document)
+        document.startViewTransition(apply).ready.catch(() => {});
+      else apply();
     },
-  ),
+    setWorkerReady: (ready) => set({ isWorkerReady: ready }),
+    setParsing: (parsing) => set({ isParsing: parsing }),
+    setProgress: (progress) => set({ progress }),
+    setResult: (result) =>
+      set({
+        result,
+        hasData:
+          result !== null &&
+          (result.summary.matched > 0 || result.cronSummary.jobs > 0 || result.unmatchedCount > 0),
+      }),
+    setError: (error) => set({ error }),
+    setSourceFile: (name, size) =>
+      set({
+        sourceKind: "file",
+        fileName: name,
+        fileNames: [name],
+        fileSize: size,
+        pasteOpen: false,
+      }),
+    setSourceFiles: (files) => {
+      const totalSize = files.reduce((acc, f) => acc + f.size, 0);
+      const names = files.map((f) => f.name);
+      const displayName =
+        files.length === 1 ? files[0]!.name : `${files.length} log files (${files[0]!.name}, ...)`;
+      set({
+        sourceKind: "file",
+        fileName: displayName,
+        fileNames: names,
+        fileSize: totalSize,
+        pasteOpen: false,
+      });
+    },
+    setLoadedFiles: (files) => {
+      const totalSize = files.reduce((acc, f) => acc + f.size, 0);
+      const names = files.map((f) => f.name);
+      const displayName =
+        files.length === 1 ? files[0]!.name : `${files.length} log files (${files[0]!.name}, ...)`;
+      set({
+        sourceKind: "file",
+        fileName: displayName,
+        fileNames: names,
+        fileSize: totalSize,
+        loadedFiles: files,
+        pasteOpen: false,
+      });
+      return files;
+    },
+    appendLoadedFiles: (newFiles) => get().setLoadedFiles([...get().loadedFiles, ...newFiles]),
+    setSourcePaste: () =>
+      set({
+        sourceKind: "paste",
+        fileName: null,
+        fileNames: [],
+        fileSize: null,
+        loadedFiles: [],
+        filters: { ...get().filters, dateFilter: "all" },
+      }),
+    setFilters: (patch) => set({ filters: { ...get().filters, ...patch } }),
+    setDateFilter: (dateFilter) => set({ filters: { ...get().filters, dateFilter } }),
+    setMethodFilter: (methods) => set({ filters: { ...get().filters, methods } }),
+    toggleMethod: (method) => {
+      const { methods } = get().filters;
+      const next = methods.includes(method)
+        ? methods.filter((m) => m !== method)
+        : [...methods, method];
+      set({ filters: { ...get().filters, methods: next } });
+    },
+    showToast: (message) => {
+      if (toastTimer) clearTimeout(toastTimer);
+      set({ toast: message });
+      toastTimer = setTimeout(() => {
+        set({ toast: null });
+      }, 3200);
+    },
+    clearToast: () => {
+      if (toastTimer) clearTimeout(toastTimer);
+      set({ toast: null });
+    },
+    setPasteOpen: (open) => set({ pasteOpen: open }),
+    resetFilters: () => set({ filters: { ...DEFAULT_FILTERS } }),
+    clearAnalysis: () =>
+      set({
+        sourceKind: "none",
+        fileName: null,
+        fileNames: [],
+        fileSize: null,
+        loadedFiles: [],
+        hasData: false,
+        result: null,
+        progress: null,
+        error: null,
+        isParsing: false,
+        pasteOpen: false,
+      }),
+  }),
+  {
+    name: "pm2-analyzer-filters",
+    // Not the day: it would empty the next log. Older versions saved it.
+    partialize: (s) => ({
+      filters: { ...s.filters, dateFilter: "all" },
+      theme: s.theme,
+      systemTheme: s.systemTheme,
+    }),
+    merge: (saved, current) => {
+      // SAFETY: localStorage holds what `partialize` wrote.
+      const state = { ...current, ...(saved as Partial<AnalysisState>) };
+      return {
+        ...state,
+        theme: state.systemTheme ? systemTheme() : state.theme,
+        filters: { ...current.filters, ...state.filters, dateFilter: "all" },
+      };
+    },
+  },
 );
+
+darkQuery.addEventListener("change", () => {
+  const { systemTheme, setTheme } = analysisStore.getState();
+  if (systemTheme) setTheme("system");
+});
 
 export function workerParseOptions(filters: AnalysisFilters): ParseOptions {
   return {
@@ -345,3 +307,5 @@ export function countActiveAnalysisFilters(filters: AnalysisFilters): number {
 }
 
 export { DEFAULT_FILTERS, EMPTY_RESULT };
+
+export const analysisState = reactive(analysisStore);

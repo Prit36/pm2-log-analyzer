@@ -1,18 +1,34 @@
-import { create } from "zustand";
-import { persist } from "zustand/middleware";
-import type {
-  MongoAggregationResult,
-  MongoFilters,
-  MongoPlanFilter,
-  MongoSlowQuery,
-  MongoSlowQuerySortField,
-  MongoSortField,
-  MongoUserActivity,
+import { reactive } from "./reactive";
+import { createStore } from "./createStore";
+import {
+  DEFAULT_MONGO_FILTERS,
+  MONGO_ISSUES,
+  MONGO_ORDERS,
+  type MongoAggregationResult,
+  type MongoDetailKind,
+  type MongoFilters,
+  type MongoOperation,
+  type MongoSuggestion,
 } from "../mongo/types";
-import { DEFAULT_MONGO_FILTERS, EMPTY_MONGO_RESULT } from "../mongo/types";
 import type { ParseProgress, SourceKind } from "./analysisStore";
 
-export type MongoActiveView = "patterns" | "slow_queries" | "charts" | "diagnostics" | "users";
+export const MONGO_VIEWS = [
+  "queries",
+  "operations",
+  "indexes",
+  "collections",
+  "users",
+  "clients",
+  "events",
+] as const;
+export type MongoActiveView = (typeof MONGO_VIEWS)[number];
+
+/** What the detail drawer is about. */
+export type MongoSelection =
+  | { kind: MongoDetailKind; key: string }
+  | { kind: "suggestion"; key: string; suggestion: MongoSuggestion }
+  | { kind: "operation"; key: string; operation: MongoOperation }
+  | { kind: "event"; key: string };
 
 type MongoStoreState = {
   sourceKind: SourceKind;
@@ -29,8 +45,8 @@ type MongoStoreState = {
   filters: MongoFilters;
   toast: string | null;
   pasteOpen: boolean;
-  activeSlowQuery: MongoSlowQuery | null;
-  activeUserDetail: MongoUserActivity | null;
+  /** The open drawer, last, and the ones it was reached through. */
+  drawer: MongoSelection[];
   activeView: MongoActiveView;
 
   setWorkerReady: (ready: boolean) => void;
@@ -44,17 +60,11 @@ type MongoStoreState = {
   appendLoadedFiles: (files: File[]) => File[];
   setSourcePaste: () => void;
   setFilters: (patch: Partial<MongoFilters>) => void;
-  setOperationFilter: (op: string) => void;
-  setPlanFilter: (plan: MongoPlanFilter) => void;
-  setCollectionFilter: (coll: string) => void;
-  setUserFilter: (user: string) => void;
-  setMinDurationMs: (ms: number) => void;
-  setSearchQuery: (query: string) => void;
-  toggleHighScanRatio: () => void;
-  setSort: (field: MongoSortField, dir?: "asc" | "desc") => void;
-  setSlowSort: (field: MongoSlowQuerySortField, dir?: "asc" | "desc") => void;
-  setActiveSlowQuery: (query: MongoSlowQuery | null) => void;
-  setActiveUserDetail: (user: MongoUserActivity | null) => void;
+  /** Opens the drawer afresh; null closes it. */
+  select: (selection: MongoSelection | null) => void;
+  /** Goes one level deeper from the open drawer. */
+  drill: (selection: MongoSelection) => void;
+  drawerBack: () => void;
   setActiveView: (view: MongoActiveView) => void;
   showToast: (message: string) => void;
   clearToast: () => void;
@@ -65,211 +75,157 @@ type MongoStoreState = {
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
-export const useMongoStore = create<MongoStoreState>()(
-  persist(
-    (set, get) => ({
-      sourceKind: "none",
-      fileName: null,
-      fileNames: [],
-      fileSize: null,
-      loadedFiles: [],
-      hasData: false,
-      result: null,
-      isParsing: false,
-      isWorkerReady: false,
-      progress: null,
-      error: null,
-      filters: { ...DEFAULT_MONGO_FILTERS },
-      toast: null,
-      pasteOpen: false,
-      activeSlowQuery: null,
-      activeUserDetail: null,
-      activeView: "patterns",
+export const mongoStore = createStore<MongoStoreState>(
+  (set, get) => ({
+    sourceKind: "none",
+    fileName: null,
+    fileNames: [],
+    fileSize: null,
+    loadedFiles: [],
+    hasData: false,
+    result: null,
+    isParsing: false,
+    isWorkerReady: false,
+    progress: null,
+    error: null,
+    filters: { ...DEFAULT_MONGO_FILTERS },
+    toast: null,
+    pasteOpen: false,
+    drawer: [],
+    activeView: "queries",
 
-      setWorkerReady: (ready) => set({ isWorkerReady: ready }),
-      setParsing: (parsing) => set({ isParsing: parsing }),
-      setProgress: (progress) => set({ progress }),
-      setResult: (result) =>
-        set({
-          result,
-          hasData:
-            result !== null && (result.summary.slowQueryCount > 0 || result.summary.totalLines > 0),
-        }),
-      setError: (error) => set({ error }),
+    setWorkerReady: (ready) => set({ isWorkerReady: ready }),
+    setParsing: (parsing) => set({ isParsing: parsing }),
+    setProgress: (progress) => set({ progress }),
+    setResult: (result) =>
+      set({
+        result,
+        hasData: result !== null && result.totalLines > 0,
+      }),
+    setError: (error) => set({ error }),
 
-      setSourceFile: (name, size) =>
-        set({
-          sourceKind: "file",
-          fileName: name,
-          fileNames: [name],
-          fileSize: size,
-          pasteOpen: false,
-        }),
+    setSourceFile: (name, size) =>
+      set({
+        sourceKind: "file",
+        fileName: name,
+        fileNames: [name],
+        fileSize: size,
+        pasteOpen: false,
+      }),
 
-      setSourceFiles: (files) => {
-        const totalSize = files.reduce((acc, f) => acc + f.size, 0);
-        const names = files.map((f) => f.name);
-        const displayName =
-          files.length === 1
-            ? files[0]!.name
-            : `${files.length} MongoDB log files (${files[0]!.name}, ...)`;
-        set({
-          sourceKind: "file",
-          fileName: displayName,
-          fileNames: names,
-          fileSize: totalSize,
-          pasteOpen: false,
-        });
-      },
-
-      setLoadedFiles: (files) => {
-        const seenSizes = new Set<number>();
-        const uniqueFiles: File[] = [];
-        for (const file of files) {
-          if (!seenSizes.has(file.size)) {
-            seenSizes.add(file.size);
-            uniqueFiles.push(file);
-          }
-        }
-        if (uniqueFiles.length < files.length) {
-          const skipped = files.length - uniqueFiles.length;
-          get().showToast(
-            `Skipped ${skipped} duplicate file${skipped > 1 ? "s" : ""} (identical file size)`,
-          );
-        }
-        const totalSize = uniqueFiles.reduce((acc, f) => acc + f.size, 0);
-        const names = uniqueFiles.map((f) => f.name);
-        const displayName =
-          uniqueFiles.length === 1
-            ? uniqueFiles[0]!.name
-            : `${uniqueFiles.length} log files (${uniqueFiles[0]!.name}, ...)`;
-        set({
-          sourceKind: "file",
-          fileName: displayName,
-          fileNames: names,
-          fileSize: totalSize,
-          loadedFiles: uniqueFiles,
-          pasteOpen: false,
-        });
-        return uniqueFiles;
-      },
-
-      appendLoadedFiles: (newFiles) => {
-        const existing = get().loadedFiles;
-        const seenSizes = new Set(existing.map((f) => f.size));
-        const uniqueNew: File[] = [];
-        for (const file of newFiles) {
-          if (!seenSizes.has(file.size)) {
-            seenSizes.add(file.size);
-            uniqueNew.push(file);
-          }
-        }
-        if (uniqueNew.length === 0) {
-          get().showToast("All selected files are already loaded");
-          return existing;
-        }
-        const combined = [...existing, ...uniqueNew];
-        const totalSize = combined.reduce((acc, f) => acc + f.size, 0);
-        const names = combined.map((f) => f.name);
-        const displayName =
-          combined.length === 1
-            ? combined[0]!.name
-            : `${combined.length} log files (${combined[0]!.name}, ...)`;
-        set({
-          sourceKind: "file",
-          fileName: displayName,
-          fileNames: names,
-          fileSize: totalSize,
-          loadedFiles: combined,
-          pasteOpen: false,
-        });
-        return combined;
-      },
-
-      setSourcePaste: () =>
-        set({
-          sourceKind: "paste",
-          fileName: null,
-          fileNames: [],
-          fileSize: null,
-          loadedFiles: [],
-        }),
-
-      setFilters: (patch) => set({ filters: { ...get().filters, ...patch } }),
-      setOperationFilter: (op) => set({ filters: { ...get().filters, operation: op } }),
-      setPlanFilter: (plan) => set({ filters: { ...get().filters, planFilter: plan } }),
-      setCollectionFilter: (collection) => set({ filters: { ...get().filters, collection } }),
-      setUserFilter: (userFilter) => set({ filters: { ...get().filters, userFilter } }),
-      setMinDurationMs: (minDurationMs) => set({ filters: { ...get().filters, minDurationMs } }),
-      setSearchQuery: (searchQuery) => set({ filters: { ...get().filters, searchQuery } }),
-      toggleHighScanRatio: () =>
-        set({ filters: { ...get().filters, highScanRatioOnly: !get().filters.highScanRatioOnly } }),
-
-      setSort: (sortField, dir) => {
-        const current = get().filters;
-        const sortDirection =
-          dir ??
-          (current.sortField === sortField && current.sortDirection === "desc" ? "asc" : "desc");
-        set({ filters: { ...current, sortField, sortDirection } });
-      },
-
-      setSlowSort: (slowSortField, dir) => {
-        const current = get().filters;
-        const slowSortDirection =
-          dir ??
-          (current.slowSortField === slowSortField && current.slowSortDirection === "desc"
-            ? "asc"
-            : "desc");
-        set({ filters: { ...current, slowSortField, slowSortDirection } });
-      },
-
-      setActiveSlowQuery: (query) => set({ activeSlowQuery: query }),
-      setActiveUserDetail: (user) => set({ activeUserDetail: user }),
-      setActiveView: (view) => set({ activeView: view }),
-
-      showToast: (message) => {
-        if (toastTimer) clearTimeout(toastTimer);
-        set({ toast: message });
-        toastTimer = setTimeout(() => {
-          set({ toast: null });
-        }, 3200);
-      },
-
-      clearToast: () => {
-        if (toastTimer) clearTimeout(toastTimer);
-        set({ toast: null });
-      },
-
-      setPasteOpen: (open) => set({ pasteOpen: open }),
-
-      resetFilters: () =>
-        set({
-          filters: { ...DEFAULT_MONGO_FILTERS },
-          activeSlowQuery: null,
-        }),
-
-      clearAnalysis: () =>
-        set({
-          sourceKind: "none",
-          fileName: null,
-          fileNames: [],
-          fileSize: null,
-          loadedFiles: [],
-          hasData: false,
-          result: null,
-          progress: null,
-          error: null,
-          isParsing: false,
-          pasteOpen: false,
-          activeSlowQuery: null,
-          activeUserDetail: null,
-        }),
-    }),
-    {
-      name: "mongo-analyzer-filters",
-      partialize: (s) => ({ filters: s.filters, activeView: s.activeView }),
+    setSourceFiles: (files) => {
+      const totalSize = files.reduce((acc, f) => acc + f.size, 0);
+      const names = files.map((f) => f.name);
+      const displayName =
+        files.length === 1
+          ? files[0]!.name
+          : `${files.length} MongoDB log files (${files[0]!.name}, ...)`;
+      set({
+        sourceKind: "file",
+        fileName: displayName,
+        fileNames: names,
+        fileSize: totalSize,
+        pasteOpen: false,
+      });
     },
-  ),
+
+    setLoadedFiles: (files) => {
+      const totalSize = files.reduce((acc, f) => acc + f.size, 0);
+      const names = files.map((f) => f.name);
+      const displayName =
+        files.length === 1 ? files[0]!.name : `${files.length} log files (${files[0]!.name}, ...)`;
+      set({
+        sourceKind: "file",
+        fileName: displayName,
+        fileNames: names,
+        fileSize: totalSize,
+        loadedFiles: files,
+        pasteOpen: false,
+        drawer: [],
+      });
+      return files;
+    },
+
+    appendLoadedFiles: (newFiles) => get().setLoadedFiles([...get().loadedFiles, ...newFiles]),
+
+    setSourcePaste: () =>
+      set({
+        sourceKind: "paste",
+        fileName: null,
+        fileNames: [],
+        fileSize: null,
+        loadedFiles: [],
+        drawer: [],
+      }),
+
+    setFilters: (patch) => set({ filters: { ...get().filters, ...patch } }),
+
+    select: (selection) => set({ drawer: selection ? [selection] : [] }),
+    drill: (selection) => set({ drawer: [...get().drawer, selection] }),
+    drawerBack: () => set({ drawer: get().drawer.slice(0, -1) }),
+    setActiveView: (view) => {
+      set({ activeView: view, drawer: [] });
+      document.getElementById("main")?.scrollTo(0, 0);
+    },
+
+    showToast: (message) => {
+      if (toastTimer) clearTimeout(toastTimer);
+      set({ toast: message });
+      toastTimer = setTimeout(() => {
+        set({ toast: null });
+      }, 3200);
+    },
+
+    clearToast: () => {
+      if (toastTimer) clearTimeout(toastTimer);
+      set({ toast: null });
+    },
+
+    setPasteOpen: (open) => set({ pasteOpen: open }),
+
+    resetFilters: () => set({ filters: { ...DEFAULT_MONGO_FILTERS, order: get().filters.order } }),
+
+    clearAnalysis: () =>
+      set({
+        sourceKind: "none",
+        fileName: null,
+        fileNames: [],
+        fileSize: null,
+        loadedFiles: [],
+        hasData: false,
+        result: null,
+        progress: null,
+        error: null,
+        isParsing: false,
+        pasteOpen: false,
+        drawer: [],
+      }),
+  }),
+  {
+    name: "mongo-analyzer-filters",
+    // Only what means the same in every log: a saved collection or date would empty the next one.
+    partialize: ({ activeView, filters: { issue, minDurationMs, order } }) => ({
+      activeView,
+      filters: { ...DEFAULT_MONGO_FILTERS, issue, minDurationMs, order },
+    }),
+    merge: (saved, current) => ({ ...current, ...restore(saved) }),
+  },
 );
 
-export { EMPTY_MONGO_RESULT };
+export const mongoState = reactive(mongoStore);
+
+/** The saved settings that this version still knows. */
+function restore(saved: unknown): Pick<MongoStoreState, "activeView" | "filters"> {
+  // SAFETY: localStorage holds what `partialize` wrote, or an older version's shape; every
+  // field is checked before use.
+  const { activeView, filters } = saved as Partial<MongoStoreState>;
+  return {
+    activeView: MONGO_VIEWS.find((view) => view === activeView) ?? "queries",
+    filters: {
+      ...DEFAULT_MONGO_FILTERS,
+      issue: MONGO_ISSUES.find((issue) => issue === filters?.issue) ?? "all",
+      minDurationMs: Number(filters?.minDurationMs) || 0,
+      order: MONGO_ORDERS.find((order) => order === filters?.order) ?? "duration",
+    },
+  };
+}

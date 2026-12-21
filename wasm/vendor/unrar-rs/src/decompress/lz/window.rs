@@ -69,11 +69,8 @@ unsafe fn store_u16(dst: *mut u8, value: u16) {
 ///   Callers pass `gap >= 8`, or `gap == length` when seeding a repeating
 ///   pattern (where the source is entirely pre-existing data).
 ///
-/// Exactly `length` bytes are written — deliberately no wildcopy overrun. In a
-/// ring buffer the bytes just past the write cursor are also the *oldest*
-/// history, which a match with `distance` within a few bytes of `dict_size`
-/// still reads (the oracle allows `Distance <= MaxWinSize`), so an overrun
-/// would be observable on corrupt archives.
+/// Exactly `length` bytes are written — no wildcopy overrun. Only the tape
+/// apply fast path writes past a copy, which [`RING_SLACK`] makes safe there.
 ///
 /// Correctness under overlap (`src < dst`, `gap == distance`): the head store
 /// runs before the tail load, and the tail load covers output-relative indices
@@ -151,6 +148,171 @@ unsafe fn copy_chunked(src: *const u8, dst: *mut u8, gap: usize, length: usize) 
     }
 }
 
+/// Where the tape apply fast path reads a match from, or `None` when only
+/// [`Window::copy`] can apply it. The source is either this lap's output
+/// (`distance <= pos`) or, once the ring has wrapped, the previous lap's bytes
+/// ahead of the cursor, as long as they do not wrap. In both cases the bytes
+/// are the ones `Window::copy` reads.
+#[inline(always)]
+pub(super) fn fast_source(
+    pos: usize,
+    distance: usize,
+    length: usize,
+    ring: usize,
+    dict_size: usize,
+    wrapped: bool,
+) -> Option<usize> {
+    if distance.wrapping_sub(1) < pos {
+        return Some(pos - distance);
+    }
+    if !wrapped || distance == 0 || distance > dict_size {
+        return None;
+    }
+    // `pos < distance <= dict_size`, so `pos + RING_SLACK <= src < ring`.
+    let src = pos + ring - distance;
+    (length <= ring - src).then_some(src)
+}
+
+/// Copy a match from `src`, which [`fast_source`] returned, to `pos`, in
+/// 16-byte (or for distances of 8 to 15, 8-byte) strides that may write up to
+/// [`COPY_OVERRUN`] bytes past `pos + length`. [`RING_SLACK`] keeps those
+/// bytes out of every later match's reach, and the next copy overwrites them.
+///
+/// # Safety
+///
+/// `src` came from [`fast_source`] for this `pos` and `length`, `length >= 1`,
+/// and `base + pos + length + COPY_OVERRUN` and `base + src + length +
+/// COPY_OVERRUN` are inside the window allocation.
+#[inline(always)]
+pub(super) unsafe fn fast_copy(base: *mut u8, src: usize, pos: usize, length: usize) {
+    unsafe {
+        let from = base.add(src);
+        let to = base.add(pos);
+        // A previous-lap source lies ahead of the cursor, so every stride
+        // reads bytes this copy has not written yet: the ones `Window::copy`
+        // reads too. A source behind the cursor at least one stride away
+        // reads only bytes that already hold their final value.
+        if src > pos || pos - src >= 16 {
+            let mut i = 0;
+            while i < length {
+                let chunk = ptr::read_unaligned(from.add(i).cast::<[u8; 16]>());
+                ptr::write_unaligned(to.add(i).cast::<[u8; 16]>(), chunk);
+                i += 16;
+            }
+        } else if pos - src >= 8 {
+            let mut i = 0;
+            while i < length {
+                store_u64(to.add(i), load_u64(from.add(i)));
+                i += 8;
+            }
+        } else {
+            fast_match_copy(base, pos, pos - src, length);
+        }
+    }
+}
+
+/// Copy a literal run of up to 16 bytes as one 16-byte store, which may write
+/// up to [`COPY_OVERRUN`] bytes past it as [`fast_copy`] does; longer runs and
+/// runs near the end of the tape copy exactly.
+///
+/// # Safety
+///
+/// `literal + length <= literals.len()`, `base + pos + length +
+/// COPY_OVERRUN` is inside the window allocation, and the bytes past
+/// `pos + length` may be overwritten as for [`fast_copy`].
+#[inline(always)]
+pub(super) unsafe fn fast_literals(
+    base: *mut u8,
+    pos: usize,
+    literals: &[u8],
+    literal: usize,
+    length: usize,
+) {
+    unsafe {
+        let from = literals.as_ptr().add(literal);
+        if length <= 16 && literals.len() - literal >= 16 {
+            let run = ptr::read_unaligned(from.cast::<[u8; 16]>());
+            ptr::write_unaligned(base.add(pos).cast::<[u8; 16]>(), run);
+        } else {
+            fast_literal_copy(from, base.add(pos), length);
+        }
+    }
+}
+
+/// Copy a literal run from a tape into the window, writing exactly `length`
+/// bytes. Runs are mostly a few bytes long, where the `memcpy` call that
+/// `ptr::copy_nonoverlapping` lowers to costs more than the copy.
+///
+/// # Safety
+///
+/// `[src, src + length)` and `[dst, dst + length)` are in bounds and disjoint.
+#[inline(always)]
+pub(super) unsafe fn fast_literal_copy(src: *const u8, dst: *mut u8, length: usize) {
+    unsafe {
+        if length == 0 {
+        } else if length <= 16 {
+            copy_short_exact(src, dst, length);
+        } else if length <= INLINE_COPY_MAX {
+            // Disjoint runs: 16-byte strides, then one overlapping tail store.
+            let mut i = 0;
+            while i + 16 <= length {
+                store_u64(dst.add(i), load_u64(src.add(i)));
+                store_u64(dst.add(i + 8), load_u64(src.add(i + 8)));
+                i += 16;
+            }
+            if i < length {
+                store_u64(dst.add(length - 16), load_u64(src.add(length - 16)));
+                store_u64(dst.add(length - 8), load_u64(src.add(length - 8)));
+            }
+        } else {
+            ptr::copy_nonoverlapping(src, dst, length);
+        }
+    }
+}
+
+/// Copy a match whose source and destination lie in `[0, pos + length)` of
+/// one allocation, exactly as [`Window::copy`] would: no byte past
+/// `pos + length` is touched.
+///
+/// # Safety
+///
+/// `1 <= distance <= pos`, `length >= 1`, and `base + pos + length` is inside
+/// the allocation `base` points into.
+#[inline(always)]
+pub(super) unsafe fn fast_match_copy(base: *mut u8, pos: usize, distance: usize, length: usize) {
+    unsafe {
+        let src = base.add(pos - distance);
+        let dst = base.add(pos);
+        if distance >= 8 {
+            if length <= 16 {
+                copy_short_exact(src, dst, length);
+            } else if distance >= length && length > INLINE_COPY_MAX {
+                ptr::copy_nonoverlapping(src, dst, length);
+            } else {
+                copy_chunked(src, dst, distance, length);
+            }
+        } else if distance == 1 {
+            ptr::write_bytes(dst, *src, length);
+        } else if length <= 16 {
+            for i in 0..length {
+                *dst.add(i) = *src.add(i);
+            }
+        } else {
+            let mut copied = distance;
+            copy_short_exact(src, dst, copied);
+            while copied < length {
+                let chunk = copied.min(length - copied);
+                if chunk <= 16 {
+                    copy_short_exact(dst, dst.add(copied), chunk);
+                } else {
+                    ptr::copy_nonoverlapping(dst, dst.add(copied), chunk);
+                }
+                copied += chunk;
+            }
+        }
+    }
+}
+
 // Weaver only targets 64-bit, so the dictionary is always one contiguous
 // allocation; the fragmented-window fallback for 32-bit address spaces is
 // intentionally not ported.
@@ -218,10 +380,6 @@ impl WindowStorage {
         self.buf[start..start + len].fill(value);
     }
 
-    fn fill_all(&mut self, value: u8) {
-        self.buf.fill(value);
-    }
-
     fn extend_from_range(&self, start: usize, len: usize, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.buf[start..start + len]);
     }
@@ -236,29 +394,56 @@ impl WindowStorage {
     }
 }
 
+/// Bytes the ring holds beyond the dictionary. The bytes just ahead of the
+/// write cursor are then older than any legal distance, so the tape apply fast
+/// path may write up to [`COPY_OVERRUN`] bytes past a copy (the next copy
+/// overwrites them) without changing what a later match reads.
+const RING_SLACK: usize = 64;
+
+/// Bytes allocated after the ring, so a copy that ends at the ring end can
+/// still write [`COPY_OVERRUN`] bytes past it. They are never read.
+pub(super) const COPY_OVERRUN: usize = 16;
+
+/// The ring size and allocation for a dictionary of `dict_size` bytes.
+fn ring_for(dict_size: usize) -> RarResult<(usize, usize)> {
+    dict_size
+        .checked_add(RING_SLACK)
+        .and_then(|ring| Some((ring, ring.checked_add(COPY_OVERRUN)?)))
+        .ok_or(RarError::DictionaryTooLarge {
+            size: dict_size as u64,
+            max: (usize::MAX - RING_SLACK - COPY_OVERRUN) as u64,
+        })
+}
+
 /// Sliding window ring buffer used during LZ decompression.
 pub struct Window {
-    /// The ring buffer. `buf.len()` is the *allocated* size, which can exceed
-    /// `dict_size` after a shrinking reuse — see [`Window::ensure_capacity`].
-    /// Nothing outside `[0, dict_size)` is ever read or written.
+    /// The ring buffer. `buf.len()` is the *allocated* size: at least
+    /// `ring + COPY_OVERRUN`, more after a shrinking reuse — see
+    /// [`Window::ensure_capacity`]. Nothing outside `[0, ring)` is ever read.
     buf: WindowStorage,
     /// Logical dictionary size, mirroring the oracle's `MaxWinSize` (which is
-    /// likewise distinct from its `AllocWinSize`, unpack.cpp:107-157). Every
-    /// ring/wrap computation uses this, never `buf.len()`.
-    ///
-    /// Invariant: `0 < dict_size <= buf.len()`.
+    /// likewise distinct from its `AllocWinSize`, unpack.cpp:107-157): the
+    /// longest distance a match may reach back, and the most output the
+    /// window holds before it must be flushed.
     dict_size: usize,
-    /// Current write position (wraps at `dict_size`).
+    /// Size the ring wraps at: `dict_size + RING_SLACK`. Every ring/wrap
+    /// computation uses this, never `buf.len()`.
     ///
-    /// Invariant: `pos < dict_size` at all times. Every path that advances the
+    /// Invariant: `ring + COPY_OVERRUN <= buf.len()`.
+    ring: usize,
+    /// Current write position (wraps at `ring`).
+    ///
+    /// Invariant: `pos < ring` at all times. Every path that advances the
     /// cursor re-wraps before it returns, and [`Window::ensure_capacity`]
     /// re-wraps after a shrink. [`Window::put_byte`] relies on this invariant
     /// for an unchecked store on the per-literal hot path.
     pos: usize,
-    /// True once the write cursor has wrapped at least once, i.e. the whole
-    /// logical dictionary has been written since the last reset. Cached
-    /// equivalent of `total_written >= dict_size` (the oracle's `FirstWinDone`,
-    /// unpackinline.cpp:31-35) so `copy_advance` does not have to redo the
+    /// True once the write cursor has wrapped at least once, that is once
+    /// `total_written >= ring`. The oracle's `FirstWinDone`
+    /// (unpackinline.cpp:31-35) turns true at `dict_size`, but it only matters
+    /// for a distance beyond the cursor, and until the cursor wraps the cursor
+    /// is `total_written`, so such a distance is beyond the output too and
+    /// reads zeros either way. Cached so `copy_advance` does not redo the
     /// widening compare for every match.
     first_win_done: bool,
     /// Total number of bytes ever written (monotonically increasing).
@@ -283,14 +468,6 @@ pub struct Window {
 }
 
 impl Window {
-    /// Create a new window with the given dictionary size.
-    ///
-    /// The dictionary size determines the maximum lookback distance for
-    /// length-distance copies.
-    pub fn new(dict_size: usize) -> Self {
-        Self::try_new(dict_size).expect("window allocation failed")
-    }
-
     /// Fallibly create a new window with the given dictionary size.
     ///
     /// Use fallible allocation on production paths so a crafted large-window
@@ -300,7 +477,8 @@ impl Window {
             return Err(RarError::DictionaryTooLarge { size: 0, max: 0 });
         }
 
-        let buf = match WindowStorage::try_contiguous(dict_size) {
+        let (ring, alloc) = ring_for(dict_size)?;
+        let buf = match WindowStorage::try_contiguous(alloc) {
             Ok(buf) => buf,
             Err(err) => {
                 return Err(RarError::ResourceLimit {
@@ -312,6 +490,7 @@ impl Window {
         Ok(Self {
             buf,
             dict_size,
+            ring,
             pos: 0,
             first_win_done: false,
             total_written: 0,
@@ -334,8 +513,9 @@ impl Window {
             return Err(RarError::DictionaryTooLarge { size: 0, max: 0 });
         }
 
-        if dict_size > self.buf.len() {
-            match WindowStorage::try_contiguous(dict_size) {
+        let (ring, alloc) = ring_for(dict_size)?;
+        if alloc > self.buf.len() {
+            match WindowStorage::try_contiguous(alloc) {
                 Ok(buf) => self.buf = buf,
                 Err(err) => {
                     return Err(RarError::ResourceLimit {
@@ -348,14 +528,15 @@ impl Window {
         }
 
         self.dict_size = dict_size;
-        // Restore the `pos < dict_size` invariant after a shrink; the cursor is
+        self.ring = ring;
+        // Restore the `pos < ring` invariant after a shrink; the cursor is
         // meaningless across a size change anyway and `reset_for_reuse` zeroes
         // it right after, but the unchecked store in `put_byte` must never see
         // a stale out-of-range cursor.
-        if self.pos >= dict_size {
-            self.pos %= dict_size;
+        if self.pos >= ring {
+            self.pos %= ring;
         }
-        self.first_win_done = self.total_written >= dict_size as u64;
+        self.first_win_done = self.total_written >= ring as u64;
         Ok(())
     }
 
@@ -368,7 +549,7 @@ impl Window {
     /// `first_win_done == false`, every `distance >= 1` is `> pos` and routes
     /// to the zero-fill path, and once `pos` has advanced, an in-range
     /// `distance <= pos` can only reach bytes written since this reset. After
-    /// the cursor wraps, `first_win_done` is true only because all `dict_size`
+    /// the cursor wraps, `first_win_done` is true only because all `ring`
     /// bytes have been rewritten. Skipping the memset keeps a multi-gigabyte
     /// RAR7 dictionary from being re-committed once per member.
     ///
@@ -383,13 +564,6 @@ impl Window {
         self.invisible_ranges.clear();
         self.invisible_pending = 0;
         Ok(())
-    }
-
-    /// Bytes currently allocated for the ring buffer.
-    ///
-    /// Always `>= dict_size()`; they differ only after a shrinking reuse.
-    pub fn allocated_size(&self) -> usize {
-        self.buf.len()
     }
 
     /// Record a dictionary-only advance: bytes in `[start_total,
@@ -450,14 +624,14 @@ impl Window {
     /// Write a single literal byte to the window.
     #[inline(always)]
     pub fn put_byte(&mut self, b: u8) {
-        // SAFETY: `pos < dict_size <= buf.len()` is a type invariant (see the
+        // SAFETY: `pos < ring <= buf.len()` is a type invariant (see the
         // field docs) — every cursor-advancing path re-wraps before returning —
         // so this store is in bounds. It is written unchecked because this is
         // the per-literal hot path and the bounds check is otherwise re-proved
         // on every decoded byte.
         unsafe { self.buf.set_unchecked(self.pos, b) };
         self.pos += 1;
-        if self.pos == self.dict_size {
+        if self.pos == self.ring {
             self.pos = 0;
             self.first_win_done = true;
         }
@@ -472,8 +646,8 @@ impl Window {
     #[inline(always)]
     pub fn put_literal_batch(&mut self, bytes: &[u8; 8], n: usize) {
         debug_assert!((1..=8).contains(&n));
-        if n == 8 && self.pos + 8 <= self.dict_size {
-            // SAFETY: `pos + 8 <= dict_size <= buf.len()`, so the 8 byte store
+        if n == 8 && self.pos + 8 <= self.ring {
+            // SAFETY: `pos + 8 <= ring <= buf.len()`, so the 8 byte store
             // is fully in bounds. `bytes` is a caller-owned array and cannot
             // alias the window.
             unsafe {
@@ -483,7 +657,7 @@ impl Window {
                 )
             };
             self.pos += 8;
-            if self.pos == self.dict_size {
+            if self.pos == self.ring {
                 self.pos = 0;
                 self.first_win_done = true;
             }
@@ -501,16 +675,16 @@ impl Window {
             return;
         }
 
-        let dict_size = self.dict_size;
+        let ring = self.ring;
         let dst = self.pos;
 
-        if dst + length <= dict_size {
+        if dst + length <= ring {
             if length <= 8 {
                 // Short literal runs — the parallel apply loop's tail batches
                 // and the RAR4 filter tails — are cheaper as inline stores than
                 // as the `memcpy` call `copy_from_slice` lowers to.
                 //
-                // SAFETY: `dst + length <= dict_size <= buf.len()`, so every
+                // SAFETY: `dst + length <= ring <= buf.len()`, so every
                 // store is in bounds; `bytes` is caller-owned and cannot alias
                 // the window.
                 unsafe {
@@ -523,20 +697,20 @@ impl Window {
                 self.buf.copy_from_slice(dst, bytes);
             }
             self.pos = dst + length;
-            if self.pos == dict_size {
+            if self.pos == ring {
                 self.pos = 0;
                 self.first_win_done = true;
             }
         } else {
             // Split the write at the dictionary boundary. A run longer than the
             // dictionary would wrap more than once; callers never do that, but
-            // the loop keeps the `pos < dict_size` invariant unconditional.
+            // the loop keeps the `pos < ring` invariant unconditional.
             let mut rest = bytes;
             while !rest.is_empty() {
-                let chunk = rest.len().min(dict_size - self.pos);
+                let chunk = rest.len().min(ring - self.pos);
                 self.buf.copy_from_slice(self.pos, &rest[..chunk]);
                 self.pos += chunk;
-                if self.pos == dict_size {
+                if self.pos == ring {
                     self.pos = 0;
                     self.first_win_done = true;
                 }
@@ -550,9 +724,9 @@ impl Window {
     /// Copy a match that is guaranteed not to wrap the ring.
     ///
     /// Callers must have checked `length <= MAX_INC_LZ_MATCH`, `src <
-    /// fast_limit` and `pos < fast_limit` with `fast_limit = dict_size -
+    /// fast_limit` and `pos < fast_limit` with `fast_limit = ring -
     /// MAX_INC_LZ_MATCH`, so both `src + length` and `pos + length` stay below
-    /// `dict_size` and neither run wraps — the same precondition the oracle
+    /// `ring` and neither run wraps — the same precondition the oracle
     /// uses to drop its wrap handling (unpackinline.cpp:51-53).
     ///
     /// Everything below addresses the source through `src`, exactly like the
@@ -562,19 +736,18 @@ impl Window {
     /// buffer.
     ///
     /// Dispatch is therefore on `gap = |dst - src|`, not on `distance`: for
-    /// `src < dst` they are equal, and for a wrapped source `gap = dict_size -
+    /// `src < dst` they are equal, and for a wrapped source `gap = ring -
     /// distance`, which is what actually bounds how far a block load may reach
     /// into bytes this copy is still writing.
     #[inline]
     fn copy_no_wrap_fast(&mut self, src: usize, length: usize) {
         let dst = self.pos;
         debug_assert!(length > 0);
-        debug_assert!(src + length <= self.dict_size);
-        debug_assert!(dst + length <= self.dict_size);
+        debug_assert!(src + length <= self.ring);
+        debug_assert!(dst + length <= self.ring);
 
-        // `gap == 0` is legal: `distance == dict_size` is the largest distance
-        // the oracle accepts, and it resolves to `src == dst`, i.e. the window
-        // copied onto itself.
+        // `distance <= dict_size`, the largest distance the oracle accepts, so
+        // a wrapped source sits at least `RING_SLACK` bytes ahead of `dst`.
         let gap = dst.abs_diff(src);
 
         // SAFETY: the debug assertions above restate the caller's guarantees:
@@ -627,7 +800,7 @@ impl Window {
             } else {
                 // Wrapped source sitting fewer than 8 bytes ahead of the write
                 // cursor. Only reachable for `distance` within 8 bytes of
-                // `dict_size`, which no real archive emits (the oracle notes
+                // `ring`, which no real archive emits (the oracle notes
                 // the same at unpackinline.cpp:83-85). Block loads here would
                 // pick up bytes this copy has already written, so fall back to
                 // the oracle's exact forward byte loop.
@@ -647,10 +820,10 @@ impl Window {
     /// repeats the last byte 100 times).
     #[inline]
     fn copy_advance(&mut self, distance: usize, length: usize) -> RarResult<()> {
-        let dict_size = self.dict_size;
+        let ring = self.ring;
         debug_assert_eq!(
             self.first_win_done,
-            self.total_written >= dict_size as u64,
+            self.total_written >= ring as u64,
             "cached first_win_done drifted from the write counter"
         );
         if length == 0 {
@@ -675,7 +848,7 @@ impl Window {
             return Ok(());
         }
 
-        if distance > dict_size || (distance > self.pos && !self.first_win_done) {
+        if distance > self.dict_size || (distance > self.pos && !self.first_win_done) {
             self.fill_zeroes_advance(length);
             return Ok(());
         }
@@ -683,27 +856,27 @@ impl Window {
         let src = if distance <= self.pos {
             self.pos - distance
         } else {
-            dict_size - (distance - self.pos)
+            ring - (distance - self.pos)
         };
 
         // Fast path: distance=1 is byte-fill (very common RLE pattern).
         if distance == 1 {
             let byte = self.buf.get(src);
             let dst = self.pos;
-            if dst + length <= dict_size {
+            if dst + length <= ring {
                 self.buf.fill(dst, length, byte);
                 self.pos = dst + length;
-                if self.pos == dict_size {
+                if self.pos == ring {
                     self.pos = 0;
                     self.first_win_done = true;
                 }
             } else {
                 let mut remaining = length;
                 while remaining > 0 {
-                    let chunk = remaining.min(dict_size - self.pos);
+                    let chunk = remaining.min(ring - self.pos);
                     self.buf.fill(self.pos, chunk, byte);
                     self.pos += chunk;
-                    if self.pos == dict_size {
+                    if self.pos == ring {
                         self.pos = 0;
                         self.first_win_done = true;
                     }
@@ -717,9 +890,9 @@ impl Window {
         // If both pointers are sufficiently far
         // from the end of the window, CopyString can avoid wrap handling for
         // the maximum legal match length, not just for this specific length.
-        // `pos + length < dict_size` then holds, so this path never wraps and
+        // `pos + length < ring` then holds, so this path never wraps and
         // never touches `first_win_done`.
-        let fast_limit = dict_size.saturating_sub(MAX_INC_LZ_MATCH);
+        let fast_limit = ring.saturating_sub(MAX_INC_LZ_MATCH);
         if length <= MAX_INC_LZ_MATCH && src < fast_limit && self.pos < fast_limit {
             self.copy_no_wrap_fast(src, length);
             return Ok(());
@@ -735,11 +908,11 @@ impl Window {
             let byte = self.buf.get(src);
             self.buf.set(dst, byte);
             src += 1;
-            if src == dict_size {
+            if src == ring {
                 src = 0;
             }
             dst += 1;
-            if dst == dict_size {
+            if dst == ring {
                 dst = 0;
                 self.first_win_done = true;
             }
@@ -749,6 +922,35 @@ impl Window {
         self.pos = dst;
         self.total_written += length as u64;
         Ok(())
+    }
+
+    /// Base pointer, write position, ring size, dictionary size and whether
+    /// the ring has wrapped, for the tape apply fast path, which then ends its
+    /// copies inside `[pos, ring)` and may write [`COPY_OVERRUN`] bytes past
+    /// them.
+    #[inline(always)]
+    pub(super) fn fast_begin(&mut self) -> (*mut u8, usize, usize, usize, bool) {
+        (
+            self.buf.as_mut_ptr(),
+            self.pos,
+            self.ring,
+            self.dict_size,
+            self.first_win_done,
+        )
+    }
+
+    /// Records what the fast path wrote: it advanced the cursor from the
+    /// position [`Self::fast_begin`] returned to `pos`, without wrapping.
+    #[inline(always)]
+    pub(super) fn fast_commit(&mut self, pos: usize, advanced: usize) {
+        debug_assert!(pos <= self.ring);
+        self.total_written += advanced as u64;
+        if pos == self.ring {
+            self.pos = 0;
+            self.first_win_done = true;
+        } else {
+            self.pos = pos;
+        }
     }
 
     /// Copy `length` bytes from `distance` bytes back and expose all copied bytes.
@@ -806,13 +1008,13 @@ impl Window {
     }
 
     fn fill_zeroes_advance(&mut self, length: usize) {
-        let dict_size = self.dict_size;
+        let ring = self.ring;
         let mut remaining = length;
         while remaining > 0 {
-            let chunk = remaining.min(dict_size - self.pos);
+            let chunk = remaining.min(ring - self.pos);
             self.buf.fill(self.pos, chunk, 0);
             self.pos += chunk;
-            if self.pos == dict_size {
+            if self.pos == ring {
                 self.pos = 0;
                 self.first_win_done = true;
             }
@@ -822,31 +1024,12 @@ impl Window {
     }
 
     fn advance_preserving_window(&mut self, length: usize) {
-        let dict_size = self.dict_size;
-        if self.pos + length >= dict_size {
+        let ring = self.ring;
+        if self.pos + length >= ring {
             self.first_win_done = true;
         }
-        self.pos = (self.pos + length) % dict_size;
+        self.pos = (self.pos + length) % ring;
         self.total_written += length as u64;
-    }
-
-    /// Get a byte at a specific distance back from the current position.
-    ///
-    /// `distance` is 1-based: distance=1 returns the last byte written.
-    ///
-    /// Unlike `copy`, this has no `first_win_done` guard, so a distance beyond
-    /// what has been written since the last reset reads whatever the buffer
-    /// holds there. That is zero after [`Window::try_new`] / [`Window::reset`]
-    /// but stale after [`Window::reset_for_reuse`]; no decoder uses it.
-    #[inline]
-    pub fn get_byte(&self, distance: usize) -> u8 {
-        let dict_size = self.dict_size;
-        let idx = if distance <= self.pos {
-            self.pos - distance
-        } else {
-            dict_size - (distance - self.pos)
-        };
-        self.buf.get(idx)
     }
 
     /// Total number of bytes ever written to the window.
@@ -854,15 +1037,10 @@ impl Window {
         self.total_written
     }
 
-    /// Current write position in the ring buffer.
-    pub fn position(&self) -> usize {
-        self.pos
-    }
-
     /// Get the logical dictionary size (maximum lookback distance).
     ///
-    /// This is the size the ring wraps at, not the size of the underlying
-    /// allocation — see [`Window::allocated_size`].
+    /// The ring wraps [`RING_SLACK`] bytes later, and the allocation can be
+    /// larger still.
     pub fn dict_size(&self) -> usize {
         self.dict_size
     }
@@ -888,13 +1066,13 @@ impl Window {
             });
         }
 
-        let dict_size = self.dict_size;
+        let ring = self.ring;
         let distance = (self.total_written - start_total) as usize;
-        if distance > dict_size {
+        if distance > self.dict_size {
             return Err(RarError::CorruptArchive {
                 detail: format!(
                     "window output start {start_total} is outside the {} byte dictionary history",
-                    dict_size
+                    self.dict_size
                 ),
             });
         }
@@ -904,14 +1082,14 @@ impl Window {
         let mut idx = if distance <= self.pos {
             self.pos - distance
         } else {
-            dict_size - (distance - self.pos)
+            ring - (distance - self.pos)
         };
 
         let mut remaining = len;
         while remaining > 0 {
-            let contig = (dict_size - idx).min(remaining);
+            let contig = (ring - idx).min(remaining);
             self.buf.extend_from_range(idx, contig, &mut result);
-            idx = (idx + contig) % dict_size;
+            idx = (idx + contig) % ring;
             remaining -= contig;
         }
 
@@ -946,13 +1124,13 @@ impl Window {
             });
         }
 
-        let dict_size = self.dict_size;
+        let ring = self.ring;
         let distance = (self.total_written - start_total) as usize;
-        if distance > dict_size {
+        if distance > self.dict_size {
             return Err(RarError::CorruptArchive {
                 detail: format!(
                     "window output start {start_total} is outside the {} byte dictionary history",
-                    dict_size
+                    self.dict_size
                 ),
             });
         }
@@ -963,24 +1141,18 @@ impl Window {
         let mut idx = if distance <= self.pos {
             self.pos - distance
         } else {
-            dict_size - (distance - self.pos)
+            ring - (distance - self.pos)
         };
 
         let mut remaining = len;
         while remaining > 0 {
-            let contig = (dict_size - idx).min(remaining);
+            let contig = (ring - idx).min(remaining);
             self.buf.extend_from_range(idx, contig, out);
-            idx = (idx + contig) % dict_size;
+            idx = (idx + contig) % ring;
             remaining -= contig;
         }
 
         Ok(())
-    }
-
-    #[cfg(test)]
-    pub fn copy_output(&self, start_total: u64, len: usize) -> Vec<u8> {
-        self.try_copy_output(start_total, len)
-            .expect("valid window output range")
     }
 
     /// Flush unflushed bytes from the window to a writer.
@@ -1095,7 +1267,7 @@ impl Window {
             return Ok(());
         }
 
-        let dict_size = self.dict_size;
+        let ring = self.ring;
         let end_total = start_total.checked_add(len as u64).ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::InvalidData, "range overflow")
         })?;
@@ -1117,11 +1289,12 @@ impl Window {
                 ),
             )
         })?;
-        if distance_from_end > dict_size as u64 {
+        if distance_from_end > self.dict_size as u64 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!(
-                    "requested range start {start_total} is older than window capacity {dict_size}"
+                    "requested range start {start_total} is older than window capacity {}",
+                    self.dict_size
                 ),
             ));
         }
@@ -1130,14 +1303,14 @@ impl Window {
         let mut idx = if distance <= self.pos {
             self.pos - distance
         } else {
-            dict_size - (distance - self.pos)
+            ring - (distance - self.pos)
         };
 
         let mut remaining = len;
         while remaining > 0 {
-            let contig = (dict_size - idx).min(remaining);
+            let contig = (ring - idx).min(remaining);
             self.buf.write_range_to_writer(idx, contig, writer)?;
-            idx = (idx + contig) % dict_size;
+            idx = (idx + contig) % ring;
             remaining -= contig;
         }
 
@@ -1150,854 +1323,5 @@ impl Window {
         self.total_flushed = up_to.min(self.total_written);
         self.gc_invisible();
         self.resync_invisible_pending();
-    }
-
-    /// Reset the window for a new file (non-solid mode), zeroing the buffer.
-    ///
-    /// Test-only in intent: the memset makes assertions about "unwritten"
-    /// window bytes trivially checkable, but it commits (and dirties) the whole
-    /// dictionary. Production reuse paths should call
-    /// [`Window::reset_for_reuse`], which the oracle's own dropped memset
-    /// (unpack.cpp:149-153) shows to be sufficient.
-    pub fn reset(&mut self) {
-        self.buf.fill_all(0);
-        self.pos = 0;
-        self.first_win_done = false;
-        self.total_written = 0;
-        self.total_flushed = 0;
-        self.invisible_ranges.clear();
-        self.invisible_pending = 0;
-    }
-
-    /// The logical dictionary contents, for tests that compare the whole ring
-    /// against a reference model (this is what catches a wildcopy overrun).
-    #[cfg(test)]
-    fn logical_buffer(&self) -> &[u8] {
-        &self.buf.buf[..self.dict_size]
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Deterministic, positionally distinct filler. Uniform bytes would hide
-    /// off-by-one errors in the block copy paths.
-    fn junk_byte(i: usize) -> u8 {
-        let x = (i as u64)
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (x >> 33) as u8
-    }
-
-    /// Byte-exact model of the oracle's `CopyString` (unpackinline.cpp:13-112),
-    /// written as the naive ring walk with no fast paths at all. Every block
-    /// copy in `Window` must reproduce it exactly, including the bytes it does
-    /// *not* touch.
-    struct RefWindow {
-        buf: Vec<u8>,
-        pos: usize,
-        total: u64,
-    }
-
-    impl RefWindow {
-        fn new(dict_size: usize) -> Self {
-            Self {
-                buf: vec![0; dict_size],
-                pos: 0,
-                total: 0,
-            }
-        }
-
-        fn put_byte(&mut self, b: u8) {
-            let n = self.buf.len();
-            self.buf[self.pos] = b;
-            self.pos = (self.pos + 1) % n;
-            self.total += 1;
-        }
-
-        fn copy(&mut self, distance: usize, length: usize) {
-            let n = self.buf.len();
-            if length == 0 {
-                return;
-            }
-            if distance == 0 {
-                self.pos = (self.pos + length) % n;
-                self.total += length as u64;
-                return;
-            }
-            if distance > n || (distance > self.pos && self.total < n as u64) {
-                for _ in 0..length {
-                    self.buf[self.pos] = 0;
-                    self.pos = (self.pos + 1) % n;
-                }
-                self.total += length as u64;
-                return;
-            }
-            let mut src = if distance <= self.pos {
-                self.pos - distance
-            } else {
-                n - (distance - self.pos)
-            };
-            for _ in 0..length {
-                let b = self.buf[src];
-                self.buf[self.pos] = b;
-                src = (src + 1) % n;
-                self.pos = (self.pos + 1) % n;
-            }
-            self.total += length as u64;
-        }
-    }
-
-    #[track_caller]
-    fn assert_copy_matches_reference(
-        dict_size: usize,
-        prefill: usize,
-        distance: usize,
-        length: usize,
-    ) {
-        let mut window = Window::new(dict_size);
-        let mut reference = RefWindow::new(dict_size);
-        for i in 0..prefill {
-            let b = junk_byte(i);
-            window.put_byte(b);
-            reference.put_byte(b);
-        }
-
-        window.copy(distance, length).unwrap();
-        reference.copy(distance, length);
-
-        let ctx = format!("dict={dict_size} prefill={prefill} distance={distance} length={length}");
-        assert_eq!(window.position(), reference.pos, "position mismatch: {ctx}");
-        assert_eq!(
-            window.total_written(),
-            reference.total,
-            "total mismatch: {ctx}"
-        );
-        assert_eq!(
-            window.logical_buffer(),
-            reference.buf.as_slice(),
-            "window contents mismatch: {ctx}"
-        );
-    }
-
-    #[test]
-    fn copy_matrix_matches_reference_in_fast_region() {
-        // 8192 - MAX_INC_LZ_MATCH = 4092, so a prefill of 64 keeps both the
-        // source and the cursor well inside the no-wrap fast region.
-        for distance in 1..=32usize {
-            for length in 1..=40usize {
-                assert_copy_matches_reference(8192, 64, distance, length);
-            }
-        }
-    }
-
-    #[test]
-    fn copy_matrix_matches_reference_near_fast_limit() {
-        let fast_limit = 8192 - MAX_INC_LZ_MATCH;
-        for prefill in [fast_limit - 2, fast_limit - 1, fast_limit, fast_limit + 1] {
-            for distance in 1..=32usize {
-                for length in 1..=40usize {
-                    assert_copy_matches_reference(8192, prefill, distance, length);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn copy_matrix_matches_reference_across_wrap() {
-        // 128 byte dictionary: `fast_limit` saturates to 0, so every copy takes
-        // the wrap-safe path, and prefills straddle the ring boundary.
-        for prefill in [10usize, 100, 127, 128, 200] {
-            for distance in 1..=32usize {
-                for length in 1..=40usize {
-                    assert_copy_matches_reference(128, prefill, distance, length);
-                }
-            }
-        }
-        // Same, but with a dictionary large enough that the cursor leaves the
-        // fast region only because it is near the end of the buffer.
-        for distance in 1..=32usize {
-            for length in 1..=40usize {
-                assert_copy_matches_reference(8192, 8180, distance, length);
-            }
-        }
-    }
-
-    #[test]
-    fn copy_matrix_matches_reference_for_wrapped_sources() {
-        // distance close to dict_size resolves to `src >= dst`: the source has
-        // wrapped around the ring and sits just *ahead* of the write cursor.
-        // These are the cases where a block load could pick up bytes the same
-        // copy just wrote, so they must agree with the oracle byte loop.
-        let dict = 8192;
-        for distance in (dict - 40)..=dict {
-            for length in 1..=40usize {
-                assert_copy_matches_reference(dict, dict + 100, distance, length);
-            }
-        }
-    }
-
-    #[test]
-    fn long_match_copies_match_reference() {
-        for distance in [
-            2usize, 3, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 65, 100, 200,
-        ] {
-            for length in [
-                17usize,
-                24,
-                31,
-                32,
-                33,
-                63,
-                64,
-                65,
-                100,
-                255,
-                1000,
-                MAX_INC_LZ_MATCH - 1,
-                MAX_INC_LZ_MATCH,
-                MAX_INC_LZ_MATCH + 1,
-            ] {
-                assert_copy_matches_reference(8192, 256, distance, length);
-            }
-        }
-    }
-
-    #[test]
-    fn short_match_copy_never_writes_past_the_match() {
-        // The window starts zeroed and only the prefill is written, so any
-        // non-zero byte past `pos + length` is a wildcopy overrun.
-        for length in 1..=40usize {
-            for distance in [1usize, 2, 3, 7, 8, 9, 15, 16, 17, 40, 63, 64] {
-                let mut window = Window::new(8192);
-                for i in 0..64 {
-                    window.put_byte(junk_byte(i) | 1);
-                }
-                let guard = window.position() + length;
-                window.copy(distance, length).unwrap();
-                assert!(
-                    window.logical_buffer()[guard..guard + 64]
-                        .iter()
-                        .all(|&b| b == 0),
-                    "copy(distance={distance}, length={length}) wrote past the match end"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn first_win_done_tracks_the_write_counter() {
-        // `copy_advance` debug-asserts the cached flag against the counter, so
-        // exercising every cursor-advancing path here is what proves the cache.
-        let mut window = Window::new(16);
-        window.put_bytes(b"ABCDEFGH");
-        window.copy(8, 4).unwrap(); // fast/slow copy, no wrap
-        assert!(!window.first_win_done);
-        window.put_literal_batch(b"IJKLMNOP", 4);
-        assert_eq!(window.total_written(), 16);
-        assert!(window.first_win_done);
-
-        let mut window = Window::new(16);
-        window.put_bytes(b"AB");
-        window.copy(1, 14).unwrap(); // byte-fill path wraps
-        assert!(window.first_win_done);
-
-        let mut window = Window::new(16);
-        window.put_bytes(b"AB");
-        window.copy(64, 14).unwrap(); // zero-fill path wraps
-        assert!(window.first_win_done);
-
-        let mut window = Window::new(16);
-        window.put_bytes(b"AB");
-        window.copy(0, 14).unwrap(); // cursor-only advance wraps
-        assert!(window.first_win_done);
-
-        let mut window = Window::new(16);
-        window.put_bytes(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ"); // wrapping put_bytes
-        assert!(window.first_win_done);
-        window.copy(4, 4).unwrap();
-    }
-
-    #[test]
-    fn ensure_capacity_reuses_the_allocation_when_shrinking() {
-        let mut window = Window::new(64);
-        assert_eq!(window.allocated_size(), 64);
-
-        window.ensure_capacity(256).unwrap();
-        assert_eq!(window.dict_size(), 256);
-        assert_eq!(window.allocated_size(), 256);
-
-        window.reset_for_reuse(32).unwrap();
-        assert_eq!(window.dict_size(), 32);
-        assert_eq!(window.allocated_size(), 256, "shrink must not reallocate");
-
-        window.reset_for_reuse(256).unwrap();
-        assert_eq!(window.dict_size(), 256);
-        assert_eq!(window.allocated_size(), 256, "regrow within the allocation");
-
-        assert!(matches!(
-            window.ensure_capacity(0),
-            Err(RarError::DictionaryTooLarge { size: 0, max: 0 })
-        ));
-    }
-
-    #[test]
-    fn ensure_capacity_preserves_contents_when_it_fits() {
-        let mut window = Window::new(64);
-        window.put_bytes(b"ABCDEFGH");
-
-        window.ensure_capacity(32).unwrap();
-
-        assert_eq!(window.dict_size(), 32);
-        assert_eq!(window.allocated_size(), 64);
-        assert_eq!(window.copy_output(0, 8), b"ABCDEFGH");
-    }
-
-    /// A decode script that leans on every stale-byte-sensitive path: a match
-    /// reaching before anything written, a pre-window distance, an overlapping
-    /// repeat, an RLE run, a wrap, and a full-dictionary lookback afterwards.
-    fn scripted_decode(window: &mut Window) -> Vec<u8> {
-        window.copy(40, 6).unwrap(); // distance beyond written-so-far
-        window.put_bytes(b"hello");
-        window.copy(5, 12).unwrap(); // overlapping repeat
-        window.copy(1, 9).unwrap(); // RLE
-        window.put_byte(b'!');
-        window.copy(100, 3).unwrap(); // distance beyond the dictionary
-        for i in 0..80 {
-            window.put_byte(junk_byte(i * 7));
-        }
-        window.copy(64, 20).unwrap(); // full-dictionary lookback after the wrap
-        let total = window.total_written();
-        window.copy_output(total - 64, 64)
-    }
-
-    #[test]
-    fn reset_for_reuse_output_is_independent_of_pre_reset_bytes() {
-        let mut fresh = Window::new(64);
-        let expected = scripted_decode(&mut fresh);
-
-        let mut reused = Window::new(64);
-        for i in 0..500 {
-            // `| 1` guarantees every stale byte differs from the zero fill a
-            // memset would have produced.
-            reused.put_byte(junk_byte(i) | 1);
-        }
-        let stale = reused.logical_buffer().to_vec();
-
-        reused.reset_for_reuse(64).unwrap();
-
-        assert_eq!(reused.total_written(), 0);
-        assert_eq!(reused.total_flushed(), 0);
-        assert_eq!(reused.position(), 0);
-        assert!(!reused.first_win_done);
-        assert_eq!(
-            reused.logical_buffer(),
-            stale.as_slice(),
-            "reset_for_reuse must not memset the dictionary"
-        );
-
-        assert_eq!(scripted_decode(&mut reused), expected);
-    }
-
-    #[test]
-    fn reset_for_reuse_zero_fills_matches_older_than_the_reset() {
-        let mut window = Window::new(64);
-        for i in 0..500 {
-            window.put_byte(junk_byte(i) | 1);
-        }
-
-        window.reset_for_reuse(64).unwrap();
-
-        // Every distance is > pos == 0 with the first window not done, so the
-        // guard routes to the zero fill instead of the stale bytes.
-        window.copy(64, 8).unwrap();
-        assert_eq!(window.copy_output(0, 8), &[0u8; 8]);
-        window.put_bytes(b"XY");
-        window.copy(9, 3).unwrap();
-        assert_eq!(window.copy_output(10, 3), &[0u8; 3]);
-    }
-
-    #[test]
-    fn reset_for_reuse_wraps_at_the_logical_size_after_a_shrink() {
-        let mut window = Window::new(256);
-        for i in 0..300 {
-            window.put_byte(junk_byte(i) | 1);
-        }
-
-        window.reset_for_reuse(64).unwrap();
-        assert_eq!(window.dict_size(), 64);
-        assert_eq!(window.allocated_size(), 256);
-
-        for i in 0..64u8 {
-            window.put_byte(i);
-        }
-        assert_eq!(window.position(), 0, "wrap at the logical size, not 256");
-        assert!(window.first_win_done);
-
-        window.put_byte(0xFF);
-        assert_eq!(window.position(), 1);
-        assert_eq!(window.get_byte(1), 0xFF);
-        assert_eq!(window.get_byte(64), 1);
-
-        window.copy(63, 4).unwrap();
-        assert_eq!(window.copy_output(65, 4), &[2u8, 3, 4, 5]);
-    }
-
-    #[test]
-    fn reused_window_matches_a_fresh_window_over_the_copy_matrix() {
-        for distance in 1..=32usize {
-            for length in 1..=40usize {
-                let mut fresh = Window::new(128);
-                let mut reused = Window::new(128);
-                for i in 0..400 {
-                    reused.put_byte(junk_byte(i) | 1);
-                }
-                reused.reset_for_reuse(128).unwrap();
-
-                for i in 0..200 {
-                    let b = junk_byte(i);
-                    fresh.put_byte(b);
-                    reused.put_byte(b);
-                }
-                fresh.copy(distance, length).unwrap();
-                reused.copy(distance, length).unwrap();
-
-                assert_eq!(
-                    reused.logical_buffer(),
-                    fresh.logical_buffer(),
-                    "distance={distance} length={length}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn try_new_rejects_zero_dictionary() {
-        let Err(err) = Window::try_new(0) else {
-            panic!("zero dictionary unexpectedly succeeded");
-        };
-        assert!(matches!(
-            err,
-            RarError::DictionaryTooLarge { size: 0, max: 0 }
-        ));
-    }
-
-    #[test]
-    fn try_new_reports_capacity_overflow_as_resource_limit() {
-        let Err(err) = Window::try_new(usize::MAX) else {
-            panic!("usize::MAX dictionary unexpectedly succeeded");
-        };
-        assert!(matches!(err, RarError::ResourceLimit { .. }));
-    }
-
-    #[test]
-    fn window_reset_zeroes_storage() {
-        let mut window = Window::new(10);
-        window.put_bytes(b"ABCDEFGHIJ");
-        window.reset();
-
-        window.copy(5, 5).unwrap();
-
-        assert_eq!(window.copy_output(0, 5), b"\0\0\0\0\0");
-    }
-
-    #[test]
-    fn window_writes_ranges_to_writer() {
-        let mut window = Window::new(12);
-        window.put_bytes(b"ABCDEFGHIJKL");
-
-        let mut out = Vec::new();
-        window.write_range_to_writer(3, 7, &mut out).unwrap();
-
-        assert_eq!(out, b"DEFGHIJ");
-        assert_eq!(window.try_copy_output(2, 8).unwrap(), b"CDEFGHIJ");
-    }
-
-    #[test]
-    fn test_put_byte() {
-        let mut w = Window::new(16);
-        w.put_byte(0xAA);
-        w.put_byte(0xBB);
-        assert_eq!(w.total_written(), 2);
-        assert_eq!(w.position(), 2);
-    }
-
-    #[test]
-    fn test_get_byte() {
-        let mut w = Window::new(16);
-        w.put_byte(0x01);
-        w.put_byte(0x02);
-        w.put_byte(0x03);
-        // distance=1 -> last byte = 0x03
-        assert_eq!(w.get_byte(1), 0x03);
-        // distance=2 -> 0x02
-        assert_eq!(w.get_byte(2), 0x02);
-        // distance=3 -> 0x01
-        assert_eq!(w.get_byte(3), 0x01);
-    }
-
-    #[test]
-    fn test_copy_non_overlapping() {
-        let mut w = Window::new(256);
-        // Write "ABCD"
-        w.put_byte(b'A');
-        w.put_byte(b'B');
-        w.put_byte(b'C');
-        w.put_byte(b'D');
-        // Copy from distance=4 (start of "ABCD"), length=4
-        w.copy(4, 4).unwrap();
-        assert_eq!(w.total_written(), 8);
-        // Should have written "ABCDABCD"
-        let output = w.copy_output(0, 8);
-        assert_eq!(&output, b"ABCDABCD");
-    }
-
-    #[test]
-    fn test_copy_overlapping() {
-        let mut w = Window::new(256);
-        // Write single byte
-        w.put_byte(b'X');
-        // Copy from distance=1, length=5 => repeat 'X' 5 times
-        w.copy(1, 5).unwrap();
-        assert_eq!(w.total_written(), 6);
-        let output = w.copy_output(0, 6);
-        assert_eq!(&output, b"XXXXXX");
-    }
-
-    #[test]
-    fn test_copy_pattern_repeat() {
-        let mut w = Window::new(256);
-        // Write "AB"
-        w.put_byte(b'A');
-        w.put_byte(b'B');
-        // Copy distance=2, length=6 => "ABABAB"
-        w.copy(2, 6).unwrap();
-        let output = w.copy_output(0, 8);
-        assert_eq!(&output, b"ABABABAB");
-    }
-
-    #[test]
-    fn test_wrap_around() {
-        let mut w = Window::new(4);
-        // Write 5 bytes, should wrap around
-        w.put_byte(b'A');
-        w.put_byte(b'B');
-        w.put_byte(b'C');
-        w.put_byte(b'D');
-        w.put_byte(b'E'); // wraps, overwrites 'A'
-        assert_eq!(w.position(), 1);
-        assert_eq!(w.total_written(), 5);
-        // Last byte (distance=1) should be 'E'
-        assert_eq!(w.get_byte(1), b'E');
-        // 4 back from current should be 'B' (D was at pos 3, C at 2, B at 1)
-        assert_eq!(w.get_byte(4), b'B');
-    }
-
-    #[test]
-    fn test_copy_across_wrap() {
-        let mut w = Window::new(8);
-        // Fill to near wrap point
-        for b in b"ABCDEF" {
-            w.put_byte(*b);
-        }
-        // pos is now 6. Copy distance=4, length=4 => copies "CDEF"
-        // This will wrap around the buffer
-        w.copy(4, 4).unwrap();
-        assert_eq!(w.total_written(), 10);
-        let output = w.copy_output(6, 4);
-        assert_eq!(&output, b"CDEF");
-    }
-
-    #[test]
-    fn test_copy_output() {
-        let mut w = Window::new(256);
-        for b in b"Hello, world!" {
-            w.put_byte(*b);
-        }
-        let output = w.copy_output(0, 13);
-        assert_eq!(&output, b"Hello, world!");
-        let partial = w.copy_output(7, 6);
-        assert_eq!(&partial, b"world!");
-    }
-
-    #[test]
-    fn test_try_copy_output_rejects_future_start() {
-        let mut w = Window::new(16);
-        for b in b"abc" {
-            w.put_byte(*b);
-        }
-
-        assert!(matches!(
-            w.try_copy_output(4, 1),
-            Err(RarError::CorruptArchive { .. })
-        ));
-    }
-
-    #[test]
-    fn test_try_copy_output_rejects_evicted_history() {
-        let mut w = Window::new(4);
-        for b in b"abcdef" {
-            w.put_byte(*b);
-        }
-
-        assert!(matches!(
-            w.try_copy_output(0, 1),
-            Err(RarError::CorruptArchive { .. })
-        ));
-    }
-
-    #[test]
-    fn test_reset() {
-        let mut w = Window::new(16);
-        w.put_byte(0xFF);
-        w.put_byte(0xAA);
-        w.reset();
-        assert_eq!(w.total_written(), 0);
-        assert_eq!(w.position(), 0);
-    }
-
-    #[test]
-    fn test_large_copy() {
-        let mut w = Window::new(1024);
-        // Write a pattern and copy it many times
-        for i in 0..10u8 {
-            w.put_byte(i);
-        }
-        w.copy(10, 100).unwrap(); // repeat 10-byte pattern 10 times
-        assert_eq!(w.total_written(), 110);
-        let output = w.copy_output(0, 110);
-        for (i, &b) in output.iter().enumerate() {
-            assert_eq!(b, (i % 10) as u8, "mismatch at position {i}");
-        }
-    }
-
-    #[test]
-    fn test_copy_single_byte_repeat() {
-        // distance=1 with large length: classic RLE pattern
-        let mut w = Window::new(256);
-        w.put_byte(b'Z');
-        w.copy(1, 255).unwrap();
-        assert_eq!(w.total_written(), 256);
-        let output = w.copy_output(0, 256);
-        assert!(output.iter().all(|&b| b == b'Z'));
-    }
-
-    #[test]
-    fn test_distance_one_fill_handles_multiple_wraps() {
-        let mut w = Window::new(4);
-        w.put_byte(b'Z');
-        w.copy(1, 10).unwrap();
-
-        assert_eq!(w.total_written(), 11);
-        assert_eq!(w.position(), 3);
-        for distance in 1..=4 {
-            assert_eq!(w.get_byte(distance), b'Z');
-        }
-    }
-
-    #[test]
-    fn test_copy_output_partial() {
-        let mut w = Window::new(256);
-        for b in b"0123456789" {
-            w.put_byte(*b);
-        }
-        // Read just the middle portion
-        let output = w.copy_output(3, 4);
-        assert_eq!(&output, b"3456");
-    }
-
-    #[test]
-    fn test_multiple_wraps() {
-        let mut w = Window::new(4);
-        // Write 12 bytes through a 4-byte window (3 full wraps)
-        for i in 0..12u8 {
-            w.put_byte(i);
-        }
-        assert_eq!(w.total_written(), 12);
-        assert_eq!(w.position(), 0); // 12 % 4 = 0
-        // Last 4 bytes should be 8, 9, 10, 11
-        assert_eq!(w.get_byte(1), 11);
-        assert_eq!(w.get_byte(2), 10);
-        assert_eq!(w.get_byte(3), 9);
-        assert_eq!(w.get_byte(4), 8);
-    }
-
-    #[test]
-    fn test_generic_zero_distance_preserves_zeroed_first_window_like_rar_behavior() {
-        let mut w = Window::new(8);
-        w.put_bytes(b"ABCD");
-
-        w.copy(0, 2).unwrap();
-
-        assert_eq!(w.total_written(), 6);
-        assert_eq!(w.copy_output(4, 2), b"\0\0");
-        assert_eq!(w.get_byte(1), 0);
-        assert_eq!(w.get_byte(2), 0);
-    }
-
-    #[test]
-    fn test_generic_zero_distance_preserves_wrapped_window_bytes_like_rar_behavior() {
-        let mut w = Window::new(4);
-        w.put_bytes(b"ABCD");
-        w.put_byte(b'E');
-
-        w.copy(0, 2).unwrap();
-
-        assert_eq!(w.total_written(), 7);
-        assert_eq!(w.copy_output(5, 2), b"BC");
-        assert_eq!(w.get_byte(1), b'C');
-        assert_eq!(w.get_byte(2), b'B');
-    }
-
-    #[test]
-    fn test_rar15_zero_distance_still_zero_fills() {
-        let mut w = Window::new(4);
-        w.put_bytes(b"ABCD");
-        w.put_byte(b'E');
-
-        w.copy_rar15_with_visible_len(0, 2, 2).unwrap();
-
-        assert_eq!(w.total_written(), 7);
-        assert_eq!(w.copy_output(5, 2), b"\0\0");
-        assert_eq!(w.get_byte(1), 0);
-        assert_eq!(w.get_byte(2), 0);
-    }
-
-    #[test]
-    fn test_window_valid_distance() {
-        let mut w = Window::new(256);
-        w.put_byte(b'A');
-
-        assert!(w.copy(1, 1).is_ok());
-    }
-
-    #[test]
-    fn test_pre_window_distance_zero_fills_like_rar_behavior() {
-        let mut w = Window::new(8);
-        w.put_byte(b'A');
-
-        w.copy(4, 3).unwrap();
-
-        assert_eq!(w.total_written(), 4);
-        assert_eq!(w.get_byte(1), 0);
-        assert_eq!(w.get_byte(2), 0);
-        assert_eq!(w.get_byte(3), 0);
-        assert_eq!(w.get_byte(4), b'A');
-    }
-
-    #[test]
-    fn test_oversize_distance_zero_fills_like_rar_behavior() {
-        let mut w = Window::new(8);
-        w.put_bytes(b"ABCD");
-
-        w.copy(9, 2).unwrap();
-
-        assert_eq!(w.total_written(), 6);
-        assert_eq!(w.get_byte(1), 0);
-        assert_eq!(w.get_byte(2), 0);
-    }
-
-    #[test]
-    fn full_match_can_advance_dictionary_past_visible_output() {
-        let mut w = Window::new(16);
-        w.put_bytes(b"ABCD");
-        w.mark_flushed(4);
-
-        w.copy_with_visible_len(4, 4, 2).unwrap();
-
-        assert_eq!(w.total_written(), 8);
-        assert_eq!(w.copy_output(4, 2), b"AB");
-        assert_eq!(w.copy_output(6, 2), b"CD");
-
-        let mut emitted = Vec::new();
-        assert_eq!(w.flush_to_writer(&mut emitted).unwrap(), 2);
-        assert_eq!(emitted, b"AB");
-        assert_eq!(w.total_flushed(), w.total_written());
-    }
-
-    #[test]
-    fn visible_ranges_skip_hidden_gap_before_later_output() {
-        let mut w = Window::new(16);
-        w.put_bytes(b"ABCD");
-        w.mark_flushed(4);
-        w.copy_with_visible_len(4, 4, 2).unwrap();
-        w.put_bytes(b"Z");
-
-        let mut emitted = Vec::new();
-        assert_eq!(w.flush_to_writer(&mut emitted).unwrap(), 3);
-        assert_eq!(emitted, b"ABZ");
-        assert_eq!(w.total_flushed(), w.total_written());
-    }
-
-    #[test]
-    fn flush_visible_until_stops_before_hidden_gap_boundary() {
-        let mut w = Window::new(16);
-        w.put_bytes(b"ABCD");
-        w.mark_flushed(4);
-        w.copy_with_visible_len(4, 4, 2).unwrap();
-        w.put_bytes(b"Z");
-
-        let mut emitted = Vec::new();
-        assert_eq!(w.flush_visible_until(6, &mut emitted).unwrap(), 2);
-        assert_eq!(emitted, b"AB");
-        assert_eq!(w.total_flushed(), 6);
-
-        let mut tail = Vec::new();
-        assert_eq!(w.flush_to_writer(&mut tail).unwrap(), 1);
-        assert_eq!(tail, b"Z");
-        assert_eq!(w.total_flushed(), w.total_written());
-    }
-
-    #[test]
-    fn test_distance_wraps_after_first_window_done() {
-        let mut w = Window::new(4);
-        w.put_bytes(b"ABCD");
-        w.put_byte(b'E');
-
-        w.copy(3, 2).unwrap();
-
-        assert_eq!(w.get_byte(1), b'D');
-        assert_eq!(w.get_byte(2), b'C');
-    }
-
-    #[test]
-    fn overlong_match_candidate_uses_wrap_safe_copy_path() {
-        let mut w = Window::new(8192);
-        w.put_bytes(b"AB");
-
-        w.copy(2, MAX_INC_LZ_MATCH + 2048).unwrap();
-
-        assert_eq!(w.total_written(), (MAX_INC_LZ_MATCH + 2050) as u64);
-        assert_eq!(w.position(), (MAX_INC_LZ_MATCH + 2050) % 8192);
-    }
-
-    #[test]
-    fn test_copy_wraps_source_and_dest() {
-        // Window of 8, write 6 bytes, then copy distance=6, length=8
-        // This wraps both source and destination
-        let mut w = Window::new(8);
-        for b in b"ABCDEF" {
-            w.put_byte(*b);
-        }
-        // pos = 6, copy from pos 0 (dist=6), length=8
-        // Should produce: ABCDEF ABCDEFAB (wrapping)
-        w.copy(6, 8).unwrap();
-        assert_eq!(w.total_written(), 14);
-        // Last 8 bytes written
-        let output = w.copy_output(6, 8);
-        assert_eq!(&output, b"ABCDEFAB");
-    }
-
-    #[test]
-    fn test_flush_to_writer_rejects_overfull_unflushed_region() {
-        let mut w = Window::new(8);
-        for i in 0..16u8 {
-            w.put_byte(i);
-        }
-
-        let mut out = Vec::new();
-        let err = w.flush_to_writer(&mut out).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
     }
 }

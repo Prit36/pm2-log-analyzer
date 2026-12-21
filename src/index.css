@@ -4,6 +4,94 @@
 
 @variant dark (&:where(.dark, .dark *));
 
+/* Self-hosted IBM Plex (OFL, public/fonts/OFL.txt): no third-party connection on the
+   render path, and the desktop app works offline. Not preloaded: on slow links a preload
+   competes with the app's JS for bandwidth and delays first paint (measured 1006 vs 1271 ms). */
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 700;
+  src: url("/fonts/ibm-plex-sans-latin-wght-normal.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 700;
+  src: url("/fonts/ibm-plex-sans-latin-ext-wght-normal.woff2") format("woff2");
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url("/fonts/ibm-plex-mono-latin-400-normal.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 500;
+  src: url("/fonts/ibm-plex-mono-latin-500-normal.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 600;
+  src: url("/fonts/ibm-plex-mono-latin-600-normal.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url("/fonts/ibm-plex-mono-latin-ext-400-normal.woff2") format("woff2");
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 500;
+  src: url("/fonts/ibm-plex-mono-latin-ext-500-normal.woff2") format("woff2");
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 600;
+  src: url("/fonts/ibm-plex-mono-latin-ext-600-normal.woff2") format("woff2");
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+
 @theme {
   --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, monospace;
@@ -14,6 +102,629 @@
   --color-border: #e2e8f0;
   --color-ink: #0f172a;
   --color-muted: #64748b;
+
+  /* Motion. What appears fades in over 150-200 ms, and panels leave in 120-150 ms. Nothing waits for an
+     animation: content works from its first frame. Data does not move: sorting, filtering and
+     hovering are instant. */
+  --ease-swift: cubic-bezier(0.2, 0, 0, 1);
+  --animate-fade: fade-in 150ms var(--ease-swift);
+  --animate-rise: rise-in 200ms var(--ease-swift);
+  --animate-pop: pop-in 150ms var(--ease-swift);
+  /* For loading notes: unseen when the wait is short. */
+  --animate-late: fade-in 150ms 150ms var(--ease-swift) backwards;
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+  /* Starts part-way, so a whole page changing never blinks to blank. */
+  @keyframes rise-in {
+    from {
+      opacity: 0.3;
+      translate: 0 6px;
+    }
+  }
+  @keyframes pop-in {
+    from {
+      opacity: 0;
+      scale: 0.94;
+    }
+  }
+}
+
+/* Each block of a page as it appears: a mode being opened, or the picked view being added. Set on
+   the blocks, because moving the page itself would also move the fixed drawer inside it. */
+@utility rise-children {
+  & > * {
+    animation: var(--animate-rise);
+  }
+}
+
+/* Panels over the page. Their exits play inside a closing Presence. */
+@utility panel-scrim {
+  animation: fade-in 150ms var(--ease-swift);
+  [data-closing] & {
+    animation: fade-out 120ms ease-out forwards;
+  }
+}
+@utility panel-dialog {
+  animation: dialog-in 200ms var(--ease-swift);
+  [data-closing] & {
+    animation: dialog-out 120ms ease-out forwards;
+  }
+}
+@utility panel-drawer {
+  animation: drawer-in 220ms var(--ease-swift);
+  [data-closing] & {
+    animation: drawer-out 150ms ease-in forwards;
+  }
+}
+@utility panel-toast {
+  animation: toast-in 200ms var(--ease-swift);
+  [data-closing] & {
+    animation: toast-out 120ms ease-out forwards;
+  }
+}
+@keyframes fade-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes dialog-in {
+  from {
+    scale: 0.97;
+    translate: 0 8px;
+  }
+}
+@keyframes dialog-out {
+  to {
+    scale: 0.98;
+  }
+}
+/* Slides without fading: a see-through drawer would mix its text with the table's. */
+@keyframes drawer-in {
+  from {
+    translate: 100% 0;
+  }
+}
+@keyframes drawer-out {
+  to {
+    translate: 100% 0;
+  }
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    translate: 0 12px;
+  }
+}
+@keyframes toast-out {
+  to {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+
+/* The highlight behind the picked button of a group, which slides to the next pick. The group
+   sets its look with before:* classes. */
+@utility slide-highlight {
+  position: relative;
+  isolation: isolate;
+  anchor-scope: --picked;
+  & :is([aria-pressed="true"], [aria-current="page"]) {
+    anchor-name: --picked;
+  }
+  &::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: anchor(--picked top) anchor(--picked right) anchor(--picked bottom) anchor(--picked left);
+    transition: inset 180ms var(--ease-swift);
+  }
+  @supports not (anchor-scope: --picked) {
+    &::before {
+      display: none;
+    }
+    & :is([aria-pressed="true"], [aria-current="page"]) {
+      background: color-mix(in srgb, currentColor 12%, transparent);
+    }
+  }
+}
+
+/* A <details> that opens to its full height, and a menu that fades. */
+@utility disclosure {
+  interpolate-size: allow-keywords;
+  &::details-content {
+    height: 0;
+    overflow: clip;
+    opacity: 0;
+    transition:
+      height 180ms var(--ease-swift),
+      opacity 180ms var(--ease-swift),
+      content-visibility 180ms allow-discrete;
+  }
+  &[open]::details-content {
+    height: auto;
+    opacity: 1;
+  }
+}
+@utility menu {
+  /* Transition the panel itself rather than ::details-content: animating opacity on the
+     pseudo-element creates a stacking context at z-index: auto, trapping the panel's z-40 under
+     the sticky filter bar (z-20) until the transition finishes. */
+  &::details-content {
+    transition: content-visibility 100ms allow-discrete;
+  }
+  & > div {
+    opacity: 0;
+    scale: 0.94;
+    transition:
+      opacity 100ms ease-out,
+      scale 100ms ease-out;
+  }
+  &[open] > div {
+    opacity: 1;
+    scale: 1;
+    transition:
+      opacity 150ms var(--ease-swift),
+      scale 150ms var(--ease-swift);
+    @starting-style {
+      opacity: 0;
+      scale: 0.94;
+    }
+  }
+  &:not([open])::details-content {
+    pointer-events: none;
+  }
+}
+
+/* The start page's drawing (ui/WelcomeScene.tsx). Light comes from the upper left: each material
+   has a top, a lit left face, a right face in shade, an edge and a cavity tone (openings, bezels,
+   insides). Everything stays near white and the shadows soft, so the drawing never draws the eye
+   from the card. The server and the printout of the picked log type take the mode colour. The veil
+   fades the drawing out toward the window's edges, so nothing ends at a hard cut. */
+.iso-scene,
+.iso-steel {
+  --iso-top: #fff;
+  --iso-left: #eef2f7;
+  --iso-right: #dde4ed;
+  --iso-edge: #9aa8bb;
+  --iso-etch: #c6d0dc;
+  --iso-cavity: #ccd5e0;
+  --iso-led: #a9b5c5;
+}
+/* Racks, bezels and cables: a shade off the white, so parts still read against each other. */
+.iso-graphite {
+  --iso-top: #f8fafc;
+  --iso-left: #e8edf3;
+  --iso-right: #d6dee8;
+  --iso-edge: #9aa8bb;
+  --iso-etch: #c6d0dc;
+  --iso-cavity: #c3cdd9;
+  --iso-led: #a9b5c5;
+}
+.iso-sheet {
+  --iso-top: #fffefb;
+  --iso-left: #f4f2ec;
+  --iso-right: #e5e1d7;
+  --iso-edge: #bcc5d1;
+  --iso-etch: #d6dbe2;
+}
+.iso-scene {
+  --iso-shade: #1e293b;
+  --iso-cast-near: 0.12;
+  --iso-cast-far: 0.02;
+  --iso-contact: 0.06;
+  --iso-seam: #e4e9ef;
+  --iso-perf: #d6dde6;
+  --iso-cable: #a3b0c2;
+  --iso-cable-core: #eef2f7;
+  --iso-paper: #fffefb;
+  --iso-paper-edge: #b9c3d0;
+  --iso-page: #f5f7f9;
+  --iso-band: #f0f3f7;
+  --iso-ink: #bcc6d3;
+  --iso-ink-faint: #dae0e8;
+  --iso-ink-level: #9aa7b8;
+  --iso-hole: var(--color-canvas);
+  --iso-label: #fffefb;
+  --iso-folder: #fffefb;
+  --iso-folder-edge: #b9c3d0;
+  --iso-screen: #eef2f7;
+  --iso-screen-ink: #b3bfcd;
+  --iso-screen-faint: #d6dde6;
+  --iso-coffee: #b29d86;
+  --iso-hot-top: color-mix(in oklab, #fff, var(--iso-accent) 6%);
+  --iso-hot-left: color-mix(in oklab, #fff, var(--iso-accent) 12%);
+  --iso-hot-right: color-mix(in oklab, #fff, var(--iso-accent) 20%);
+  --iso-hot-edge: color-mix(in oklab, #fff, var(--iso-accent) 75%);
+  --iso-hot-etch: color-mix(in oklab, #fff, var(--iso-accent) 36%);
+  --iso-hot-cavity: color-mix(in oklab, #fff, var(--iso-accent) 28%);
+  --iso-hot-band: color-mix(in oklab, #fff, var(--iso-accent) 9%);
+  --iso-hot-page: color-mix(in oklab, #fff, var(--iso-accent) 4%);
+  /* The page's colour behind the drawing, which the veil fades toward. */
+  --iso-ground: var(--color-canvas);
+  fill: none;
+  stroke-width: 1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.iso-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+/* The drawing at 0.4 opacity under a radial mask, done as a veil of the page's colour on top: the
+   same pixels over a plain page, without offscreen buffers or repaints when a layer moves. */
+.iso-veil {
+  background: radial-gradient(
+    ellipse 40% 44% at 50% 51.5%,
+    color-mix(in srgb, var(--iso-ground) 60%, transparent) 70%,
+    var(--iso-ground)
+  );
+}
+html.dark :is(.iso-scene, .iso-steel) {
+  --iso-top: #1a2436;
+  --iso-left: #131b2a;
+  --iso-right: #0e1521;
+  --iso-edge: #3a4964;
+  --iso-etch: #28344b;
+  --iso-cavity: #0d131e;
+  --iso-led: #3d4b66;
+}
+html.dark .iso-graphite {
+  --iso-top: #182133;
+  --iso-left: #121927;
+  --iso-right: #0d131e;
+  --iso-edge: #36445e;
+  --iso-etch: #263147;
+  --iso-cavity: #0b1019;
+  --iso-led: #3d4b66;
+}
+html.dark .iso-sheet {
+  --iso-top: #1e283b;
+  --iso-left: #182133;
+  --iso-right: #131b2a;
+  --iso-edge: #33415a;
+  --iso-etch: #2a364c;
+}
+html.dark .iso-scene {
+  --iso-shade: #000;
+  --iso-cast-near: 0.35;
+  --iso-cast-far: 0.05;
+  --iso-contact: 0.2;
+  --iso-seam: #151c2b;
+  --iso-perf: #1a2232;
+  --iso-cable: #2e3a51;
+  --iso-cable-core: #131b2a;
+  --iso-paper: #1b2437;
+  --iso-paper-edge: #33415a;
+  --iso-page: #182133;
+  --iso-band: #1f293c;
+  --iso-ink: #4a5a76;
+  --iso-ink-faint: #2e3a51;
+  --iso-ink-level: #64758f;
+  --iso-hole: #121a29;
+  --iso-label: #232d41;
+  --iso-folder: #1e283b;
+  --iso-folder-edge: #33415a;
+  --iso-screen: #1b2437;
+  --iso-screen-ink: #4a5a76;
+  --iso-screen-faint: #2e3a51;
+  --iso-coffee: #2a2119;
+  --iso-hot-top: color-mix(in oklab, #1a2436, var(--iso-accent) 14%);
+  --iso-hot-left: color-mix(in oklab, #131b2a, var(--iso-accent) 10%);
+  --iso-hot-right: color-mix(in oklab, #0e1521, var(--iso-accent) 7%);
+  --iso-hot-edge: color-mix(in oklab, #1a2436, var(--iso-accent) 75%);
+  --iso-hot-etch: color-mix(in oklab, #1a2436, var(--iso-accent) 38%);
+  --iso-hot-cavity: color-mix(in oklab, #0d131e, var(--iso-accent) 12%);
+  --iso-hot-band: color-mix(in oklab, #1b2437, var(--iso-accent) 7%);
+  --iso-hot-page: color-mix(in oklab, #182133, var(--iso-accent) 4%);
+  --iso-ground: #0b0f19;
+}
+.iso-scene[data-mode="pm2"] {
+  --iso-accent: var(--color-blue-500);
+}
+.iso-scene[data-mode="mongo"] {
+  --iso-accent: var(--color-emerald-500);
+}
+.iso-scene[data-mode="nginx"] {
+  --iso-accent: var(--color-violet-500);
+}
+html.dark .iso-scene[data-mode="pm2"] {
+  --iso-accent: var(--color-blue-400);
+}
+html.dark .iso-scene[data-mode="mongo"] {
+  --iso-accent: var(--color-emerald-400);
+}
+html.dark .iso-scene[data-mode="nginx"] {
+  --iso-accent: var(--color-violet-400);
+}
+.iso-scene[data-mode="pm2"] .iso-pm2,
+.iso-scene[data-mode="mongo"] .iso-mongo,
+.iso-scene[data-mode="nginx"] .iso-nginx {
+  --iso-top: var(--iso-hot-top);
+  --iso-left: var(--iso-hot-left);
+  --iso-right: var(--iso-hot-right);
+  --iso-edge: var(--iso-hot-edge);
+  --iso-etch: var(--iso-hot-etch);
+  --iso-cavity: var(--iso-hot-cavity);
+  --iso-led: var(--iso-accent);
+  --iso-strip: var(--iso-accent);
+  --iso-band: var(--iso-hot-band);
+  --iso-page: var(--iso-hot-page);
+  --iso-ink-level: var(--iso-accent);
+}
+/* Parts of another material keep their tones, but their lights still take the mode colour. */
+.iso-scene[data-mode="pm2"] .iso-pm2 :is(.iso-graphite, .iso-steel),
+.iso-scene[data-mode="mongo"] .iso-mongo :is(.iso-graphite, .iso-steel),
+.iso-scene[data-mode="nginx"] .iso-nginx :is(.iso-graphite, .iso-steel) {
+  --iso-led: var(--iso-accent);
+}
+.iso-scene :is(path, rect) {
+  transition:
+    fill 300ms ease,
+    stroke 300ms ease;
+}
+.iso-scene :is(.iso-top, .iso-edges, .iso-etch, .iso-paper, .iso-plate, .iso-folder) {
+  vector-effect: non-scaling-stroke;
+}
+.iso-top {
+  fill: var(--iso-top);
+  stroke: var(--iso-edge);
+}
+.iso-left {
+  fill: var(--iso-left);
+}
+.iso-right {
+  fill: var(--iso-right);
+}
+.iso-edges {
+  stroke: var(--iso-edge);
+}
+.iso-etch {
+  stroke: var(--iso-etch);
+}
+.iso-cavity {
+  fill: var(--iso-cavity);
+}
+.iso-cavity-line {
+  stroke: var(--iso-cavity);
+  stroke-width: 1.3;
+}
+.iso-strip {
+  stroke: var(--iso-strip, var(--iso-etch));
+  stroke-width: 1.75;
+}
+.iso-slot {
+  fill: var(--iso-edge);
+}
+.iso-handle {
+  stroke: var(--iso-edge);
+  stroke-width: 1.6;
+}
+.iso-plate {
+  fill: var(--iso-top);
+  stroke: var(--iso-edge);
+}
+.iso-label {
+  fill: var(--iso-label);
+}
+.iso-folder {
+  fill: var(--iso-folder);
+  stroke: var(--iso-folder-edge);
+}
+.iso-screen {
+  fill: var(--iso-screen);
+}
+.iso-screen-ink,
+.iso-screen-faint {
+  stroke-width: 1.2;
+}
+.iso-screen-ink {
+  stroke: var(--iso-screen-ink);
+}
+.iso-screen-faint {
+  stroke: var(--iso-screen-faint);
+}
+.iso-cursor {
+  fill: var(--iso-screen-ink);
+}
+.iso-coffee {
+  fill: var(--iso-coffee);
+}
+/* Cables: a tube drawn as an outline with a lighter core. */
+.iso-cable {
+  stroke: var(--iso-cable);
+  stroke-width: 3.4;
+}
+.iso-cable-core {
+  stroke: var(--iso-cable-core);
+  stroke-width: 1.2;
+}
+.iso-cable-shadow {
+  stroke: var(--iso-shade);
+  stroke-opacity: var(--iso-contact);
+  stroke-width: 3.4;
+}
+/* The floor: tile seams and perforated tiles. */
+.iso-seam {
+  stroke: var(--iso-seam);
+}
+.iso-perf {
+  fill: var(--iso-perf);
+}
+/* Shadows fade along their length; contact rims stack to darken where things meet the floor. */
+.iso-cast-0 {
+  stop-color: var(--iso-shade);
+  stop-opacity: var(--iso-cast-near);
+}
+.iso-cast-1 {
+  stop-color: var(--iso-shade);
+  stop-opacity: var(--iso-cast-far);
+}
+.iso-contact {
+  fill: var(--iso-shade);
+  fill-opacity: var(--iso-contact);
+}
+.iso-paper-shadow {
+  fill: var(--iso-shade);
+  fill-opacity: var(--iso-contact);
+}
+
+/* Continuous-form paper: sprocket holes in tear-off margins, bands, and log lines in columns. */
+.iso-paper {
+  fill: var(--iso-paper);
+  stroke: var(--iso-paper-edge);
+}
+.iso-page {
+  fill: var(--iso-page);
+}
+.iso-band {
+  fill: var(--iso-band);
+}
+.iso-tear {
+  stroke: var(--iso-ink-faint);
+  stroke-width: 0.8;
+  stroke-dasharray: 2 2;
+  stroke-linecap: butt;
+}
+.iso-ink,
+.iso-ink-faint,
+.iso-ink-level {
+  stroke-width: 1.3;
+}
+.iso-ink {
+  stroke: var(--iso-ink);
+}
+.iso-ink-faint {
+  stroke: var(--iso-ink-faint);
+}
+.iso-ink-level {
+  stroke: var(--iso-ink-level);
+}
+.iso-hole {
+  fill: var(--iso-hole);
+  stroke: var(--iso-paper-edge);
+  stroke-width: 0.6;
+}
+
+/* Servers beside the card need room to clear it, those below it room to fit on screen. */
+@container (width < 1100px) {
+  .iso-wide {
+    display: none;
+  }
+}
+@container (width < 640px) {
+  .iso-mid {
+    display: none;
+  }
+}
+
+/* Motion: the printouts feed in under the card, LEDs blink, writes travel to the secondaries and
+   PM2 blades restart now and then. Each moving part is a layer of its own (`layers` in
+   WelcomeScene.tsx) that moves only by translate and opacity, so the compositor runs it without
+   the main thread and nothing is painted again. */
+.iso-move-feed {
+  animation: iso-feed linear infinite;
+}
+@keyframes iso-feed {
+  from {
+    translate: 0 0;
+  }
+  to {
+    translate: var(--fx) var(--fy);
+  }
+}
+.iso-led {
+  fill: var(--iso-led);
+}
+.iso-move-blink {
+  animation: iso-blink 2s steps(1, end) infinite;
+}
+@keyframes iso-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  8% {
+    opacity: 0.25;
+  }
+  14% {
+    opacity: 1;
+  }
+}
+/* A write: a dot at the start of its link, carried along it. */
+.iso-sync {
+  stroke: var(--iso-led);
+  stroke-width: 3.5;
+  stroke-dasharray: 0 calc(var(--len) * 2);
+}
+.iso-move-sync {
+  animation: iso-sync 3.2s linear infinite;
+}
+@keyframes iso-sync {
+  0% {
+    translate: 0 0;
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+  60% {
+    translate: var(--dx) var(--dy);
+    opacity: 1;
+  }
+  61%,
+  100% {
+    translate: var(--dx) var(--dy);
+    opacity: 0;
+  }
+}
+.iso-move-restart {
+  animation: iso-restart 16s infinite;
+}
+@keyframes iso-restart {
+  0% {
+    animation-timing-function: ease-in;
+  }
+  2.5%,
+  7% {
+    translate: 0 var(--drop);
+    animation-timing-function: cubic-bezier(0.2, 0, 0, 1);
+  }
+  10% {
+    translate: 0 0;
+  }
+}
+.iso-move-light {
+  animation: iso-restart-light 16s infinite;
+  animation-delay: inherit;
+}
+@keyframes iso-restart-light {
+  0%,
+  9.8% {
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+}
+/* While a log parses the drawing leaves the page: pausing it still left its layers to tear down when
+   the dashboard replaced it, about 25 ms on the MongoDB and Nginx imports. */
+.iso-scene[data-still] {
+  display: none;
+}
+
+/* The light and dark themes cross-fade as one picture, without each button's own colour change. */
+html:active-view-transition *,
+html:active-view-transition *::before {
+  transition: none !important;
+}
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 180ms;
 }
 
 html {
@@ -54,6 +765,97 @@ html.dark body {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
+/* Text fields draw their own ring in the mode colour; a dialog card is focused only for its keys. */
+input:not([type="checkbox"]):focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[role="dialog"]:focus-visible {
+  outline: none;
+}
+
+/* Dropdowns: one chevron in place of the system arrow, and the open list styled like our menus
+   where the browser supports it (Chromium 135+); others keep their native list. */
+select {
+  appearance: none;
+  padding-right: 1.75rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-position: right 0.5rem center;
+  background-repeat: no-repeat;
+  background-size: 0.875rem;
+  cursor: pointer;
+}
+
+@supports (appearance: base-select) {
+  select,
+  ::picker(select) {
+    appearance: base-select;
+  }
+  select {
+    align-items: center;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  select::picker-icon {
+    display: none;
+  }
+  ::picker(select) {
+    margin-block: 6px;
+    max-height: 20rem;
+    scrollbar-width: thin;
+    scrollbar-color: #cbd5e1 transparent;
+    padding: 6px;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    background: #ffffff;
+    box-shadow: 0 10px 15px -3px rgb(15 23 42 / 0.08);
+    opacity: 0;
+    transition:
+      opacity 100ms ease-out,
+      display 100ms allow-discrete,
+      overlay 100ms allow-discrete;
+  }
+  select:open::picker(select) {
+    opacity: 1;
+    @starting-style {
+      opacity: 0;
+    }
+  }
+  html.dark ::picker(select) {
+    border-color: #334155;
+    background: #0f172a;
+  }
+  option {
+    padding: 6px 10px;
+    border-radius: 8px;
+    font-size: 13px;
+  }
+  option::checkmark {
+    order: 1;
+    margin-left: auto;
+    padding-left: 12px;
+  }
+  option:hover,
+  option:focus-visible {
+    outline: none;
+    background: #f1f5f9;
+  }
+  html.dark option:hover,
+  html.dark option:focus-visible {
+    background: #1e293b;
+  }
+}
+
+input[type="number"] {
+  appearance: textfield;
+}
+input[type="number"]::-webkit-inner-spin-button {
+  display: none;
+}
+input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--color-accent);
+}
 
 ::-webkit-scrollbar {
   width: 8px;
@@ -75,7 +877,17 @@ html.dark ::-webkit-scrollbar-thumb {
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+  ::details-content,
+  ::picker(select) {
+    transition-duration: 0.01ms !important;
+  }
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
   }
 }

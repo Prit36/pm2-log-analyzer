@@ -4,6 +4,7 @@
  */
 
 import init, { Pm2Engine } from "../wasm/pkg/pm2_core.js";
+import { FEED_BYTES, freeChunk } from "../utils/wasmFeed";
 import { normalizeModeCode, statusFamilyCode } from "../wasm/decodePartial";
 
 export type ShardRequest =
@@ -69,6 +70,19 @@ export type ShardRequest =
       minMs: number;
       dateFilter?: string | null | undefined;
       needSummary: boolean;
+    }
+  | {
+      type: "ENDPOINT_TIMELINE";
+      epoch: number;
+      shardIndex: number;
+      requestId: number;
+      normalizeMode: string;
+      statusFamily: string;
+      minMs: number;
+      dateFilter?: string | null | undefined;
+      /** Index into `METHODS`. */
+      method: number;
+      path: string;
     };
 
 /** Per-shard parse critical-path pieces (coordinator takes max across shards). */
@@ -110,6 +124,14 @@ export type ShardPartial = {
   reaggMs: number;
 };
 
+/** `[u32 daily length][PM2D daily wire][PM2H hourly wire]` for one endpoint. */
+export type ShardTimeline = {
+  type: "SHARD_TIMELINE";
+  shardIndex: number;
+  requestId: number;
+  wire: ArrayBuffer;
+};
+
 export type ShardError = {
   type: "SHARD_ERROR";
   shardIndex: number;
@@ -138,7 +160,7 @@ export type ShardReady = { type: "SHARD_READY" };
 
 export type ShardModeReady = { type: "SHARD_MODE_READY"; epoch: number };
 
-const CHUNK = 16 * 1024 * 1024;
+const CHUNK = 8 * 1024 * 1024;
 const LINE_EXTEND = 256 * 1024;
 
 let engine: Pm2Engine | null = null;
@@ -174,7 +196,24 @@ async function ensureInit(module: WebAssembly.Module) {
   ready = true;
 }
 
-async function parseFileRange(file: File, start: number, end: number): Promise<ShardTiming> {
+const turns: (() => void)[] = [];
+const turnChannel = new MessageChannel();
+turnChannel.port1.onmessage = () => turns.shift()?.();
+
+/** Resolves in a later task. File reads only progress between tasks. */
+function nextTurn(): Promise<void> {
+  return new Promise((resolve) => {
+    turns.push(resolve);
+    turnChannel.port2.postMessage(null);
+  });
+}
+
+async function parseFileRange(
+  file: File,
+  start: number,
+  end: number,
+  modeCode: number,
+): Promise<ShardTiming> {
   let readMs = 0;
   let copyIngestMs = 0;
   let feedMs = 0;
@@ -185,9 +224,9 @@ async function parseFileRange(file: File, start: number, end: number): Promise<S
   // does not discard the first complete line. The shard still owns [start, end).
   let off = start > 0 ? start - 1 : start;
 
-  // Pipelined multi-buffered prefetch queue (depth 2) into Wasm ingest window
-  const QUEUE_DEPTH = 2;
-  const pendingReads: Promise<{ chunk: Uint8Array; readTime: number }>[] = [];
+  // Reads in flight hide Blob read latency behind parsing.
+  const QUEUE_DEPTH = 3;
+  const pendingReads: Promise<{ chunk: Uint8Array<ArrayBuffer>; readTime: number }>[] = [];
 
   const enqueue = (chunkOff: number) => {
     if (chunkOff >= readEnd) return;
@@ -223,13 +262,18 @@ async function parseFileRange(file: File, start: number, end: number): Promise<S
     const { chunk, readTime } = await pendingReads.shift()!;
     readMs += readTime;
 
-    const tCopy = performance.now();
-    const n = writeIngest(chunk);
-    copyIngestMs += performance.now() - tCopy;
-
-    const tFeed = performance.now();
-    engine!.feed(n, chunkOff);
-    feedMs += performance.now() - tFeed;
+    for (let at = 0; at < chunk.length; at += FEED_BYTES) {
+      const tCopy = performance.now();
+      const n = writeIngest(chunk.subarray(at, at + FEED_BYTES));
+      const tFeed = performance.now();
+      engine!.feed(n, chunkOff + at);
+      copyIngestMs += tFeed - tCopy;
+      feedMs += performance.now() - tFeed;
+      await nextTurn();
+    }
+    freeChunk(chunk);
+    // Normalize new paths while the next chunk is still being read.
+    engine!.ensure_mode(modeCode);
 
     if (chunkOff >= end + LINE_EXTEND) break;
   }
@@ -253,6 +297,7 @@ export type ShardResponse =
   | ShardModeReady
   | ShardParsed
   | ShardPartial
+  | ShardTimeline
   | ShardStreamEnded
   | ShardChunkDone
   | ShardError;
@@ -285,6 +330,13 @@ function metaBuffers(): ShardMetaBuffers {
   return { cronWire, unmatchedWire, hourlyWire, datesWire, dailyWire };
 }
 
+/** "all" or no date: an empty filter. */
+function dateFilterBytes(dateFilter: string | null | undefined): Uint8Array {
+  return dateFilter && dateFilter !== "all"
+    ? new TextEncoder().encode(dateFilter)
+    : new Uint8Array();
+}
+
 self.onmessage = async (e: MessageEvent<ShardRequest>) => {
   const msg = e.data;
   try {
@@ -311,8 +363,8 @@ self.onmessage = async (e: MessageEvent<ShardRequest>) => {
     if (msg.type === "PARSE_SHARD") {
       const { file, start, end, shardIndex, epoch, normalizeMode } = msg;
       engine.clear();
-      const timing = await parseFileRange(file, start, end);
       const modeCode = normalizeModeCode(normalizeMode ?? "collapseIds");
+      const timing = await parseFileRange(file, start, end, modeCode);
       engine.ensure_mode(modeCode);
       const partialWireU8 = engine.reaggregate(modeCode, 0, 0, new Uint8Array(), true);
       const partialWire = transferableBuffer(partialWireU8);
@@ -360,7 +412,7 @@ self.onmessage = async (e: MessageEvent<ShardRequest>) => {
       let off = readStart;
       let bufOff = 0;
       while (bufOff < bytes.length) {
-        const take = Math.min(CHUNK, bytes.length - bufOff);
+        const take = Math.min(FEED_BYTES, bytes.length - bufOff);
         const tCopy = performance.now();
         const n = writeIngest(bytes.subarray(bufOff, bufOff + take));
         copyIngestMs += performance.now() - tCopy;
@@ -438,8 +490,8 @@ self.onmessage = async (e: MessageEvent<ShardRequest>) => {
     if (msg.type === "STREAM_CHUNK") {
       if (msg.epoch !== streamEpoch) return;
       const bytes = new Uint8Array(msg.buf);
-      for (let bufOff = 0; bufOff < bytes.length; bufOff += CHUNK) {
-        const take = Math.min(CHUNK, bytes.length - bufOff);
+      for (let bufOff = 0; bufOff < bytes.length; bufOff += FEED_BYTES) {
+        const take = Math.min(FEED_BYTES, bytes.length - bufOff);
         const tCopy = performance.now();
         const n = writeIngest(bytes.subarray(bufOff, bufOff + take));
         if (bufOff + take === bytes.length) {
@@ -547,7 +599,7 @@ self.onmessage = async (e: MessageEvent<ShardRequest>) => {
       engine.begin_shard(0, bytes.length, bytes.length);
       let off = 0;
       while (off < bytes.length) {
-        const take = Math.min(CHUNK, bytes.length - off);
+        const take = Math.min(FEED_BYTES, bytes.length - off);
         const tCopy = performance.now();
         const n = writeIngest(bytes.subarray(off, off + take));
         copyIngestMs += performance.now() - tCopy;
@@ -590,15 +642,11 @@ self.onmessage = async (e: MessageEvent<ShardRequest>) => {
 
     if (msg.type === "REAGGREGATE") {
       const t0 = performance.now();
-      const dateFilterBytes =
-        msg.dateFilter && msg.dateFilter !== "all"
-          ? new TextEncoder().encode(msg.dateFilter)
-          : new Uint8Array();
       const partial = engine.reaggregate(
         normalizeModeCode(msg.normalizeMode),
         statusFamilyCode(msg.statusFamily),
         msg.minMs,
-        dateFilterBytes,
+        dateFilterBytes(msg.dateFilter),
         msg.needSummary,
       );
       const reaggMs = performance.now() - t0;
@@ -612,6 +660,29 @@ self.onmessage = async (e: MessageEvent<ShardRequest>) => {
           reaggMs,
         } satisfies ShardPartial,
         [ab],
+      );
+      return;
+    }
+
+    if (msg.type === "ENDPOINT_TIMELINE") {
+      const wire = transferableBuffer(
+        engine.endpoint_timeline(
+          normalizeModeCode(msg.normalizeMode),
+          statusFamilyCode(msg.statusFamily),
+          msg.minMs,
+          dateFilterBytes(msg.dateFilter),
+          msg.method,
+          new TextEncoder().encode(msg.path),
+        ),
+      );
+      self.postMessage(
+        {
+          type: "SHARD_TIMELINE",
+          shardIndex: msg.shardIndex,
+          requestId: msg.requestId,
+          wire,
+        } satisfies ShardTimeline,
+        [wire],
       );
       return;
     }

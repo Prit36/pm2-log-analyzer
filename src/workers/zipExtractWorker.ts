@@ -1,10 +1,13 @@
 import { archiveSuffix, isArchiveName } from "../utils/archiveFormats";
 import { compileZipCoreModule } from "../wasm/loadZipCore";
 import init, {
+  ChunkInflater,
   classify_log_name_or_content,
+  crc32,
   FastDecompressor,
   InflateStream,
 } from "../wasm/pkg_zip/zip_core.js";
+import { type ChunkDecodeJob, type DecodedChunk, decodeChunks } from "./chunkDecoder";
 
 export type ExtractedFileItem = {
   name: string;
@@ -20,6 +23,8 @@ export type ExtractedArchiveResult = {
   skipped: string[];
   totalBytes: number;
   durationMs: number;
+  /** Entry ids and CRC-32s, from a checksum pass. */
+  checksums?: [number, number][] | undefined;
 };
 
 export type EntryExtractJob = {
@@ -40,10 +45,12 @@ export type ExtractedEntryResponse = {
   category: "pm2" | "mongo" | "nginx" | "archive";
   buffer: ArrayBuffer;
   size: number;
+  /** CRC-32 of the bytes, when the archive stores it. */
+  crc32?: number | undefined;
 };
 
 /**
- * Decode one ZIP entry or gzip member with bounded Wasm memory. PM2, Mongo and Nginx logs
+ * Decode one ZIP entry or gzip file with bounded Wasm memory. PM2, Mongo and Nginx logs
  * are streamed as ENTRY_BEGIN / ENTRY_CHUNK / ENTRY_END when `stream` is set; nested
  * archives and non-streamed logs come back whole as ENTRY_RESULT.
  */
@@ -72,12 +79,14 @@ export type EntryBeginResponse = {
   category: "pm2" | "mongo" | "nginx";
   size: number;
   /** Takes back chunk buffers once parsed, so the decoder reuses them. */
-  recycle: MessagePort;
+  recycle?: MessagePort | undefined;
 };
 
 export type ZipWorkerMessage =
   | { type: "EXTRACT_ENTRY"; payload: EntryExtractJob }
   | { type: "STREAM_DECODE"; payload: StreamDecodeJob }
+  | { type: "CHUNK_DECODE"; payload: ChunkDecodeJob & { name: string; cleanName: string } }
+  | { type: "CHECKSUM"; payload: { file: Blob } }
   | {
       type: "DECOMPRESS_GZ";
       payload: { id?: number | undefined; fileBuffer: ArrayBuffer; fileName: string };
@@ -89,6 +98,13 @@ export type ZipWorkerResponse =
   | { type: "ENTRY_BEGIN"; payload: EntryBeginResponse }
   | { type: "ENTRY_CHUNK"; payload: { id: number; offset: number; buffer: ArrayBuffer } }
   | { type: "ENTRY_END"; payload: { id: number; size: number } }
+  | {
+      type: "DECODED_CHUNK";
+      /** `log` is set on the log's first chunk. */
+      payload: DecodedChunk & { log?: Pick<ExtractedEntryResponse, "name" | "category"> };
+    }
+  | { type: "CHUNKS_DONE"; payload: { id: number; message?: string | undefined } }
+  | { type: "CHECKSUM"; payload: { crc32: number } }
   | { type: "RESULT"; payload: ExtractedArchiveResult }
   | { type: "ERROR"; payload: { message: string; id?: number | undefined } };
 
@@ -355,7 +371,10 @@ async function decodeWindows(
       if (status === 0) {
         if (inputOffset >= input.length) {
           const next = await pieces.next();
-          if (next.done) throw new Error(`Truncated compressed data: ${job.name}`);
+          if (next.done) {
+            if (!stream.end_input()) throw new Error(`Truncated compressed data: ${job.name}`);
+            continue;
+          }
           input = next.value;
           inputOffset = 0;
           continue;
@@ -380,6 +399,29 @@ async function decodeWindows(
   }
 }
 
+/** Category of a log from its name and first bytes; a nested archive gets its suffix. */
+function identifyLog(
+  name: string,
+  cleanName: string,
+  head: Uint8Array,
+): Pick<ExtractedEntryResponse, "name" | "category"> {
+  const suffix = archiveSuffix(head);
+  if (suffix || isArchiveName(cleanName)) {
+    return {
+      name: suffix && !isArchiveName(cleanName) ? cleanName + suffix : cleanName,
+      category: "archive",
+    };
+  }
+  const sniffed = classify_log_name_or_content(
+    name,
+    head.subarray(0, Math.min(head.byteLength, 4096)),
+  );
+  return {
+    name: cleanName,
+    category: sniffed === "mongo" ? "mongo" : sniffed === "nginx" ? "nginx" : "pm2",
+  };
+}
+
 type DecodeState = {
   /** Chosen from the first decoded window: streamed chunks or one whole buffer. */
   mode: "stream" | "whole" | undefined;
@@ -402,17 +444,8 @@ async function handleStreamDecode(job: StreamDecodeJob): Promise<void> {
   try {
     await decodeWindows(job, async (view) => {
       if (out.mode === undefined) {
-        const suffix = archiveSuffix(view);
-        if (suffix || isArchiveName(job.cleanName)) {
-          out.category = "archive";
-          if (suffix && !isArchiveName(job.cleanName)) name = job.cleanName + suffix;
-        } else {
-          const sniffed = classify_log_name_or_content(
-            job.format === "gzip" ? job.cleanName : job.name,
-            view.subarray(0, Math.min(view.byteLength, 4096)),
-          );
-          out.category = sniffed === "mongo" ? "mongo" : sniffed === "nginx" ? "nginx" : "pm2";
-        }
+        const named = job.format === "gzip" ? job.cleanName : job.name;
+        ({ name, category: out.category } = identifyLog(named, job.cleanName, view));
         const category = out.category;
         const streamed = category === "pm2" || category === "mongo" || category === "nginx";
         out.mode = job.stream && streamed ? "stream" : "whole";
@@ -482,11 +515,54 @@ async function handleStreamDecode(job: StreamDecodeJob): Promise<void> {
   );
 }
 
+/** Decode this worker's chunks of a log that several workers share. */
+async function handleChunkDecode(
+  job: ChunkDecodeJob & { name: string; cleanName: string },
+): Promise<void> {
+  await ensureWasm();
+  const inflater = new ChunkInflater();
+  try {
+    await decodeChunks(job, inflater, wasmMemory!, (chunk) => {
+      const log =
+        chunk.index === 0
+          ? { log: identifyLog(job.name, job.cleanName, new Uint8Array(chunk.buffer)) }
+          : {};
+      self.postMessage({ type: "DECODED_CHUNK", payload: { ...chunk, ...log } }, [chunk.buffer]);
+    });
+    self.postMessage({ type: "CHUNKS_DONE", payload: { id: job.id } });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    self.postMessage({ type: "CHUNKS_DONE", payload: { id: job.id, message } });
+  } finally {
+    inflater.free();
+  }
+}
+
+/** CRC-32 of a file's bytes, read a window at a time. */
+async function handleChecksum(file: Blob): Promise<void> {
+  await ensureWasm();
+  const read = (at: number) => file.slice(at, at + OUTPUT_WINDOW).arrayBuffer();
+  let checksum = 0;
+  let next = read(0);
+  for (let at = 0; at < file.size; at += OUTPUT_WINDOW) {
+    const bytes = new Uint8Array(await next);
+    next = read(at + OUTPUT_WINDOW);
+    // An unreadable next window fails when it is awaited.
+    next.catch(() => {});
+    checksum = crc32(bytes, checksum);
+  }
+  self.postMessage({ type: "CHECKSUM", payload: { crc32: checksum } });
+}
+
 self.onmessage = async (e: MessageEvent<ZipWorkerMessage>) => {
   const msg = e.data;
   try {
     if (msg.type === "STREAM_DECODE") {
       await handleStreamDecode(msg.payload);
+    } else if (msg.type === "CHUNK_DECODE") {
+      await handleChunkDecode(msg.payload);
+    } else if (msg.type === "CHECKSUM") {
+      await handleChecksum(msg.payload.file);
     } else if (msg.type === "EXTRACT_ENTRY") {
       await handleExtractEntry(msg.payload);
     } else if (msg.type === "DECOMPRESS_GZ") {

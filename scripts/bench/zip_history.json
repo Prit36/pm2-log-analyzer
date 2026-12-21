@@ -3166,5 +3166,329 @@
         "jsHeapUsedAfterMB": 27.31741714477539
       }
     ]
+  },
+  {
+    "id": "2026-12-11T18:08:39.143Z",
+    "method": "browser-app",
+    "app": "zip-archive",
+    "note": "baseline 7-TO-11-DEC.rar",
+    "git": {
+      "commit": "ce7a7dd",
+      "branch": "solid-migration",
+      "dirty": true
+    },
+    "file": "C:\\Users\\My_Home\\Desktop\\projects\\pm2-logs\\pm2-log-analyzer\\7-TO-11-DEC.rar",
+    "fileMB": 213.75569534301758,
+    "runs": 3,
+    "classification": {
+      "totalFiles": 5,
+      "pm2Files": 5,
+      "mongoFiles": 0,
+      "skippedFiles": 5
+    },
+    "summary": {
+      "extractWallSec": {
+        "avg": 3.5096666666666665,
+        "stddev": 0.001247219128924668,
+        "min": 3.508,
+        "max": 3.511
+      },
+      "uploadToReadySec": {
+        "avg": 4.418821533333333,
+        "stddev": 0.010447289009222548,
+        "min": 4.411291,
+        "max": 4.4335953
+      },
+      "throughputMBps": {
+        "avg": 502.7393193823912,
+        "stddev": 0.17868113524206616,
+        "min": 502.548336201806,
+        "max": 502.97810957940163
+      },
+      "browserRssPeakMB": {
+        "avg": 930.6692708333334,
+        "stddev": 35.56667979847059,
+        "min": 901.03515625,
+        "max": 980.68359375
+      },
+      "jsHeapPeakMB": {
+        "avg": 52.96809641520182,
+        "stddev": 0.025926148793077922,
+        "min": 52.93153381347656,
+        "max": 52.98875045776367
+      }
+    },
+    "iterations": [
+      {
+        "run": 1,
+        "extractWallSec": 3.511,
+        "uploadToReadySec": 4.4335953,
+        "throughputMBps": 502.548336201806,
+        "browserRssPeakMB": 910.2890625,
+        "jsHeapPeakMB": 52.984004974365234,
+        "jsHeapUsedAfterMB": 52.984004974365234
+      },
+      {
+        "run": 2,
+        "extractWallSec": 3.508,
+        "uploadToReadySec": 4.411291,
+        "throughputMBps": 502.97810957940163,
+        "browserRssPeakMB": 901.03515625,
+        "jsHeapPeakMB": 52.93153381347656,
+        "jsHeapUsedAfterMB": 52.93153381347656
+      },
+      {
+        "run": 3,
+        "extractWallSec": 3.51,
+        "uploadToReadySec": 4.4115783,
+        "throughputMBps": 502.6915123659661,
+        "browserRssPeakMB": 980.68359375,
+        "jsHeapPeakMB": 52.98875045776367,
+        "jsHeapUsedAfterMB": 52.98875045776367
+      }
+    ]
+  },
+  {
+    "id": "2026-12-11T19:11:11.476Z",
+    "method": "browser-app",
+    "app": "zip-archive",
+    "note": "settle fix, settled endpoints, nested dispatch, parallel RAR members",
+    "git": {
+      "commit": "ce7a7dd",
+      "branch": "solid-migration",
+      "dirty": true
+    },
+    "file": "C:\\Users\\My_Home\\Desktop\\projects\\pm2-logs\\pm2-log-analyzer\\7-TO-11-DEC.rar",
+    "fileMB": 213.75569534301758,
+    "runs": 3,
+    "classification": {
+      "totalFiles": 5,
+      "pm2Files": 5,
+      "mongoFiles": 0,
+      "skippedFiles": 5
+    },
+    "summary": {
+      "extractWallSec": {
+        "avg": 1.7236666666666667,
+        "stddev": 0.0030912061651652053,
+        "min": 1.721,
+        "max": 1.728
+      },
+      "uploadToReadySec": {
+        "avg": 2.400807933333333,
+        "stddev": 0.0073969646262654,
+        "min": 2.3951728,
+        "max": 2.4112581
+      },
+      "throughputMBps": {
+        "avg": 1023.6624695574977,
+        "stddev": 1.8336823170426302,
+        "min": 1021.0921344933687,
+        "max": 1025.245327370448
+      },
+      "browserRssPeakMB": {
+        "avg": 983.0690104166666,
+        "stddev": 7.994256394947545,
+        "min": 971.94140625,
+        "max": 990.36328125
+      },
+      "jsHeapPeakMB": {
+        "avg": 58.9252675374349,
+        "stddev": 2.8828248155635596,
+        "min": 54.85254669189453,
+        "max": 61.12202453613281
+      }
+    },
+    "iterations": [
+      {
+        "run": 1,
+        "extractWallSec": 1.722,
+        "uploadToReadySec": 2.3951728,
+        "throughputMBps": 1024.6499468086765,
+        "browserRssPeakMB": 986.90234375,
+        "jsHeapPeakMB": 61.12202453613281,
+        "jsHeapUsedAfterMB": 50.625030517578125
+      },
+      {
+        "run": 2,
+        "extractWallSec": 1.728,
+        "uploadToReadySec": 2.4112581,
+        "throughputMBps": 1021.0921344933687,
+        "browserRssPeakMB": 990.36328125,
+        "jsHeapPeakMB": 54.85254669189453,
+        "jsHeapUsedAfterMB": 50.620849609375
+      },
+      {
+        "run": 3,
+        "extractWallSec": 1.721,
+        "uploadToReadySec": 2.3959929,
+        "throughputMBps": 1025.245327370448,
+        "browserRssPeakMB": 971.94140625,
+        "jsHeapPeakMB": 60.801231384277344,
+        "jsHeapUsedAfterMB": 50.61845397949219
+      }
+    ]
+  },
+  {
+    "id": "2026-12-15T13:29:40.185Z",
+    "method": "browser-app",
+    "app": "zip-archive",
+    "note": "HEAD e5e91d1 (December state)",
+    "git": {
+      "commit": "e5e91d1",
+      "branch": "solid-migration",
+      "dirty": true
+    },
+    "file": "C:\\Users\\My_Home\\Desktop\\projects\\pm2-logs\\pm2-log-analyzer\\test_data\\methaq-api&mongodb-07-09.zip",
+    "fileMB": 81.18695259094238,
+    "runs": 3,
+    "classification": {
+      "totalFiles": 2,
+      "pm2Files": 1,
+      "mongoFiles": 1,
+      "skippedFiles": 1
+    },
+    "summary": {
+      "extractWallSec": {
+        "avg": 0.383,
+        "stddev": 0.016309506430300102,
+        "min": 0.366,
+        "max": 0.405
+      },
+      "uploadToReadySec": {
+        "avg": 0.9140298666666666,
+        "stddev": 0.025953477656547014,
+        "min": 0.8943404,
+        "max": 0.9507002999999998
+      },
+      "throughputMBps": {
+        "avg": 1814.6121645712255,
+        "stddev": 75.94557828501387,
+        "min": 1712.9831855679734,
+        "max": 1895.5141807514462
+      },
+      "browserRssPeakMB": {
+        "avg": 513.9453125,
+        "stddev": 1.5126117759576068,
+        "min": 512.12890625,
+        "max": 515.83203125
+      },
+      "jsHeapPeakMB": {
+        "avg": 20.038416544596355,
+        "stddev": 0.012464612804669817,
+        "min": 20.02172088623047,
+        "max": 20.05166244506836
+      }
+    },
+    "iterations": [
+      {
+        "run": 1,
+        "extractWallSec": 0.405,
+        "uploadToReadySec": 0.9507002999999998,
+        "throughputMBps": 1712.9831855679734,
+        "browserRssPeakMB": 513.875,
+        "jsHeapPeakMB": 20.02172088623047,
+        "jsHeapUsedAfterMB": 20.02172088623047
+      },
+      {
+        "run": 2,
+        "extractWallSec": 0.366,
+        "uploadToReadySec": 0.8943404,
+        "throughputMBps": 1895.5141807514462,
+        "browserRssPeakMB": 515.83203125,
+        "jsHeapPeakMB": 20.05166244506836,
+        "jsHeapUsedAfterMB": 20.05166244506836
+      },
+      {
+        "run": 3,
+        "extractWallSec": 0.378,
+        "uploadToReadySec": 0.8970488999999999,
+        "throughputMBps": 1835.3391273942573,
+        "browserRssPeakMB": 512.12890625,
+        "jsHeapPeakMB": 20.041866302490234,
+        "jsHeapUsedAfterMB": 20.041866302490234
+      }
+    ]
+  },
+  {
+    "id": "2026-12-15T13:29:51.999Z",
+    "method": "browser-app",
+    "app": "zip-archive",
+    "note": "HEAD e5e91d1 (December state)",
+    "git": {
+      "commit": "e5e91d1",
+      "branch": "solid-migration",
+      "dirty": true
+    },
+    "file": "C:\\Users\\My_Home\\Desktop\\projects\\pm2-logs\\pm2-log-analyzer\\test_data\\7-TO-11-DEC.rar",
+    "fileMB": 213.75569534301758,
+    "runs": 3,
+    "classification": {
+      "totalFiles": 5,
+      "pm2Files": 5,
+      "mongoFiles": 0,
+      "skippedFiles": 5
+    },
+    "summary": {
+      "extractWallSec": {
+        "avg": 1.1036666666666666,
+        "stddev": 0.023098821518760523,
+        "min": 1.08,
+        "max": 1.135
+      },
+      "uploadToReadySec": {
+        "avg": 1.4769597,
+        "stddev": 0.01203701973192135,
+        "min": 1.4647775,
+        "max": 1.4933478999999998
+      },
+      "throughputMBps": {
+        "avg": 1599.4078471305413,
+        "stddev": 33.160479560412035,
+        "min": 1554.5790382418863,
+        "max": 1633.7474151893898
+      },
+      "browserRssPeakMB": {
+        "avg": 910.3841145833334,
+        "stddev": 14.185399135668964,
+        "min": 895.2421875,
+        "max": 929.3515625
+      },
+      "jsHeapPeakMB": {
+        "avg": 53.46085103352865,
+        "stddev": 0.15239464464003313,
+        "min": 53.247982025146484,
+        "max": 53.59646224975586
+      }
+    },
+    "iterations": [
+      {
+        "run": 1,
+        "extractWallSec": 1.135,
+        "uploadToReadySec": 1.4933478999999998,
+        "throughputMBps": 1554.5790382418863,
+        "browserRssPeakMB": 895.2421875,
+        "jsHeapPeakMB": 53.247982025146484,
+        "jsHeapUsedAfterMB": 53.248233795166016
+      },
+      {
+        "run": 2,
+        "extractWallSec": 1.096,
+        "uploadToReadySec": 1.4727537000000002,
+        "throughputMBps": 1609.8970879603476,
+        "browserRssPeakMB": 906.55859375,
+        "jsHeapPeakMB": 53.59646224975586,
+        "jsHeapUsedAfterMB": 53.59671401977539
+      },
+      {
+        "run": 3,
+        "extractWallSec": 1.08,
+        "uploadToReadySec": 1.4647775,
+        "throughputMBps": 1633.7474151893898,
+        "browserRssPeakMB": 929.3515625,
+        "jsHeapPeakMB": 53.538108825683594,
+        "jsHeapUsedAfterMB": 53.538360595703125
+      }
+    ]
   }
 ]

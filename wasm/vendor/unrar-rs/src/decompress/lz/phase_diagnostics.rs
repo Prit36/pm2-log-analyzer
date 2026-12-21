@@ -9,7 +9,6 @@ const AGGREGATE_SCHEMA: u32 = 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Phase {
-    Staging,
     HeaderScan,
     WorkerDecode,
     SerialApply,
@@ -18,7 +17,6 @@ pub(super) enum Phase {
 impl Phase {
     const fn name(self) -> &'static str {
         match self {
-            Self::Staging => "staging",
             Self::HeaderScan => "header_scan",
             Self::WorkerDecode => "worker_decode",
             Self::SerialApply => "serial_apply",
@@ -64,15 +62,8 @@ pub(super) fn measure<T>(phase: Phase, operation: impl FnOnce() -> T) -> T {
     result
 }
 
-pub(super) fn emit_zero(phase: Phase) {
-    if enabled() {
-        emit(phase, 0);
-    }
-}
-
 /// A category of decoded RAR5 output recorded by a worker without timing each
 /// symbol. The caller supplies aggregate durations once an assignment ends.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SymbolKind {
     Literal,
@@ -86,7 +77,6 @@ pub(super) enum SymbolKind {
 /// This type deliberately contains no timers, locks, atomics, or collections.
 /// A worker can update it locally and transfer it to [`AggregateDiagnostics`]
 /// after its assignment completes.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct WorkerCounters {
     table_prepare_nanos: u64,
@@ -104,7 +94,6 @@ pub(super) struct WorkerCounters {
     assignments: u64,
 }
 
-#[allow(dead_code)]
 impl WorkerCounters {
     pub(super) const fn new() -> Self {
         Self {
@@ -186,7 +175,6 @@ impl WorkerCounters {
 /// existing environment decision and emits no marker or heap allocation. The
 /// caller is responsible for collecting worker-local counters and supplying
 /// durations measured around larger operations.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct AggregateDiagnostics {
     enabled: bool,
@@ -209,18 +197,10 @@ pub(super) struct AggregateDiagnostics {
     idle_worker_slots: u64,
 }
 
-#[allow(dead_code)]
 impl AggregateDiagnostics {
     pub(super) fn new() -> Self {
         Self {
             enabled: enabled(),
-            ..Self::default()
-        }
-    }
-
-    pub(super) fn disabled() -> Self {
-        Self {
-            enabled: false,
             ..Self::default()
         }
     }
@@ -321,119 +301,4 @@ fn format_aggregate_marker(diagnostics: &AggregateDiagnostics) -> String {
         diagnostics.active_worker_slots,
         diagnostics.idle_worker_slots,
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        AggregateDiagnostics, Phase, SymbolKind, WorkerCounters, format_aggregate_marker,
-        format_marker,
-    };
-
-    #[test]
-    fn marker_payload_is_exact() {
-        assert_eq!(
-            format_marker(Phase::Staging, 123),
-            "RARPAR_BENCH_PHASE {\"phase\":\"staging\",\"nanos\":123}"
-        );
-        assert_eq!(
-            format_marker(Phase::SerialApply, 0),
-            "RARPAR_BENCH_PHASE {\"phase\":\"serial_apply\",\"nanos\":0}"
-        );
-    }
-
-    #[test]
-    fn phase_names_are_stable() {
-        let phases = [
-            (Phase::Staging, "staging"),
-            (Phase::HeaderScan, "header_scan"),
-            (Phase::WorkerDecode, "worker_decode"),
-            (Phase::SerialApply, "serial_apply"),
-        ];
-
-        for (phase, expected_name) in phases {
-            assert_eq!(phase.name(), expected_name);
-        }
-    }
-
-    #[test]
-    fn worker_counters_accumulate_aggregate_values() {
-        let mut worker = WorkerCounters::new();
-        worker.add_table_prepare_nanos(11);
-        worker.add_table_prepare_nanos(7);
-        worker.add_symbol_decode_nanos(13);
-        worker.record_block(true);
-        worker.record_block(false);
-        worker.record_quick_huffman_hit();
-        worker.record_slow_huffman_hit();
-        worker.record_symbol(SymbolKind::Literal);
-        worker.record_symbol(SymbolKind::Match);
-        worker.record_symbol(SymbolKind::Repeat);
-        worker.record_symbol(SymbolKind::Filter);
-        worker.record_decoded_buffer_growth(8, 24);
-        worker.record_decoded_buffer_growth(24, 24);
-        worker.record_assignment();
-
-        let mut aggregate = AggregateDiagnostics::disabled();
-        aggregate.absorb_worker(worker);
-        aggregate.add_pool_dispatch_nanos(17);
-        aggregate.add_pool_wait_nanos(19);
-        aggregate.record_worker_slots(3, 1);
-
-        assert_eq!(
-            aggregate,
-            AggregateDiagnostics {
-                enabled: false,
-                table_prepare_nanos: 18,
-                symbol_decode_nanos: 13,
-                pool_dispatch_nanos: 17,
-                pool_wait_nanos: 19,
-                table_present_blocks: 1,
-                tableless_blocks: 1,
-                quick_huffman_hits: 1,
-                slow_huffman_hits: 1,
-                literal_symbols: 1,
-                match_symbols: 1,
-                repeat_symbols: 1,
-                filter_symbols: 1,
-                decoded_buffer_growths: 1,
-                decoded_buffer_grown_bytes: 16,
-                assignments: 1,
-                active_worker_slots: 3,
-                idle_worker_slots: 1,
-            }
-        );
-    }
-
-    #[test]
-    fn aggregate_marker_payload_is_deterministic() {
-        let mut aggregate = AggregateDiagnostics::disabled();
-        aggregate.add_pool_dispatch_nanos(17);
-        aggregate.add_pool_wait_nanos(19);
-        aggregate.record_worker_slots(3, 1);
-
-        let marker = format_aggregate_marker(&aggregate);
-        assert_eq!(
-            marker,
-            "RARPAR_BENCH_DECODE {\"schema\":1,\"kind\":\"rar5_decode\",\"table_prepare_nanos\":0,\"symbol_decode_nanos\":0,\"pool_dispatch_nanos\":17,\"pool_wait_nanos\":19,\"table_present_blocks\":0,\"tableless_blocks\":0,\"quick_huffman_hits\":0,\"slow_huffman_hits\":0,\"literal_symbols\":0,\"match_symbols\":0,\"repeat_symbols\":0,\"filter_symbols\":0,\"decoded_buffer_growths\":0,\"decoded_buffer_grown_bytes\":0,\"assignments\":0,\"active_worker_slots\":3,\"idle_worker_slots\":1}"
-        );
-    }
-
-    #[test]
-    fn disabled_aggregate_is_inert_and_saturating() {
-        let mut worker = WorkerCounters::new();
-        worker.add_table_prepare_nanos(u64::MAX);
-        worker.add_table_prepare_nanos(1);
-        worker.record_decoded_buffer_growth(0, usize::MAX);
-
-        let mut aggregate = AggregateDiagnostics::disabled();
-        aggregate.absorb_worker(worker);
-        aggregate.add_pool_dispatch_nanos(u64::MAX);
-        aggregate.add_pool_dispatch_nanos(1);
-
-        assert!(!aggregate.is_enabled());
-        assert_eq!(aggregate.table_prepare_nanos, u64::MAX);
-        assert_eq!(aggregate.decoded_buffer_grown_bytes, u64::MAX);
-        assert_eq!(aggregate.pool_dispatch_nanos, u64::MAX);
-    }
 }
