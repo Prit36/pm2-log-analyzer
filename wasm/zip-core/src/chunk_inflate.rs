@@ -1,6 +1,6 @@
 //! One worker's share of a deflate stream that several browser workers decode together.
 
-use inflate_core::{Decoded, Decoder, Start, WINDOW, decode, speculate};
+use inflate_core::{Decoded, Decoder, Start, Symbols, WINDOW, decode, speculate};
 use std::sync::atomic::AtomicBool;
 use wasm_bindgen::prelude::*;
 
@@ -15,8 +15,7 @@ pub struct ChunkInflater {
     input: Vec<u8>,
     wide: Vec<u16>,
     narrow: Vec<u8>,
-    /// Bytes 0-255 as they are, then the window: what each 16-bit symbol stands for.
-    symbols: Vec<u8>,
+    symbols: Symbols,
     window: Box<[u8; WINDOW]>,
     start: usize,
     decoded: Decoded,
@@ -49,16 +48,12 @@ impl ChunkInflater {
 impl ChunkInflater {
     #[wasm_bindgen(constructor)]
     pub fn new() -> ChunkInflater {
-        let mut symbols = vec![0; 256 + WINDOW];
-        for (byte, slot) in symbols[..256].iter_mut().enumerate() {
-            *slot = byte as u8;
-        }
         ChunkInflater {
             decoder: Decoder::new(),
             input: Vec::new(),
             wide: Vec::new(),
             narrow: Vec::new(),
-            symbols,
+            symbols: Symbols::default(),
             window: Box::new([0; WINDOW]),
             start: 0,
             decoded: Decoded {
@@ -147,14 +142,14 @@ impl ChunkInflater {
 
     /// Replace the window by the one after this chunk and return its pointer.
     pub fn next_window(&mut self) -> usize {
-        self.symbols[256..].copy_from_slice(&self.window[..]);
+        self.symbols.set_window(&self.window);
         let narrow = self.narrow.len();
         if narrow >= WINDOW {
             self.window.copy_from_slice(&self.narrow[narrow - WINDOW..]);
         } else if !self.wide.is_empty() {
             let last = &self.wide[self.wide.len() - WINDOW..];
             for (slot, &symbol) in self.window.iter_mut().zip(last) {
-                *slot = self.symbols[usize::from(symbol)];
+                *slot = self.symbols.byte(symbol);
             }
         } else {
             self.window.copy_within(narrow.., 0);
@@ -167,28 +162,9 @@ impl ChunkInflater {
     pub fn resolve(&mut self) {
         let count = self.marked();
         let base = self.wide.as_mut_ptr();
-        // SAFETY: the symbols after the window are read 16 at a time and written as bytes
-        // from the start of the same buffer, which never catches up with the reads.
-        unsafe {
-            let from = base.add(WINDOW);
-            let to = base.cast::<u8>();
-            let mut at = 0;
-            while at + 16 <= count {
-                let symbols = from.add(at).cast::<[u16; 16]>().read();
-                let bytes = if symbols.iter().fold(0, |all, symbol| all | symbol) < 256 {
-                    symbols.map(|symbol| symbol as u8)
-                } else {
-                    symbols.map(|symbol| self.symbols[usize::from(symbol)])
-                };
-                to.add(at).cast::<[u8; 16]>().write(bytes);
-                at += 16;
-            }
-            while at < count {
-                let symbol = from.add(at).read();
-                to.add(at).write(self.symbols[usize::from(symbol)]);
-                at += 1;
-            }
-        }
+        // SAFETY: the bytes go to the start of the buffer that holds the symbols after the
+        // window, so they take up less room than the symbols already read.
+        unsafe { self.symbols.resolve(base.add(WINDOW), base.cast(), count) };
     }
 
     pub fn head_ptr(&self) -> usize {

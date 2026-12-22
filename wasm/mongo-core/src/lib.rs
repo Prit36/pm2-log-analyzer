@@ -1,6 +1,6 @@
 //! MongoDB log analyzer Wasm core: parse bytes → compact columnar store → microsecond reagg.
 
-pub use store::{Engine, MONGO_LINE_EXTEND, Records};
+pub use store::{Engine, Records};
 
 use reagg::{Filters, LogQuery};
 
@@ -180,24 +180,7 @@ impl MongoEngine {
         engine
     }
 
-    /// Parse shard slice [shard_start..shard_end] with lookahead up to MONGO_LINE_EXTEND.
-    /// Used natively by the desktop app's worker threads with zero-copy memory-mapped slices.
-    pub fn parse_shard(
-        &mut self,
-        slice: &[u8],
-        shard_start: f64,
-        shard_end: f64,
-        file_size: f64,
-    ) -> usize {
-        self.inner.parse_shard(
-            slice,
-            shard_start as usize,
-            shard_end as usize,
-            file_size as usize,
-        )
-    }
-
-    /// Feed a byte slice directly. Used natively by the desktop app with memory-mapped slices.
+    /// Feed a byte slice directly. Used natively by the desktop app.
     pub fn feed_slice(&mut self, data: &[u8]) -> u32 {
         self.inner.feed_slice(data)
     }

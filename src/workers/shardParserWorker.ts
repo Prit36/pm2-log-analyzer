@@ -4,6 +4,7 @@
  */
 
 import init, { Pm2Engine } from "../wasm/pkg/pm2_core.js";
+import { readRange } from "../utils/readRange";
 import { FEED_BYTES, freeChunk } from "../utils/wasmFeed";
 import { normalizeModeCode, statusFamilyCode } from "../wasm/decodePartial";
 
@@ -162,7 +163,8 @@ export type ShardReady = { type: "SHARD_READY" };
 
 export type ShardModeReady = { type: "SHARD_MODE_READY"; epoch: number };
 
-const CHUNK = 8 * 1024 * 1024;
+/** New paths are normalized after each this many bytes. */
+const NORMALIZE_BYTES = 8 * 1024 * 1024;
 const LINE_EXTEND = 256 * 1024;
 
 let engine: Pm2Engine | null = null;
@@ -198,18 +200,6 @@ async function ensureInit(module: WebAssembly.Module) {
   ready = true;
 }
 
-const turns: (() => void)[] = [];
-const turnChannel = new MessageChannel();
-turnChannel.port1.onmessage = () => turns.shift()?.();
-
-/** Resolves in a later task. File reads only progress between tasks. */
-function nextTurn(): Promise<void> {
-  return new Promise((resolve) => {
-    turns.push(resolve);
-    turnChannel.port2.postMessage(null);
-  });
-}
-
 async function parseFileRange(
   file: File,
   start: number,
@@ -226,58 +216,26 @@ async function parseFileRange(
   // does not discard the first complete line. The shard still owns [start, end).
   let off = start > 0 ? start - 1 : start;
 
-  // Reads in flight hide Blob read latency behind parsing.
-  const QUEUE_DEPTH = 3;
-  const pendingReads: Promise<{ chunk: Uint8Array<ArrayBuffer>; readTime: number }>[] = [];
-
-  const enqueue = (chunkOff: number) => {
-    if (chunkOff >= readEnd) return;
-    const take = Math.min(CHUNK, readEnd - chunkOff);
-    const t0 = performance.now();
-    const slice = file.slice(chunkOff, chunkOff + take);
-    pendingReads.push(
-      slice.arrayBuffer().then((buf) => ({
-        chunk: new Uint8Array(buf),
-        readTime: performance.now() - t0,
-      })),
-    );
-  };
-
-  let readNextOff = off;
-  for (let q = 0; q < QUEUE_DEPTH && readNextOff < readEnd; q++) {
-    const take = Math.min(CHUNK, readEnd - readNextOff);
-    enqueue(readNextOff);
-    readNextOff += take;
-  }
-
-  while (off < readEnd && pendingReads.length > 0) {
-    const chunkOff = off;
-    const take = Math.min(CHUNK, readEnd - off);
-    off += take;
-
-    if (readNextOff < readEnd) {
-      const takeNext = Math.min(CHUNK, readEnd - readNextOff);
-      enqueue(readNextOff);
-      readNextOff += takeNext;
-    }
-
-    const { chunk, readTime } = await pendingReads.shift()!;
-    readMs += readTime;
-
+  let normalizedTo = off;
+  let tRead = performance.now();
+  for await (const chunk of readRange(file, off, readEnd)) {
+    readMs += performance.now() - tRead;
     for (let at = 0; at < chunk.length; at += FEED_BYTES) {
       const tCopy = performance.now();
       const n = writeIngest(chunk.subarray(at, at + FEED_BYTES));
       const tFeed = performance.now();
-      engine!.feed(n, chunkOff + at);
+      engine!.feed(n, off + at);
       copyIngestMs += tFeed - tCopy;
       feedMs += performance.now() - tFeed;
-      await nextTurn();
     }
+    off += chunk.length;
     freeChunk(chunk);
-    // Normalize new paths while the next chunk is still being read.
-    engine!.ensure_mode(modeCode);
-
-    if (chunkOff >= end + LINE_EXTEND) break;
+    // Normalize new paths while the next chunks are still being read.
+    if (off - normalizedTo >= NORMALIZE_BYTES) {
+      normalizedTo = off;
+      engine!.ensure_mode(modeCode);
+    }
+    tRead = performance.now();
   }
 
   const tEnd = performance.now();

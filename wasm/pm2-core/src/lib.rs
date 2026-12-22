@@ -57,6 +57,11 @@ impl Pm2Engine {
             .reaggregate_decoded(normalize_mode, status_family, min_ms, date_filter, need_summary)
     }
 
+    /// See [`Engine::feed_slice`].
+    pub fn feed_slice(&mut self, bytes: &[u8], offset: u64) {
+        self.inner.feed_slice(bytes, offset);
+    }
+
     /// See [`Engine::begin_lines`].
     pub fn begin_lines(&mut self, bytes: usize) {
         self.inner.begin_lines(bytes);

@@ -701,6 +701,95 @@ static KRAFT: [u16; 4096] = {
     sums
 };
 
+/// Room for every 16-bit symbol, and for the 4 bytes a wide lookup of the last one reads.
+const SYMBOLS: usize = (1 << 16) + 3;
+
+/// The byte every 16-bit symbol stands for: bytes 0-255 as they are, then the window.
+pub struct Symbols(Box<[u8; SYMBOLS]>);
+
+impl Default for Symbols {
+    fn default() -> Self {
+        let mut bytes = Box::new([0; SYMBOLS]);
+        for (byte, slot) in bytes[..256].iter_mut().enumerate() {
+            *slot = byte as u8;
+        }
+        Self(bytes)
+    }
+}
+
+impl Symbols {
+    /// Read the markers from `window` from now on.
+    pub fn set_window(&mut self, window: &[u8; WINDOW]) {
+        self.0[256..256 + WINDOW].copy_from_slice(window);
+    }
+
+    #[inline(always)]
+    pub fn byte(&self, symbol: u16) -> u8 {
+        self.0[usize::from(symbol)]
+    }
+
+    /// Write the byte of each of the `count` symbols at `from` to `to`.
+    ///
+    /// # Safety
+    /// `from` must be valid for reading `count` symbols and `to` for writing `count` bytes.
+    /// They may overlap when `to` is not past `from`.
+    pub unsafe fn resolve(&self, from: *const u16, to: *mut u8, count: usize) {
+        const STEP: usize = 16;
+        let mut at = 0;
+        // SAFETY: in bounds by the caller's promise. Each step reads its symbols before it
+        // writes their bytes, which take less room, so it never overwrites unread ones.
+        unsafe {
+            while at + STEP <= count {
+                let symbols = from.add(at).cast::<[u16; STEP]>().read_unaligned();
+                let bytes = self.bytes(symbols);
+                to.add(at).cast::<[u8; STEP]>().write_unaligned(bytes);
+                at += STEP;
+            }
+            while at < count {
+                to.add(at).write(self.byte(from.add(at).read()));
+                at += 1;
+            }
+        }
+    }
+
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+    #[inline(always)]
+    fn bytes(&self, symbols: [u16; 16]) -> [u8; 16] {
+        // Collecting the bytes in registers saves most of the stores.
+        let word = |from: usize| {
+            (0..8).fold(0, |word, i| {
+                word | u64::from(self.byte(symbols[from + i])) << (8 * i)
+            })
+        };
+        (u128::from(word(0)) | u128::from(word(8)) << 64).to_le_bytes()
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    #[inline(always)]
+    fn bytes(&self, symbols: [u16; 16]) -> [u8; 16] {
+        use std::arch::x86_64::*;
+        // SAFETY: a symbol is at most 65,535, and the table is 3 bytes longer than that.
+        unsafe {
+            let [low, high] = std::mem::transmute::<[u16; 16], [__m128i; 2]>(symbols);
+            let lookup = |symbols| {
+                let words =
+                    _mm256_i32gather_epi32::<1>(self.0.as_ptr().cast(), _mm256_cvtepu16_epi32(symbols));
+                _mm256_and_si256(words, _mm256_set1_epi32(0xFF))
+            };
+            // Packing works per 128-bit half, so the quarters have to be put in order.
+            let pairs = _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_packus_epi32(
+                lookup(low),
+                lookup(high),
+            ));
+            let bytes = _mm_packus_epi16(
+                _mm256_castsi256_si128(pairs),
+                _mm256_extracti128_si256::<1>(pairs),
+            );
+            std::mem::transmute::<__m128i, [u8; 16]>(bytes)
+        }
+    }
+}
+
 /// First bit position in `from..to` where a non-final dynamic block header is valid.
 fn find_candidate(dec: &mut Decoder, data: &[u8], from: usize, to: usize) -> Option<usize> {
     const STEP: usize = 48;

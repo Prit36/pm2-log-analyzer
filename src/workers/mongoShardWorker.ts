@@ -5,6 +5,7 @@
  */
 
 import type { LinePiece } from "../utils/lineCutter";
+import { readRange } from "../utils/readRange";
 import { FEED_BYTES, freeChunk } from "../utils/wasmFeed";
 import init, { MongoEngine } from "../wasm/pkg_mongo/mongo_core.js";
 
@@ -66,14 +67,11 @@ function transferableBuffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
-const READ_CHUNK = 8 * 1024 * 1024;
-const READ_AHEAD = 3;
-
 /**
- * Parse the lines `parse_shard` would own in `[start, end)`, reading the log in
- * pipelined chunks instead of copying the whole range into Wasm: skip to the first line that
- * starts in the range (the byte before `start` tells whether one starts there), feed through `end`, then finish a line that crosses
- * `end` from the lookahead, dropping it when it runs past the lookahead before EOF.
+ * Parse the lines that start in `[start, end)` while the log is read: skip to the first one
+ * (the byte before `start` tells whether one starts there), feed through `end`, then finish a
+ * line that crosses `end` from the lookahead, dropping it when it runs past the lookahead
+ * before EOF.
  */
 async function parseRange(
   into: MongoEngine,
@@ -83,25 +81,10 @@ async function parseRange(
   totalSize: number,
 ) {
   const readEnd = Math.min(totalSize, end + LINE_EXTEND);
-  const reads: Promise<ArrayBuffer>[] = [];
-  const readStart = Math.max(0, start - 1);
-  let next = readStart;
-  const fill = () => {
-    while (reads.length < READ_AHEAD && next < readEnd) {
-      const stop = Math.min(readEnd, next + READ_CHUNK);
-      reads.push(file.slice(next, stop).arrayBuffer());
-      next = stop;
-    }
-  };
-  fill();
-  let offset = readStart;
+  let offset = Math.max(0, start - 1);
   let skipping = start > 0;
   let lastFed = -1;
-  let bytes = new Uint8Array();
-  while (reads.length > 0) {
-    freeChunk(bytes);
-    bytes = new Uint8Array(await reads.shift()!);
-    fill();
+  for await (const bytes of readRange(file, offset, readEnd)) {
     const chunkStart = offset;
     offset += bytes.length;
     let from = 0;
@@ -113,20 +96,24 @@ async function parseRange(
     }
     if (chunkStart + from < end) {
       const to = Math.min(bytes.length, end - chunkStart);
-      feedBytes(into, bytes.subarray(from, to));
-      lastFed = bytes[to - 1]!;
+      if (to > from) {
+        feedBytes(into, bytes.subarray(from, to));
+        lastFed = bytes[to - 1]!;
+      }
       from = to;
     }
-    if (offset <= end || from >= bytes.length) continue;
-    // Lookahead: only a line that started before `end` continues here.
-    if (lastFed === -1 || lastFed === 10) break;
-    const newline = bytes.indexOf(10, from);
-    if (newline >= 0) {
-      feedBytes(into, bytes.subarray(from, newline + 1));
-      break;
+    if (offset > end && from < bytes.length) {
+      // Lookahead: only a line that started before `end` continues here.
+      if (lastFed === -1 || lastFed === 10) break;
+      const newline = bytes.indexOf(10, from);
+      if (newline >= 0) {
+        feedBytes(into, bytes.subarray(from, newline + 1));
+        break;
+      }
+      feedBytes(into, bytes.subarray(from));
+      lastFed = bytes[bytes.length - 1]!;
     }
-    feedBytes(into, bytes.subarray(from));
-    lastFed = bytes[bytes.length - 1]!;
+    freeChunk(bytes);
   }
   // A crossing line with no newline in the lookahead is only complete at EOF.
   if (readEnd >= totalSize) into.end_shard();

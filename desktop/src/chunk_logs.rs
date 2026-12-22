@@ -16,9 +16,9 @@ const MONGO_CHUNKS: usize = 4;
 /// Write a chunk behind the line it finishes; `buffer` then holds whole lines.
 fn whole_lines(buffer: &mut Vec<u8>, chunk: &Chunk, fill: &mut dyn FnMut(&mut [u8])) {
     let unfinished = chunk.unfinished.len();
-    buffer.clear();
-    buffer.extend_from_slice(chunk.unfinished);
+    // Only what the last chunk did not reach is zeroed.
     buffer.resize(unfinished + chunk.len, 0);
+    buffer[..unfinished].copy_from_slice(chunk.unfinished);
     fill(&mut buffer[unfinished..]);
     if !chunk.last {
         let end = memchr::memrchr(b'\n', &buffer[unfinished..]);

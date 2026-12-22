@@ -77,7 +77,7 @@ impl Engine {
         added
     }
 
-    /// Feed bytes borrowed from outside the engine (native mmap fast path, zero copy).
+    /// Feed bytes borrowed from outside the engine (native, zero copy).
     pub fn feed_slice(&mut self, view: &[u8], abs_off: u64) -> u32 {
         self.feed_view(view, abs_off)
     }

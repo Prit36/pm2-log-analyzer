@@ -134,47 +134,30 @@ impl<'a> Ingest<'a> {
     }
 }
 
-/// Align complete lines once, including lines longer than the normal lookahead.
-pub(super) fn parse_slice(
-    data: &[u8],
+/// Parse a log on all threads.
+pub(super) fn parse_log(
+    log: LogBytes,
     progress: &SharedProgress<'_>,
     cpus: usize,
 ) -> Vec<nginx_core::Engine> {
     if progress.nginx.is_some_and(|context| !context.prepare()) {
         return Vec::new();
     }
-    let plan = pm2_shard_plan(data.len(), cpus.min(16));
-    let mut boundaries = Vec::with_capacity(plan.len() + 1);
-    boundaries.push(0);
-    for &(start, _) in plan.iter().skip(1) {
-        let end = if data[start - 1] == b'\n' {
-            start
-        } else {
-            data[start..]
-                .iter()
-                .position(|byte| *byte == b'\n')
-                .map_or(data.len(), |offset| start + offset + 1)
-        };
-        if boundaries.last() != Some(&end) {
-            boundaries.push(end);
-        }
-    }
-    if boundaries.last() != Some(&data.len()) {
-        boundaries.push(data.len());
-    }
-    boundaries
-        .par_windows(2)
+    log.line_ranges(pm2_shard_plan(log.len(), cpus.min(16)))
+        .into_par_iter()
         .filter_map(|range| {
             let mut engine = nginx_core::Engine::new();
-            for bytes in data[range[0]..range[1]].chunks(16 * 1024 * 1024) {
-                if progress.nginx.is_some_and(|context| !context.current()) {
-                    return None;
+            let cancelled = || progress.nginx.is_some_and(|context| !context.current());
+            log.read(range, |bytes| {
+                for bytes in bytes.chunks(16 * 1024 * 1024) {
+                    if !cancelled() {
+                        engine.feed_slice(bytes);
+                        progress.add(bytes.len() as u64);
+                    }
                 }
-                engine.feed_slice(bytes);
-                progress.add(bytes.len() as u64);
-            }
+            });
             engine.end_source();
-            Some(engine)
+            (!cancelled()).then_some(engine)
         })
         .collect()
 }
@@ -219,7 +202,7 @@ pub fn ingest_nginx_text(
     let context = Ingest::new(&options, state, generation, true);
     let mut progress = SharedProgress::new(Some(&app), text.len() as u64);
     progress.nginx = Some(&context);
-    let shards = parse_slice(text.as_bytes(), &progress, available_parallelism());
+    let shards = parse_log(text.as_bytes().into(), &progress, available_parallelism());
     context
         .finish(shards, Vec::new(), started)?
         .ok_or_else(|| "No Nginx log text provided".into())

@@ -17,7 +17,7 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
    - Cross-Origin Isolation (COOP/COEP) enabled.
 2. **Native Desktop Application (Windows, Rust + WebView2)**:
    - One executable: a Win32 window (`desktop/src/shell.rs`) that shows the UI in the system WebView2 runtime and runs the native Rust cores. No app framework.
-   - Memory-mapped file I/O (`mmap`) with Rayon multi-threading (up to 16 CPU shards).
+   - Rayon multi-threading over line-aligned ranges of a raw log (up to 16 CPU shards). Each range is read through its own file handle, 256 KB at a time (`raw_log.rs`); archives are memory-mapped.
    - High-throughput entry decompression: large GZIP members and ZIP entries inflate on all cores (`par_inflate.rs`, rapidgzip-style block search with 32 KiB window markers, CRC-32 verified, libdeflate fallback) and are parsed on the same threads as they decode (`chunk_logs.rs`), so a decoded log is never whole in memory; smaller ones go through `libdeflater`, plus streaming raw-deflate iterators.
    - Ephemeral loopback HTTP payload server (`PayloadServer` on `127.0.0.1` at 300+ MB/s) to eliminate IPC serialization bottlenecks.
    - Detached-thread unmapping to avoid Windows `UnmapViewOfFile` stalls.
@@ -55,7 +55,7 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
 - **Timing Accuracy**: Seconds become milliseconds. Missing or invalid timings remain unavailable; valid zero timings count in averages and percentiles. Upstream values sum recorded numeric attempts. Measurement coverage is shown alongside latency.
 - **Filtering**: Path search, method, status family or code, endpoint, client, referrer or user agent, logged date, normalization, timing metric, minimum duration, sort order, and Top N. Days and hours use log-local time rather than the computer timezone.
 - **Bounded Reports**: Endpoint results respect Top N; client/referrer/user-agent tables show the exact top 100 with distinct totals. Excel exports the current report with filter metadata and unavailable timings as blank cells.
-- **Shared Rust Core**: Compact retained rows, interned strings, sparse quantile buckets, and binary partial merging. Browser parsing uses up to four persistent shard workers that copy 512 KB at a time into Wasm; native parsing uses mmap/Rayon shards. Append parses incoming sources only and commits after successful aggregation.
+- **Shared Rust Core**: Compact retained rows, interned strings, sparse quantile buckets, and binary partial merging. Browser parsing uses up to four persistent shard workers that stream their part of a file (`src/utils/readRange.ts`) into Wasm; native parsing uses Rayon shards. Append parses incoming sources only and commits after successful aggregation.
 - See [Nginx formats, architecture, and benchmarks](docs/nginx-analysis.md) for examples and reproduction commands.
 
 ### MongoDB Slow Query & Performance Diagnostics
@@ -302,6 +302,31 @@ A large ZIP or GZIP log on the desktop used to be inflated into one buffer and t
 
 Medians of three fresh runs per build, alternating with `3ca51bb` on one machine; memory is private memory, of the whole app on the desktop and of the page process in the browser. Raw logs and RAR files with one log stay within run-to-run noise on both targets. On the desktop, the nested RAR and the batch use more CPU time (3.6 → 5.3 s and 3.1 → 4.5 s), because large nested GZIP logs now decode on all cores too. Full reports match the previous build on 46 browser imports, 13 desktop samples and 85 generated archives (cut, damaged, joined, nested, lines of 5 MB), except which of the Nginx requests tied at the cut-off second the request list keeps.
 
+### 4i. Streamed Reads and Faster Marker Resolving (December 22, 2026)
+
+| Browser, upload → ready | Time before → after | Peak memory before → after |
+|---|---:|---:|
+| PM2 log (269 MB) | 251 → 201 ms | 303 → 214 MB |
+| MongoDB log (459 MB) | 354 → 300 ms | 407 → 306 MB |
+| Nginx log (393 MB) | 318 → 271 ms | 347 → 314 MB |
+| PM2 log (2.7 GB) | 1,318 → 1,019 ms | 552 → 458 MB |
+| MongoDB log (2.3 GB) | 1,234 → 966 ms | 784 → 569 MB |
+| ZIP, MongoDB (30 MB) | 385 → 368 ms | 380 → 403 MB |
+
+| Desktop, native import | Cached file | File not in the Windows cache | Peak working set |
+|---|---:|---:|---:|
+| PM2 log (269 MB) | 38.5 → 36.2 ms | 224 → 106 ms | 312 → 58 MB |
+| MongoDB log (459 MB) | 63.3 → 63.1 ms | 375 → 207 ms | 471 → 43 MB |
+| Nginx log (393 MB) | 69.9 → 64.6 ms | 379 → 199 ms | 464 → 101 MB |
+| PM2 log (2.7 GB) | 327 → 294 ms | 2,036 → 840 ms | 2,898 → 337 MB |
+| MongoDB log (2.3 GB) | 286 → 262 ms | 1,535 → 898 ms | 2,247 → 76 MB |
+| GZIP, one PM2 log (44 MB) | 90 → 82 ms | | 136 → 136 MB |
+| ZIP, one PM2 log (42 MB) | 86 → 78 ms | | 132 → 132 MB |
+| ZIP, MongoDB (30 MB) | 104 → 95 ms | | 115 → 116 MB |
+| ZIP, PM2 and MongoDB (85 MB) | 195 → 176 ms | | 238 → 238 MB |
+
+Medians of three to nine runs per build, alternating with `847bde1` on one machine; the 2 GB logs are the smaller ones repeated. Browser memory is the page process's peak private memory. Desktop times are the import command without the window. The desktop's private memory did not change: the smaller working set is the mapped log, which Windows could already reclaim. RAR imports, a batch of nine archives and, in the browser, PM2 in ZIP or GZIP stayed within noise.
+
 ### 5. Browser Archive Optimization (October 17–18, 2026)
 
 Each archive expands to the same 693.76 MiB of PM2 and MongoDB logs. Values are means of three fresh Chromium processes per format and phase, using production builds and warm OS file caches. UI-ready includes extraction, parsing, KPI DOM updates, and two animation frames.
@@ -362,7 +387,7 @@ File Drop / Pick (logs, archives, folders)
 [ Native Desktop Target (WebView2) ]
 File Drop / Pick / Directory Picker
   → Command on its own thread (shell.rs dispatch)
-  → Memory-mapped files (mmap) partitioned across Rayon thread pool
+  → Raw logs read in line-aligned ranges across the Rayon thread pool (raw_log.rs)
   → Zero-copy slice parsing (feed_slice) with LINE_EXTEND lookahead
   → Large ZIP entries and GZIP files: inflated and parsed on all cores at once
        (par_inflate.rs + chunk_logs.rs), checked by size and CRC-32
@@ -499,12 +524,13 @@ Benchmark histories and stage breakdowns are appended to `scripts/bench/*_histor
 │   ├── build.rs           # Embeds the icon, version info and compressed frontend
 │   ├── src/
 │   │   ├── archive.rs     # Decompression engine (libdeflater, DeflateStream)
+│   │   ├── raw_log.rs     # Reads line-aligned ranges of a raw log
 │   │   ├── par_inflate.rs # Multi-core decoding of one deflate stream (CRC-verified)
 │   │   ├── chunk_logs.rs  # Parses a log while par_inflate.rs decodes it
 │   │   ├── finalize.rs    # Fused result finalizer and RelHist merge
 │   │   ├── payload.rs     # Ephemeral loopback HTTP payload server
 │   │   ├── shell.rs       # WebView2 window, command dispatch, file dialogs and drops
-│   │   └── lib.rs         # Rayon sharded ingest, commands, mmap management
+│   │   └── lib.rs         # Rayon sharded ingest, commands
 │   └── app.rc             # Icon and version info
 ├── wasm/
 │   ├── pm2-core/          # Rust crate: PM2 parsing, normalization, RelHist

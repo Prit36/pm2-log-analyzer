@@ -9,12 +9,14 @@ mod finalize;
 mod payload;
 mod par_inflate;
 mod nginx;
+mod raw_log;
 mod shell;
 
 use classifier::LogCategory;
 use content::{ArchiveFile, Checksum, ContentClaims, FileStamp, LoadedContent, LogContent};
 use hashbrown::HashSet;
 use memmap2::MmapOptions;
+use raw_log::{LogBytes, RawLog};
 use rayon::prelude::*;
 use shell::AppHandle;
 use std::borrow::Cow;
@@ -24,7 +26,6 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-const LINE_EXTEND: usize = 256 * 1024;
 /// Small enough that most shards are merged while others are still parsed.
 const MONGO_SHARD_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ARCHIVE_DEPTH: usize = 8;
@@ -195,16 +196,15 @@ pub(crate) fn status_code(family: Option<&str>) -> u8 {
 }
 
 enum LogData {
-    Mmap(memmap2::Mmap),
+    File(RawLog),
     Buffer(Vec<u8>),
 }
 
-impl std::ops::Deref for LogData {
-    type Target = [u8];
-    fn deref(&self) -> &[u8] {
+impl LogData {
+    fn bytes(&self) -> LogBytes<'_> {
         match self {
-            LogData::Mmap(m) => m,
-            LogData::Buffer(b) => b,
+            LogData::File(log) => log.bytes(),
+            LogData::Buffer(data) => LogBytes::from(&data[..]),
         }
     }
 }
@@ -556,7 +556,7 @@ fn expand_candidate(candidate: CandidateFile) -> Vec<LogSourceItem> {
             0,
         ),
         category => vec![LogSourceItem {
-            data: LogData::Mmap(candidate.mmap),
+            data: LogData::File(RawLog::new(candidate.mmap, candidate.path)),
             size: candidate.size as usize,
             category,
         }],
@@ -680,20 +680,6 @@ fn extract_zip_item(
     expand_archive_bytes(name, &path, content, depth)
 }
 
-/// What a shard parser needs to read the lines starting in `start..end`: the byte before
-/// `start`, which tells whether a line starts there, and up to `extend` bytes past `end`.
-fn shard_bytes(data: &[u8], start: usize, end: usize, extend: usize) -> &[u8] {
-    &data[start.saturating_sub(1)..(end + extend).min(data.len())]
-}
-
-/// One shard range inside an in-memory log buffer.
-struct ShardTaskRef<'a> {
-    data: &'a [u8],
-    start: usize,
-    end: usize,
-    file_size: usize,
-}
-
 pub fn parse_pm2_files_internal(
     paths: &[String],
     options: &Pm2ParseOptions,
@@ -712,7 +698,7 @@ pub fn parse_pm2_files_internal(
             let mmap = unsafe { MmapOptions::new().map(&file) }
                 .map_err(|e| format!("Failed to memory-map '{path}': {e}"))?;
             if !is_compressed_or_archive(path, &mmap) {
-                return parse_pm2_raw_mmaps(vec![(path.clone(), mmap)], options, app_handle);
+                return parse_pm2_raw(RawLog::new(mmap, path), options, app_handle);
             }
         }
     }
@@ -731,71 +717,57 @@ pub fn parse_pm2_files_internal(
     parse_pm2_items(pm2_items, options, app_handle)
 }
 
-fn parse_pm2_raw_mmaps(
-    mmaps_with_paths: Vec<(String, memmap2::Mmap)>,
+fn parse_pm2_raw(
+    log: RawLog,
     options: &Pm2ParseOptions,
     app_handle: Option<&AppHandle>,
 ) -> Result<(Vec<pm2_core::Pm2Engine>, Pm2ParseResult), String> {
     let started = Instant::now();
-    let files = mmaps_with_paths
-        .into_iter()
-        .map(|(_path, mmap)| mmap)
-        .collect();
-    let (mmaps, ranges) = plan_shard_ranges(files, available_parallelism(), pm2_shard_plan);
-    let total_bytes = total_mapped_bytes(&mmaps);
-    let completed_bytes = AtomicU64::new(0);
+    let total_bytes = log.bytes().len();
+    let progress = SharedProgress::new(app_handle, total_bytes as u64);
     let shard_options = Pm2ShardOptions::new(options);
-
-    let (mut shards, partials) = parse_pm2_mmap_shards(
-        &mmaps,
-        &ranges,
-        &shard_options,
-        app_handle,
-        &completed_bytes,
-        total_bytes,
-    );
-    drop_in_background(mmaps);
-    emit_progress(
-        app_handle,
-        "complete",
-        total_bytes as usize,
-        total_bytes as usize,
-        100,
-    );
+    let (mut shards, partials) =
+        parse_pm2_logs(&[log.bytes()], &shard_options, &progress, available_parallelism());
+    drop_in_background(log);
+    emit_progress(app_handle, "complete", total_bytes, total_bytes, 100);
 
     let json = finalize::finalize_pm2_with_partials(&mut shards, options, partials)?;
     let result = pm2_result(&shards, json, started.elapsed().as_millis() as u64);
     Ok((shards, result))
 }
 
-/// Parse every planned shard slice in parallel, reporting progress as they finish.
-fn parse_pm2_mmap_shards(
-    mmaps: &[memmap2::Mmap],
-    ranges: &[ShardRange],
+/// Parse logs in parallel, split into the shards of `pm2_shard_plan`.
+fn parse_pm2_logs(
+    logs: &[LogBytes],
     options: &Pm2ShardOptions,
-    app_handle: Option<&AppHandle>,
-    completed_bytes: &AtomicU64,
-    total_bytes: u64,
+    progress: &SharedProgress<'_>,
+    cpus: usize,
 ) -> (Vec<pm2_core::Pm2Engine>, Vec<pm2_core::DecodedPartial>) {
-    ranges
-        .par_iter()
-        .map(|&(file_index, start, end, file_size)| {
+    let shards: Vec<_> = logs
+        .iter()
+        .flat_map(|log| {
+            let ranges = log.line_ranges(pm2_shard_plan(log.len(), cpus));
+            ranges.into_iter().map(move |range| (log, range))
+        })
+        .collect();
+    shards
+        .into_par_iter()
+        .map(|(log, range)| {
             let mut engine = pm2_core::Pm2Engine::new();
-            engine.parse_shard(
-                shard_bytes(&mmaps[file_index], start, end, LINE_EXTEND),
-                start as f64,
-                end as f64,
-                file_size as f64,
-            );
-            advance_progress(completed_bytes, (end - start) as u64, total_bytes, app_handle);
+            let len = range.len() as f64;
+            engine.begin_shard(0.0, len, len);
+            let mut offset = 0;
+            log.read(range, |bytes| {
+                engine.feed_slice(bytes, offset);
+                offset += bytes.len() as u64;
+                progress.add(bytes.len() as u64);
+            });
+            engine.end_shard();
             let partial = options.reaggregate(&mut engine);
             (engine, partial)
         })
         .unzip()
 }
-
-/// `(file index, shard start, shard end, file size)` for one rayon task.
-type ShardRange = (usize, usize, usize, usize);
 
 /// The parallelism every shard plan is sized to.
 fn available_parallelism() -> usize {
@@ -804,57 +776,10 @@ fn available_parallelism() -> usize {
         .unwrap_or(4)
 }
 
-/// Pair every mapped file with its planned shard ranges.
-fn plan_shard_ranges(
-    files: Vec<memmap2::Mmap>,
-    cpus: usize,
-    plan: fn(usize, usize) -> Vec<(usize, usize)>,
-) -> (Vec<memmap2::Mmap>, Vec<ShardRange>) {
-    let mut mmaps = Vec::with_capacity(files.len());
-    let mut ranges = Vec::new();
-    for (file_index, mmap) in files.into_iter().enumerate() {
-        let file_size = mmap.len();
-        for (start, end) in plan(file_size, cpus) {
-            ranges.push((file_index, start, end, file_size));
-        }
-        mmaps.push(mmap);
-    }
-    (mmaps, ranges)
-}
-
-/// Total bytes across the mapped files.
-fn total_mapped_bytes(mmaps: &[memmap2::Mmap]) -> u64 {
-    mmaps.iter().map(|mmap| mmap.len() as u64).sum()
-}
-
 /// Unmapping multi-GB views blocks the caller for a while on Windows, so hand
 /// them to a detached thread once parsing is done.
 fn drop_in_background<Value: Send + 'static>(value: Value) {
     std::thread::spawn(move || drop(value));
-}
-
-/// Count one finished shard and report the running percentage.
-fn advance_progress(
-    completed: &AtomicU64,
-    task_bytes: u64,
-    total_bytes: u64,
-    app_handle: Option<&AppHandle>,
-) {
-    let Some(app) = app_handle else {
-        return;
-    };
-    let done = completed.fetch_add(task_bytes, Ordering::Relaxed) + task_bytes;
-    let percent = (done * 100)
-        .checked_div(total_bytes)
-        .map(|percent| percent.min(99) as u32)
-        .unwrap_or(99);
-    emit_progress(
-        Some(app),
-        "parsing",
-        done as usize,
-        total_bytes as usize,
-        percent,
-    );
 }
 
 /// The reaggregation settings every PM2 shard parse shares.
@@ -957,32 +882,18 @@ fn mongo_shard_plan(file_size: usize, cpus: usize) -> Vec<(usize, usize)> {
     plan
 }
 
-fn parse_mongo_raw_mmaps(
-    mmaps_with_paths: Vec<(String, memmap2::Mmap)>,
+fn parse_mongo_raw(
+    log: RawLog,
     options: &MongoFilterOptions,
     app_handle: Option<&AppHandle>,
     existing_engine: Option<mongo_core::MongoEngine>,
 ) -> Result<(mongo_core::MongoEngine, MongoParseResult), String> {
     let started = Instant::now();
-    let mmaps: Vec<_> = mmaps_with_paths
-        .into_iter()
-        .map(|(_path, mmap)| mmap)
-        .collect();
-    let total_bytes = total_mapped_bytes(&mmaps);
-    let completed_bytes = AtomicU64::new(0);
-
-    let logs: Vec<&[u8]> = mmaps.iter().map(|mmap| &mmap[..]).collect();
-    let parsed = parse_mongo_logs(&logs, |bytes| {
-        advance_progress(&completed_bytes, bytes, total_bytes, app_handle);
-    });
-    drop_in_background(mmaps);
-    emit_progress(
-        app_handle,
-        "complete",
-        total_bytes as usize,
-        total_bytes as usize,
-        100,
-    );
+    let total_bytes = log.bytes().len();
+    let progress = SharedProgress::new(app_handle, total_bytes as u64);
+    let parsed = parse_mongo_logs(&[log.bytes()], &progress);
+    drop_in_background(log);
+    emit_progress(app_handle, "complete", total_bytes, total_bytes, 100);
 
     let engine = add_to_mongo(existing_engine, parsed);
     let json = filtered_mongo_json(&engine, options);
@@ -990,30 +901,30 @@ fn parse_mongo_raw_mmaps(
     Ok((engine, result))
 }
 
-/// Parse logs in parallel into one engine; `advance` counts the parsed bytes.
+/// Parse logs in parallel into one engine.
 fn parse_mongo_logs(
-    logs: &[&[u8]],
-    advance: impl Fn(u64) + Sync,
+    logs: &[LogBytes],
+    progress: &SharedProgress<'_>,
 ) -> Option<mongo_core::MongoEngine> {
-    let mut tasks = Vec::new();
-    for data in logs {
-        for start in (0..data.len()).step_by(MONGO_SHARD_BYTES) {
-            let end = (start + MONGO_SHARD_BYTES).min(data.len());
-            tasks.push(ShardTaskRef { data, start, end, file_size: data.len() });
-        }
-    }
-    let records = (tasks.len() > 1).then(Arc::<mongo_core::Records>::default);
+    let shards: Vec<_> = logs
+        .iter()
+        .flat_map(|log| {
+            let plan = (0..log.len())
+                .step_by(MONGO_SHARD_BYTES)
+                .map(|start| (start, (start + MONGO_SHARD_BYTES).min(log.len())));
+            log.line_ranges(plan).into_iter().map(move |range| (log, range))
+        })
+        .collect();
+    let records = (shards.len() > 1).then(Arc::<mongo_core::Records>::default);
     let merge = Mutex::new(chunk_logs::MongoMerge::default());
     // `par_bridge` hands the shards out in order, so that merging keeps up.
-    tasks.iter().enumerate().par_bridge().for_each(|(index, task)| {
+    shards.into_iter().enumerate().par_bridge().for_each(|(index, (log, range))| {
         let mut engine = mongo_core::MongoEngine::for_shard(records.clone());
-        engine.parse_shard(
-            shard_bytes(task.data, task.start, task.end, mongo_core::MONGO_LINE_EXTEND),
-            task.start as f64,
-            task.end as f64,
-            task.file_size as f64,
-        );
-        advance((task.end - task.start) as u64);
+        log.read(range, |bytes| {
+            engine.feed_slice(bytes);
+            progress.add(bytes.len() as u64);
+        });
+        engine.end_shard();
         chunk_logs::MongoMerge::add(&merge, index, engine);
     });
     chunk_logs::MongoMerge::finish(merge)
@@ -1040,15 +951,14 @@ fn parse_pm2_items(
     app_handle: Option<&AppHandle>,
 ) -> Result<(Vec<pm2_core::Pm2Engine>, Pm2ParseResult), String> {
     let started = Instant::now();
-    let tasks = plan_pm2_item_ranges(&items, available_parallelism());
-
     let total_bytes: u64 = items.iter().map(|item| item.size as u64).sum();
     let progress = SharedProgress::new(app_handle, total_bytes);
     let shard_options = Pm2ShardOptions::new(options);
 
-    let task_count = tasks.len();
     let t_shards = Instant::now();
-    let (mut shards, partials) = parse_pm2_item_shards(&tasks, &shard_options, &progress);
+    let logs: Vec<_> = items.iter().map(|item| item.data.bytes()).collect();
+    let (mut shards, partials) =
+        parse_pm2_logs(&logs, &shard_options, &progress, available_parallelism());
     let shards_ms = t_shards.elapsed().as_millis();
     drop_in_background(items);
     emit_progress(
@@ -1062,48 +972,9 @@ fn parse_pm2_items(
     let t_fin = Instant::now();
     let json = finalize::finalize_pm2_with_partials(&mut shards, options, partials)?;
     let fin_ms = t_fin.elapsed().as_millis();
-    eprintln!("[pm2-timing] shards ({task_count} tasks): {shards_ms}ms, finalize: {fin_ms}ms");
+    eprintln!("[pm2-timing] shards ({}): {shards_ms}ms, finalize: {fin_ms}ms", shards.len());
     let result = pm2_result(&shards, json, started.elapsed().as_millis() as u64);
     Ok((shards, result))
-}
-
-/// Every shard range the in-memory items are split into.
-fn plan_pm2_item_ranges<'a>(items: &'a [LogSourceItem], cpus: usize) -> Vec<ShardTaskRef<'a>> {
-    let mut tasks = Vec::new();
-    for item in items {
-        for (start, end) in pm2_shard_plan(item.size, cpus) {
-            tasks.push(ShardTaskRef {
-                data: &item.data,
-                start,
-                end,
-                file_size: item.size,
-            });
-        }
-    }
-    tasks
-}
-
-/// Parse every planned item slice in parallel; `progress` counts finished bytes.
-fn parse_pm2_item_shards(
-    tasks: &[ShardTaskRef],
-    options: &Pm2ShardOptions,
-    progress: &SharedProgress<'_>,
-) -> (Vec<pm2_core::Pm2Engine>, Vec<pm2_core::DecodedPartial>) {
-    tasks
-        .par_iter()
-        .map(|task| {
-            let mut engine = pm2_core::Pm2Engine::new();
-            engine.parse_shard(
-                shard_bytes(task.data, task.start, task.end, LINE_EXTEND),
-                task.start as f64,
-                task.end as f64,
-                task.file_size as f64,
-            );
-            progress.add((task.end - task.start) as u64);
-            let partial = options.reaggregate(&mut engine);
-            (engine, partial)
-        })
-        .unzip()
 }
 
 pub fn parse_mongo_files_internal(
@@ -1124,7 +995,7 @@ pub fn parse_mongo_files_internal(
             let mmap = unsafe { MmapOptions::new().map(&file) }
                 .map_err(|e| format!("Failed to memory-map '{path}': {e}"))?;
             if !is_compressed_or_archive(path, &mmap) {
-                return parse_mongo_raw_mmaps(vec![(path.clone(), mmap)], options, app_handle, None);
+                return parse_mongo_raw(RawLog::new(mmap, path), options, app_handle, None);
             }
         }
     }
@@ -1150,8 +1021,8 @@ fn parse_mongo_items(
     let started = Instant::now();
     let total_bytes: u64 = items.iter().map(|item| item.size as u64).sum();
     let progress = SharedProgress::new(app_handle, total_bytes);
-    let logs: Vec<&[u8]> = items.iter().map(|item| &item.data[..]).collect();
-    let engine = parse_mongo_logs(&logs, |bytes| progress.add(bytes)).unwrap_or_default();
+    let logs: Vec<_> = items.iter().map(|item| item.data.bytes()).collect();
+    let engine = parse_mongo_logs(&logs, &progress).unwrap_or_default();
     drop_in_background(items);
     emit_progress(
         app_handle,
@@ -1365,7 +1236,7 @@ fn parse_zip_log(
         Some(shards) => shards,
         None => {
             let data = archive::extract_zip_entry(mmap, &entry)?;
-            parse_log(&data, category, options, progress, available_parallelism())
+            parse_log(data[..].into(), category, options, progress, available_parallelism())
         }
     };
     let file = NativeFileInfo {
@@ -1545,32 +1416,9 @@ impl IngestPipelineOutcome {
     }
 }
 
-fn parse_pm2_slice(
-    data: &[u8],
-    options: &Pm2ShardOptions,
-    progress: &SharedProgress<'_>,
-    cpus: usize,
-) -> (Vec<pm2_core::Pm2Engine>, Vec<pm2_core::DecodedPartial>) {
-    let plan = pm2_shard_plan(data.len(), cpus);
-    plan.par_iter()
-        .map(|&(start, end)| {
-            let mut engine = pm2_core::Pm2Engine::new();
-            engine.parse_shard(
-                shard_bytes(data, start, end, LINE_EXTEND),
-                start as f64,
-                end as f64,
-                data.len() as f64,
-            );
-            progress.add((end - start) as u64);
-            let partial = options.reaggregate(&mut engine);
-            (engine, partial)
-        })
-        .unzip()
-}
-
-/// Parse one decompressed log on all threads.
+/// Parse one uncompressed log on all threads.
 fn parse_log(
-    data: &[u8],
+    log: LogBytes,
     category: LogCategory,
     options: &Pm2ShardOptions,
     progress: &SharedProgress<'_>,
@@ -1579,10 +1427,10 @@ fn parse_log(
     let mut shards = LogShards::default();
     match category {
         LogCategory::Pm2 => {
-            (shards.pm2, shards.pm2_partials) = parse_pm2_slice(data, options, progress, cpus);
+            (shards.pm2, shards.pm2_partials) = parse_pm2_logs(&[log], options, progress, cpus);
         }
-        LogCategory::Mongo => shards.mongo.extend(parse_mongo_logs(&[data], |bytes| progress.add(bytes))),
-        LogCategory::Nginx => shards.nginx = nginx::parse_slice(data, progress, cpus),
+        LogCategory::Mongo => shards.mongo.extend(parse_mongo_logs(&[log], progress)),
+        LogCategory::Nginx => shards.nginx = nginx::parse_log(log, progress, cpus),
         _ => {}
     }
     shards
@@ -1601,10 +1449,10 @@ fn category_label(category: LogCategory) -> &'static str {
     clippy::too_many_arguments,
     reason = "the pipeline threads the log, its options, and the progress ticker"
 )]
-fn pipeline_log_slice(
+fn pipeline_log(
     name: &str,
     path: &str,
-    data: &[u8],
+    log: LogBytes,
     content: &Arc<LogContent>,
     category: LogCategory,
     shard_options: &Pm2ShardOptions,
@@ -1612,18 +1460,18 @@ fn pipeline_log_slice(
     cpus: usize,
 ) -> IngestPipelineOutcome {
     let mut outcome = IngestPipelineOutcome::default();
-    if data.is_empty() || !matches!(category, LogCategory::Pm2 | LogCategory::Mongo | LogCategory::Nginx) {
+    if log.len() == 0 || !matches!(category, LogCategory::Pm2 | LogCategory::Mongo | LogCategory::Nginx) {
         return outcome;
     }
     outcome.logs.push(ParsedLog {
         file: NativeFileInfo {
             name: name.to_string(),
             path: path.to_string(),
-            size: data.len() as u64,
+            size: log.len() as u64,
             category: category_label(category).to_string(),
         },
         content: content.clone(),
-        shards: parse_log(data, category, shard_options, progress, cpus),
+        shards: parse_log(log, category, shard_options, progress, cpus),
     });
     outcome
 }
@@ -1719,7 +1567,7 @@ fn pipeline_archive_bytes(
     }
 
     let clean = name.rsplit('/').next().unwrap_or(name);
-    pipeline_log_slice(clean, path, &data, content, category, shard_options, progress, cpus)
+    pipeline_log(clean, path, data[..].into(), content, category, shard_options, progress, cpus)
 }
 
 /// Parse a large GZIP file with one log while it decompresses; `None` when that does not work.
@@ -1919,10 +1767,10 @@ fn pipeline_source(
             progress,
             cpus,
         ),
-        category => pipeline_log_slice(
+        category => pipeline_log(
             &file.name,
             &file.path,
-            &file.mmap,
+            LogBytes::of_file(&file.mmap, Path::new(&file.path)),
             &content,
             category,
             shard_options,
@@ -2327,7 +2175,7 @@ fn ingest_raw_file(
         LogCategory::Nginx => {
             let mut progress = SharedProgress::new(app_handle, size);
             progress.nginx = Some(nginx_context);
-            let shards = nginx::parse_slice(&mmap, &progress, available_parallelism());
+            let shards = nginx::parse_log(LogBytes::of_file(&mmap, file_path), &progress, available_parallelism());
             drop_in_background(mmap);
             let nginx = nginx_context.finish(shards, vec![content], t0)?;
             Ok(Some(NativeIngestResult {
@@ -2388,8 +2236,8 @@ fn ingest_single_mongo_file(
     t0: Instant,
 ) -> Result<NativeIngestResult, String> {
     let existing = take_loaded_mongo(state, upload_mode);
-    let (engine, result) = parse_mongo_raw_mmaps(
-        vec![(path.clone(), mmap)],
+    let (engine, result) = parse_mongo_raw(
+        RawLog::new(mmap, &path),
         options,
         app_handle,
         existing.engine,
@@ -2425,7 +2273,7 @@ fn ingest_single_pm2_file(
     state: &AppState,
     t0: Instant,
 ) -> Result<NativeIngestResult, String> {
-    let (shards, result) = parse_pm2_raw_mmaps(vec![(path.clone(), mmap)], options, app_handle)?;
+    let (shards, result) = parse_pm2_raw(RawLog::new(mmap, &path), options, app_handle)?;
     let result = store_pm2_shards(state, shards, vec![content], result, options, upload_mode)?;
     Ok(single_file_result(
         "pm2".to_string(),
