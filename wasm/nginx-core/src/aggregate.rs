@@ -1342,7 +1342,8 @@ impl Partial {
             };
             (step, fine, coarser(&self.times, SLOTS_PER_HOUR))
         } else {
-            (0, HashMap::new(), self.times)
+            // A shard with only a few of the days still kept them in slots.
+            (0, HashMap::new(), coarser(&self.times, SLOTS_PER_HOUR))
         };
         let daily = coarser(&hourly, SLOTS_PER_DAY);
         let (sites, site_count) = sites(&self.referrers, &filters.source_sort);
