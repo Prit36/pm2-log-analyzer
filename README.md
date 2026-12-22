@@ -37,7 +37,7 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
 - **Archive Performance**: See the [browser optimization measurements](docs/browser-archive-optimization.md), [subsequent Rust RAR migration](docs/browser-rar-rust-migration.md), and [earlier browser/desktop comparisons](docs/archive-performance.md). Reports include raw results, memory measurements, corpus limits, and reproduction commands.
 - **Session Control**: Append additional logs to an active session or replace existing analysis.
 - **Privacy First**: All parsing and aggregation executes locally. No log data or telemetry is ever transmitted over the network.
-- **Excel Export**: Generate formatted multi-sheet Excel workbooks (`.xlsx`) for PM2 endpoints, cron jobs, MongoDB queries and slow runs, and the current Nginx report.
+- **Excel Export**: Generate a workbook (`.xlsx`) for the PM2, MongoDB or Nginx report, or for one PM2 endpoint. It opens on a one-page overview (key figures with trends, native charts, ranked lists that link to their rows), followed by a filterable table per sheet: endpoints, errors, queries, missing indexes, clients, days, hours, day × hour, latency ranges and more.
 
 ### PM2 HTTP & Cron Analysis
 - **Noise Filtering**: Automatically drops `OPTIONS` preflight requests (typically ~25.9% of corpus) and Socket.IO/websocket tracking frames (~10.8%) at parse time.
@@ -89,7 +89,7 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
 | **ZIP Engine** | Rust → Wasm / Native (`wasm/zip-core`) | Pure-Rust `sirocco` (browser streaming `InflateStream` windows and whole-entry inflate, about 17% faster than `zlib-rs` in Wasm), `wasm/inflate-core` (one browser log on several workers), `flate2`/`zlib-rs` (browser TAR.GZ streams), and `libdeflater` (native), zero-copy slice extraction |
 | **Browser TAR / 7z / Bzip2 / XZ** | Rust → Wasm (`wasm/zip-core`) | `tar`, `sevenz-rust2`, `pbz2-core`, `lzma-rust2`; bounded streaming and block parallelism |
 | **Browser RAR** | Rust → Wasm (`wasm/rar-core`) | Reduced `unrar-rs` 0.11.0; separate Wasm asset loaded at idle, staged block reader, one helper worker, started at idle, decodes the blocks of a large RAR5 member |
-| **Excel Export** | Rust → Wasm (`wasm/xlsx-core`) | In-house XLSX writer (`src/utils/xlsx.ts`): sorted rows stream in 4,096-row batches to a short-lived worker, which writes sheet XML into a 256 KiB window and deflates it with a built-in encoder that takes match positions from the sheet layout |
+| **Excel Export** | Rust → Wasm (`wasm/xlsx-core`) | In-house XLSX writer (`src/export/xlsx.ts`): sorted rows stream in 4,096-row batches to a short-lived worker, which writes sheet XML into a 256 KiB window and deflates it with a built-in encoder that takes match positions from the sheet layout |
 
 ---
 
@@ -204,7 +204,7 @@ December 12, 2026, the two builds alternating on one machine. Browser: medians o
 The browser's Excel export (every API row, the daily, cron and hourly sheets) is identical to `ce7a7dd`, as are its dashboards for four other ZIP and RAR corpora. The native payload matches `ce7a7dd` canonically except for the overall average, which differs in its 15th significant digit because more engines sum it. Rows tied on the sort column can list in a different order from run to run, as they already did natively, because two decoders now feed the shards. Natively, a nested multi-member `.gz` still yields only its first member, as before: it fails the streamed size check and falls back to the whole-buffer decoder.
 
 ### 4c. Excel Export (Browser)
-The in-house writer (`wasm/xlsx-core`, `src/utils/xlsx.ts`) against the ExcelJS 4.4.0 build of `077afc8`:
+The in-house writer (`wasm/xlsx-core`, then `src/utils/xlsx.ts`) against the ExcelJS 4.4.0 build of `077afc8`:
 
 | Export | Click → File Ready | Added Memory (Process Tree) | Longest Main-Thread Task | File Size |
 |---|---|---|---|---|
@@ -214,6 +214,16 @@ The in-house writer (`wasm/xlsx-core`, `src/utils/xlsx.ts`) against the ExcelJS 
 | **MongoDB** (methaq ZIP) | **158 → 29 ms** | **33 → 10 MB** | 94 ms → none over 50 ms | 79 → 93 KB |
 
 December 12, 2026: medians of five fresh headless Chromium runs per build on one machine, first export after import, RSS sampled every ~25 ms. `2b5f8f9`, the first in-house version, took 331, 124, 152 and 33 ms when alternated with this one; it used `sirocco` deflate. The desktop app's export of the first corpus went from 325 to 192 ms (medians of nine). Cell values, tables, filters, totals, conditional formatting and chart images match the ExcelJS files.
+
+The redesigned reports (`src/export/`, December 22, 2026) hold more: the endpoint table has 14 columns instead of 9, and charts are native instead of images. Against `68102eb`, medians of three alternating headless Chromium runs, click to file ready:
+
+| Export | Time | File Size |
+|---|---|---|
+| **PM2**, methaq ZIP, IDs collapsed (842 endpoints) | 48 → 44 ms | 414 → 124 KB |
+| **PM2**, methaq ZIP, queries stripped (113,127 endpoints) | 157 → 178 ms | 6.6 → 7.5 MB |
+| **PM2**, `7-TO-11-DEC.rar`, queries stripped | 627 → 777 ms | 36 → 43 MB |
+| **Nginx**, `19-10-nginx.rar` | 56 → 68 ms | 195 → 220 KB |
+| **MongoDB**, methaq ZIP | 28 → 40 ms | 169 → 266 KB |
 
 ### 4d. Split Log Decoding and RAR Warm-Up (Browser, December 14, 2026)
 
@@ -476,12 +486,13 @@ Benchmark histories and stage breakdowns are appended to `scripts/bench/*_histor
 │   │   ├── mongo/         # Mongo views, tables and detail drawer
 │   │   ├── nginx/         # Nginx views, tables and detail drawer
 │   │   └── ui/            # Shared table, drawer, KPI card, filter and form parts
+│   ├── export/            # Excel reports: writer (xlsx.ts), native charts (chart.ts), shared design (report.ts), one file per report
 │   ├── hooks/             # Worker and store bridge hooks
-│   ├── mongo/             # MongoDB domain types, formatting, and Excel export
-│   ├── nginx/             # Nginx report types, filters, and Excel export
+│   ├── mongo/             # MongoDB domain types and formatting
+│   ├── nginx/             # Nginx report types and filters
 │   ├── services/          # Desktop bridge (desktop.ts messages, nativeBridge.ts ingest)
 │   ├── store/             # Vanilla stores (createStore) + reactive() Solid views (analysisStore, mongoStore, appModeStore)
-│   ├── utils/             # Formatters, RelHist sketches, ZIP extractor (zipExtractor.ts), XLSX builder (xlsx.ts)
+│   ├── utils/             # Formatters, RelHist sketches, ZIP extractor (zipExtractor.ts)
 │   ├── wasm/              # Wasm cores, their loaders and wasm-bindgen glue
 │   └── workers/           # Web Workers (logParserWorker, mongoParserWorker, zipExtractWorker, rarSegmentWorker, xlsxWorker)
 ├── desktop/               # Native desktop application (Rust + WebView2)

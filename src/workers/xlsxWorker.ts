@@ -22,7 +22,6 @@ export type XlsxOp =
       text: string;
       choices: XlsxChoice[];
     }
-  | { type: "png"; path: string; image: ImageBitmap }
   | { type: "finish" };
 
 export type XlsxReply =
@@ -31,7 +30,6 @@ export type XlsxReply =
 
 type ZipEntry = {
   path: string;
-  deflated: boolean;
   chunks: Uint8Array<ArrayBuffer>[];
   compressedSize: number;
   size: number;
@@ -45,8 +43,6 @@ let memory: WebAssembly.Memory;
 let writer: XlsxWriter;
 const encoder = new TextEncoder();
 const entries: ZipEntry[] = [];
-/** PNGs being encoded, off this thread, while rows are written. */
-const images: Promise<void>[] = [];
 let current: ZipEntry | null = null;
 
 function drain(entry: ZipEntry) {
@@ -79,23 +75,6 @@ function beginColumns(op: Extract<XlsxOp, { type: "columns" }>) {
   }
 }
 
-async function encodePng(image: ImageBitmap): Promise<Uint8Array<ArrayBuffer>> {
-  const canvas = new OffscreenCanvas(image.width, image.height);
-  canvas.getContext("bitmaprenderer")!.transferFromImageBitmap(image);
-  const png = await canvas.convertToBlob({ type: "image/png" });
-  return new Uint8Array(await png.arrayBuffer());
-}
-
-/** Adds a PNG as it is: its data is compressed already. */
-function addPng(path: string, png: Uint8Array<ArrayBuffer>) {
-  const size = png.byteLength;
-  // May grow the memory, which replaces its buffer.
-  const pointer = writer.input_ptr(size);
-  new Uint8Array(memory.buffer, pointer).set(png);
-  const crc = writer.checksum(size);
-  entries.push({ path, deflated: false, chunks: [png], compressedSize: size, size, crc });
-}
-
 /** Local headers, entry data and the central directory. Excel files stay far below ZIP64 limits. */
 function zipChunks(): Uint8Array<ArrayBuffer>[] {
   const chunks: Uint8Array<ArrayBuffer>[] = [];
@@ -111,7 +90,7 @@ function zipChunks(): Uint8Array<ArrayBuffer>[] {
     // Version 2.0, method, 1980-01-01, CRC and sizes: shared by both headers.
     const common = new DataView(new ArrayBuffer(26));
     common.setUint16(0, 20, true);
-    common.setUint16(4, entry.deflated ? 8 : 0, true);
+    common.setUint16(4, 8, true);
     common.setUint16(8, 0x21, true);
     common.setUint32(10, entry.crc, true);
     common.setUint32(14, entry.compressedSize, true);
@@ -156,22 +135,18 @@ function endCurrent() {
   current = null;
 }
 
-async function handle(op: XlsxOp) {
+function handle(op: XlsxOp) {
   if (op.type === "entry") {
     endCurrent();
-    current = { path: op.path, deflated: true, chunks: [], compressedSize: 0, size: 0, crc: 0 };
+    current = { path: op.path, chunks: [], compressedSize: 0, size: 0, crc: 0 };
   } else if (op.type === "xml") {
     writer.write(encodeText(op.text, writer.input_ptr(op.text.length * 3)));
   } else if (op.type === "columns") {
     beginColumns(op);
   } else if (op.type === "rows") {
     writeRows(op);
-  } else if (op.type === "png") {
-    const { path } = op;
-    images.push(encodePng(op.image).then((png) => addPng(path, png)));
   } else {
     endCurrent();
-    await Promise.all(images);
     const chunks = zipChunks();
     const reply: XlsxReply = { chunks };
     self.postMessage(reply, { transfer: chunks.map((chunk) => chunk.buffer) });

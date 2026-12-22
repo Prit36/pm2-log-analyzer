@@ -150,16 +150,14 @@ export function clearMode(mode: AppMode) {
 
 export async function exportMode(mode: AppMode) {
   if (mode === "pm2") {
-    const { exportSpreadsheetData } = await import("../../utils/exportSpreadsheet");
-    await exportSpreadsheetData();
+    const { exportPm2Report } = await import("../../export/pm2");
+    await exportPm2Report();
   } else if (mode === "mongo") {
-    const result = mongoStore.getState().result;
-    if (!result) return;
-    const { exportMongoSpreadsheet } = await import("../../mongo/mongoExport");
-    await exportMongoSpreadsheet(result);
+    const { exportMongoReport } = await import("../../export/mongo");
+    await exportMongoReport();
   } else {
-    const { exportNginxSpreadsheet } = await import("../../nginx/exportNginx");
-    await exportNginxSpreadsheet();
+    const { exportNginxReport } = await import("../../export/nginx");
+    await exportNginxReport();
   }
 }
 

@@ -182,11 +182,11 @@ export function EndpointInspector(props: {
 
   const [exporting, setExporting] = createSignal(false);
   // Reaching the button loads the export and starts its worker, so a click finds both ready.
-  const warmExport = () => void import("../utils/exportEndpoint").then((m) => m.warmXlsx());
+  const warmExport = () => void import("../export/pm2Endpoint").then((m) => m.warmXlsx());
   const exportEndpoint = async () => {
     setExporting(true);
     try {
-      const { exportEndpoint } = await import("../utils/exportEndpoint");
+      const { exportEndpoint } = await import("../export/pm2Endpoint");
       await exportEndpoint(row(), context(), timelineRequest().promise);
     } finally {
       setExporting(false);
