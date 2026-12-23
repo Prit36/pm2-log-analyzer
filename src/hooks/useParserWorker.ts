@@ -8,10 +8,9 @@ import LogParserWorker from "../workers/logParserWorker.ts?worker";
 import { analysisStore, workerParseOptions } from "../store/analysisStore";
 import { formatNum } from "../utils/format";
 import { isDesktop } from "../utils/platform";
-import { whenIdle } from "../utils/idle";
 import { createLatest } from "../utils/latest";
 import { apiFromColumns } from "../wasm/decodePartial";
-import type { EndpointDetail, EndpointTimeline } from "../parser";
+import type { AggregatedResult, EndpointDetail, EndpointTimeline } from "../parser";
 import {
   clearNative,
   endpointDetailNative,
@@ -174,7 +173,7 @@ const workerHandlers = {
     const p = (msg as Extract<WorkerResponse, { type: "DONE" }>).payload;
     if (p?.workerWasmHeapMB != null) ensureBench({ workerWasmHeapMB: p.workerWasmHeapMB });
   },
-} satisfies Record<WorkerResponse["type"], (msg: WorkerResponse) => void>;
+} satisfies Record<Exclude<WorkerResponse["type"], "SAMPLE">, (msg: WorkerResponse) => void>;
 
 export function getOrCreateWorker(): Worker {
   if (worker) return worker;
@@ -406,6 +405,20 @@ export function clear(): void {
   clearAnalysis();
 }
 
-// Prewarm after first paint so the worker scripts and Wasm compile stay off the load path. The
-// desktop app parses natively, so its workers are created only if a browser path needs them.
-if (!isDesktop()) whenIdle(() => prewarmPm2Streams());
+/**
+ * Gets the parser ready for the first import. Gives the report of a made-up log, unless an
+ * import arrives before it is there. The desktop app parses natively and needs only the report.
+ */
+export function warmUpPm2(): Promise<AggregatedResult> {
+  const sampleOnly = isDesktop();
+  const target = sampleOnly ? new LogParserWorker() : getOrCreateWorker();
+  target.postMessage({ type: "WARM_UP", payload: { sampleOnly } } satisfies WorkerMessage);
+  return new Promise((resolve) => {
+    target.addEventListener("message", ({ data }: MessageEvent<WorkerResponse>) => {
+      if (data.type !== "SAMPLE") return;
+      const { apiColumns, ...rest } = data.payload;
+      resolve({ ...rest, api: apiFromColumns(apiColumns) });
+      if (sampleOnly) target.terminate();
+    });
+  });
+}

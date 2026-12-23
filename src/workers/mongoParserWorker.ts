@@ -12,10 +12,16 @@ import {
   type MongoLogQuery,
   type MongoUserLog,
 } from "../mongo/types";
+import { sampleLog, warmUp } from "./sampleLogs";
 import MongoShardWorkerCtor from "./mongoShardWorker.ts?worker";
 import type { MongoShardParsed, MongoShardRequest, MongoShardResponse } from "./mongoShardWorker";
 
 export type MongoWorkerMessage =
+  /**
+   * Get ready for the first import, while there is none. Answered by a SAMPLE, unless one
+   * arrives; with `sampleOnly`, that is all it is for.
+   */
+  | { type: "WARM_UP"; payload: { sampleOnly: boolean } }
   | { type: "PARSE_FILE"; payload: { file: File; filters: MongoFilters } }
   | { type: "PARSE_FILES"; payload: { files: File[]; filters: MongoFilters } }
   | { type: "PARSE_TEXT"; payload: { text: string; filters: MongoFilters } }
@@ -60,6 +66,8 @@ export type MongoWorkerResponse =
       };
     }
   | { type: "RESULT"; payload: MongoAggregationResult }
+  /** The report of a made-up log. */
+  | { type: "SAMPLE"; payload: MongoAggregationResult }
   | { type: "DETAIL"; payload: { id: number; detail: MongoDetail | null } }
   | { type: "LINE"; payload: { id: number; line: MongoLogLine | null } }
   | { type: "USER_LOG"; payload: { id: number; log: MongoUserLog | null } }
@@ -134,6 +142,30 @@ async function ensureEngine(): Promise<MongoEngine> {
 async function newEngine(): Promise<MongoEngine> {
   await ensureEngine();
   return new mongo.MongoEngine();
+}
+
+/** Whether an import arrived, which a warm-up makes way for. */
+let importArrived = false;
+
+/** Runs the parsers' code on a made-up log. */
+async function warmUpParser(sampleOnly: boolean): Promise<void> {
+  mongo = await mongoCore.open();
+  const log = sampleLog("mongo");
+  let sample: MongoAggregationResult | undefined;
+  const pass = () => {
+    const shard = new mongo.MongoEngine();
+    feed(shard, log);
+    shard.end_shard();
+    const merged = new mongo.MongoEngine();
+    merged.merge_shard_bytes(shard.encode_shard());
+    shard.free();
+    sample = runReaggregate(merged, DEFAULT_MONGO_FILTERS);
+    merged.free();
+  };
+  if (sampleOnly) pass();
+  else await warmUp(pass, () => importArrived);
+  if (importArrived || !sample) return;
+  self.postMessage({ type: "SAMPLE", payload: sample } satisfies MongoWorkerResponse);
 }
 
 function commitEngine(next: MongoEngine) {
@@ -490,6 +522,12 @@ let streamChain = Promise.resolve();
 
 self.onmessage = async (e: MessageEvent<MongoWorkerMessage>) => {
   const msg = e.data;
+  if (msg.type === "WARM_UP") {
+    // An import that needs something which failed to start reports it.
+    await warmUpParser(msg.payload.sampleOnly).catch(() => {});
+    return;
+  }
+  importArrived = true;
 
   if (
     msg.type === "STREAMS_START" ||
@@ -523,7 +561,9 @@ function reportFailure(err: unknown) {
   } satisfies MongoWorkerResponse);
 }
 
-async function handleMessage(msg: Exclude<MongoWorkerMessage, StreamMessage>): Promise<void> {
+async function handleMessage(
+  msg: Exclude<MongoWorkerMessage, StreamMessage | { type: "WARM_UP" }>,
+): Promise<void> {
   if (msg.type === "CANCEL") {
     isCancelled = true;
     epoch++;

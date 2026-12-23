@@ -58,7 +58,9 @@ export type {
   ParseOptions,
   StatusFamily,
 } from "../parser";
-import { freeChunk } from "../utils/wasmFeed";
+import { FEED_BYTES, freeChunk } from "../utils/wasmFeed";
+import { sampleLog, warmUp } from "./sampleLogs";
+import { reportShard } from "./shardReport";
 
 /** Parse pipeline stages (max across parallel shards where noted). */
 export type ParsePerfStages = {
@@ -89,6 +91,11 @@ export type ReaggPerfStages = {
 };
 
 export type WorkerMessage =
+  /**
+   * Get ready for the first import, while there is none. Answered by a SAMPLE, unless one
+   * arrives; with `sampleOnly`, that is all it is for.
+   */
+  | { type: "WARM_UP"; payload: { sampleOnly: boolean } }
   | { type: "PARSE_FILE"; payload: { file: File; options: ParseOptions } }
   | { type: "PARSE_FILES"; payload: { files: File[]; options: ParseOptions } }
   | { type: "PARSE_TEXT"; payload: { text: string; options: ParseOptions } }
@@ -142,10 +149,10 @@ const EMPTY_WORKER_RESULT: WorkerResult = (({ api: _api, ...rest }) => ({
 }))(EMPTY_RESULT);
 
 /** Post a result, transferring the API columns' buffers. */
-function postResult(result: WorkerResult) {
+function postResult(result: WorkerResult, type: "RESULT" | "SAMPLE" = "RESULT") {
   const { methods, numbers, bins } = result.apiColumns;
   const transfer = methods.byteLength > 0 ? [methods.buffer, numbers.buffer, bins.buffer] : [];
-  self.postMessage({ type: "RESULT", payload: result } satisfies WorkerResponse, { transfer });
+  self.postMessage({ type, payload: result } satisfies WorkerResponse, { transfer });
 }
 
 export type WorkerResponse =
@@ -159,6 +166,8 @@ export type WorkerResponse =
       };
     }
   | { type: "RESULT"; payload: WorkerResult }
+  /** The report of a made-up log. */
+  | { type: "SAMPLE"; payload: WorkerResult }
   | { type: "PERF"; payload: ParsePerfStages | ReaggPerfStages }
   | { type: "ERROR"; payload: { message: string } }
   | {
@@ -209,6 +218,18 @@ let lastParsePartial:
     > & { workerWasmHeapMB?: number; paths?: number })
   | null = null;
 let parseWallOrigin = 0;
+
+/** What an import shows first. */
+const firstOptions = (normalizeMode: NormalizeMode): ParseOptions => ({
+  normalizeMode,
+  statusFamily: "all",
+  minMs: 0,
+  methodFilter: null,
+  cronQuery: "",
+  cronMinMs: 0,
+  cronShowFailedOnly: false,
+  dateFilter: null,
+});
 
 function poolSize(): number {
   const hc = globalThis.navigator?.hardwareConcurrency ?? 4;
@@ -299,7 +320,7 @@ function clearShards(ep: number) {
 
 function runShardParsed(
   worker: Worker,
-  req: Extract<ShardRequest, { type: "PARSE_SHARD" | "PARSE_BYTES" | "PARSE_SHARD_BUFFER" }>,
+  req: Extract<ShardRequest, { type: "PARSE_SHARD" | "PARSE_BYTES" }>,
 ): Promise<ShardParsed> {
   return new Promise((resolve, reject) => {
     const onMsg = (e: MessageEvent<ShardParsed | ShardError>) => {
@@ -313,7 +334,7 @@ function runShardParsed(
       resolve(data);
     };
     worker.addEventListener("message", onMsg);
-    if (req.type === "PARSE_BYTES" || req.type === "PARSE_SHARD_BUFFER") {
+    if (req.type === "PARSE_BYTES") {
       worker.postMessage(req, [req.buf]);
     } else {
       worker.postMessage(req);
@@ -665,18 +686,12 @@ async function parseFilesSharded(input: File | File[], normalizeMode: NormalizeM
 
   try {
     if (cancelled) throw new Error("Cancelled");
-    const defaultOptions: ParseOptions = {
-      normalizeMode,
-      statusFamily: "all",
-      minMs: 0,
-      methodFilter: null,
-      cronQuery: "",
-      cronMinMs: 0,
-      cronShowFailedOnly: false,
-      dateFilter: null,
-    };
     const prekickedTasks: Promise<ShardPartial>[] = Array.from({ length: ranges.length });
-    prekickedPartials = { epoch: ep, options: defaultOptions, tasks: prekickedTasks };
+    prekickedPartials = {
+      epoch: ep,
+      options: firstOptions(normalizeMode),
+      tasks: prekickedTasks,
+    };
 
     const results = await Promise.all(
       ranges.map(async (r, i) => {
@@ -1061,15 +1076,7 @@ async function finishStreams(normalizeMode: NormalizeMode) {
   activeShardCount = results.length;
   prekickedPartials = {
     epoch: ep,
-    options: {
-      normalizeMode,
-      statusFamily: "all",
-      minMs: 0,
-      methodFilter: null,
-      cronQuery: "",
-      cronMinMs: 0,
-      cronShowFailedOnly: false,
-    },
+    options: firstOptions(normalizeMode),
     tasks: results.map((parsed) =>
       Promise.resolve<ShardPartial>({
         type: "SHARD_PARTIAL",
@@ -1111,6 +1118,68 @@ function buildParsePerf(reagg: ReaggTiming): ParsePerfStages {
     firstReaggMs: reagg.totalMs,
     totalParseMs: performance.now() - parseWallOrigin,
   };
+}
+
+/** Whether an import arrived, which a warm-up makes way for. */
+let importArrived = false;
+
+/** Starts the shards, and runs their code and this worker's on a made-up log. */
+async function warmUpParser(sampleOnly: boolean): Promise<void> {
+  if (sampleOnly) pm2 = await pm2Core.open();
+  else await ensureShardPool(poolSize());
+  if (importArrived) return;
+  const log = sampleLog("pm2");
+  const mode = normalizeModeCode("collapseIds");
+  const engine = new pm2.Pm2Engine();
+  const feed = (call: (length: number, offset: number) => void) => {
+    for (let offset = 0; offset < log.length; offset += FEED_BYTES) {
+      const part = log.subarray(offset, offset + FEED_BYTES);
+      const pointer = engine.ingest_ptr(part.length);
+      new Uint8Array(pm2.memory.buffer).set(part, pointer);
+      call(part.length, offset);
+    }
+  };
+  let shard: ShardParsed | undefined;
+  const pass = () => {
+    // As a log of an archive, and as a file.
+    engine.clear();
+    engine.begin_stream(1, 0, log.length, log.length);
+    feed((length, offset) => engine.feed_stream(1, length, offset));
+    engine.end_stream(1);
+    engine.settle_streams(mode);
+    engine.finish_streams();
+    engine.clear();
+    engine.begin_shard(0, log.length, log.length);
+    feed((length, offset) => engine.feed(length, offset));
+    engine.end_shard();
+    const timing = { readMs: 0, copyIngestMs: 0, feedMs: 0, endShardMs: 0 };
+    [shard] = reportShard(engine, pm2.memory, { shardIndex: 0, epoch }, timing, mode);
+  };
+  if (sampleOnly) pass();
+  else await warmUp(pass, () => importArrived);
+  engine.free();
+  if (importArrived || !shard) return;
+
+  // Nothing here waits for a message, so no import can come in between.
+  absorbMeta([shard]);
+  activeShardCount = 1;
+  const options = firstOptions("collapseIds");
+  prekickedPartials = {
+    epoch,
+    options,
+    tasks: [
+      Promise.resolve({
+        type: "SHARD_PARTIAL",
+        shardIndex: 0,
+        epoch,
+        partial: shard.partialWire!,
+        reaggMs: 0,
+      }),
+    ],
+  };
+  const { result } = await reaggregateShards(options);
+  resetMeta();
+  postResult(result, "SAMPLE");
 }
 
 type StreamMessage = Extract<
@@ -1180,6 +1249,12 @@ let streamChain = Promise.resolve();
 
 self.onmessage = async (e: MessageEvent<WorkerMessage>) => {
   const msg = e.data;
+  if (msg.type === "WARM_UP") {
+    // An import that needs something which failed to start reports it.
+    await warmUpParser(msg.payload.sampleOnly).catch(() => {});
+    return;
+  }
+  importArrived = true;
   if (
     msg.type === "STREAMS_PREWARM" ||
     msg.type === "STREAMS_START" ||

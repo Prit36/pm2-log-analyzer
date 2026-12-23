@@ -2,14 +2,21 @@ import { nginxCore } from "../wasm/nginxCore";
 import type { NginxFilters, NginxQuery, NginxResult } from "../nginx/types";
 import type { ParseProgress } from "../store/analysisStore";
 import { LineCutter, type LinePiece } from "../utils/lineCutter";
+import { FEED_BYTES } from "../utils/wasmFeed";
 import type { NginxShardRequest, NginxShardResponse, NginxShardSource } from "./nginxShardWorker";
 import NginxShardWorker from "./nginxShardWorker.ts?worker";
+import { sampleLog, warmUp } from "./sampleLogs";
 
 export type NginxInput =
   | { kind: "file"; file: File }
   | { kind: "buffer"; buffer: ArrayBuffer; name: string; size: number };
 
 export type NginxWorkerMessage =
+  /**
+   * Get ready for the first import, while there is none. Answered by a SAMPLE, unless one
+   * arrives; with `sampleOnly`, that is all it is for.
+   */
+  | { type: "WARM_UP"; filters: NginxFilters; sampleOnly: boolean }
   | { type: "PARSE"; id: number; inputs: NginxInput[]; filters: NginxFilters; append: boolean }
   | { type: "REAGGREGATE"; id: number; filters: NginxFilters }
   | { type: "QUERY"; id: number; query: NginxQuery }
@@ -29,6 +36,8 @@ export type NginxWorkerResponse =
   | { type: "READY" }
   | { type: "PROGRESS"; id: number; payload: ParseProgress }
   | { type: "RESULT"; id: number; payload: NginxResult }
+  /** The report of a made-up log. */
+  | { type: "SAMPLE"; payload: NginxResult }
   | { type: "ERROR"; id: number; message: string }
   | { type: "CANCELLED"; id: number };
 
@@ -223,7 +232,41 @@ async function publish(id: number, filters: NginxFilters, token: number): Promis
   self.postMessage({ type: "RESULT", id, payload: result });
 }
 
-async function processMessage(message: NginxWorkerMessage, token: number): Promise<void> {
+/** Whether an import arrived, which a warm-up makes way for. */
+let importArrived = false;
+
+/** Runs the parsers' code on a made-up log. */
+async function warmUpParser(filters: NginxFilters, sampleOnly: boolean): Promise<void> {
+  const { NginxEngine, NginxAggregator, memory } = await opened;
+  const log = sampleLog("nginx");
+  const json = JSON.stringify(filters);
+  let report: string | undefined;
+  const pass = () => {
+    const engine = new NginxEngine();
+    for (let offset = 0; offset < log.length; offset += FEED_BYTES) {
+      const part = log.subarray(offset, offset + FEED_BYTES);
+      const pointer = engine.ingest_ptr(part.length);
+      new Uint8Array(memory.buffer).set(part, pointer);
+      engine.feed(part.length);
+    }
+    engine.end_source();
+    const aggregator = new NginxAggregator();
+    aggregator.add_partial(engine.partial(json));
+    report = aggregator.finish(json);
+    aggregator.free();
+    engine.free();
+  };
+  if (sampleOnly) pass();
+  else await warmUp(pass, () => importArrived);
+  if (importArrived || !report) return;
+  // SAFETY: Rust serializes the shared NginxResult contract consumed by the dashboard.
+  self.postMessage({ type: "SAMPLE", payload: JSON.parse(report) as NginxResult });
+}
+
+async function processMessage(
+  message: Exclude<NginxWorkerMessage, { type: "WARM_UP" }>,
+  token: number,
+): Promise<void> {
   if (
     message.type === "STREAM_OPEN" ||
     message.type === "STREAM_CHUNK" ||
@@ -324,6 +367,12 @@ async function processMessage(message: NginxWorkerMessage, token: number): Promi
 }
 
 self.onmessage = ({ data }) => {
+  if (data.type === "WARM_UP") {
+    // An import that needs something which failed to start reports it.
+    void warmUpParser(data.filters, data.sampleOnly).catch(() => {});
+    return;
+  }
+  importArrived = true;
   if (
     data.type === "QUERY" ||
     data.type === "STREAM_OPEN" ||

@@ -1,28 +1,22 @@
-use std::collections::BTreeMap;
+//! Parsing the logs of an archive while it decodes.
+//!
+//! The thread that decodes cuts each log into small parts of whole lines, which the pool parses
+//! at once. When the pool falls behind, that thread parses some of them itself.
+
 use std::io::{self, Write};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use archive_core::Reader;
 use inflate_core::{Gunzip, Inflater};
-use pool_core::{block, Scope};
+use pool_core::Scope;
 
 use super::*;
+use crate::chunk_logs::{part_size, parts, Parts};
+use unrar_rs::{Keeper, Span};
 
-const CHUNK_SIZE: usize = 16 * 1024 * 1024;
-const BUFFER_COUNT: usize = 3;
 const SNIFF_SIZE: usize = 4096;
-
-enum Job {
-    Pm2(Vec<u8>),
-    Nginx(Vec<u8>),
-    Mongo(Receiver<Vec<u8>>, Option<u64>),
-    Nested(String, String, Vec<u8>, Arc<LogContent>),
-}
-
-enum Parsed {
-    Shards(LogShards),
-    Nested(IngestPipelineOutcome),
-}
+/// Parts per thread that wait or are parsed.
+const PARTS_AHEAD: usize = 3;
 
 /// Visits one entry: its position in archive order, name, declared size, identity and data.
 type EntryVisitor<'v> = dyn FnMut(usize, &str, Option<u64>, Arc<LogContent>, extended_archive::EntryData<'_>) -> Result<(), String> + 'v;
@@ -57,7 +51,7 @@ fn entry_in_archive(archive_path: &str, entry_name: &str) -> String {
     format!("{archive_path}/{entry_name}")
 }
 
-/// Stream one deflated ZIP entry into bounded chunk parsers instead of
+/// Parse one deflated ZIP entry while it decodes instead of
 /// inflating it into a buffer the size of the whole entry.
 #[expect(
     clippy::too_many_arguments,
@@ -85,7 +79,7 @@ pub(super) fn pipeline_zip_entry(
     })
 }
 
-/// Stream one nested GZIP member into bounded chunk parsers instead of inflating
+/// Parse one nested GZIP member while it decodes instead of inflating
 /// it into a buffer the size of its output.
 #[expect(
     clippy::too_many_arguments,
@@ -108,7 +102,7 @@ pub(super) fn pipeline_gzip_entry(
     })
 }
 
-/// Decode on a thread of its own, which never waits for one of the pool to be free.
+/// Decodes on this thread.
 fn run(
     path: &str,
     entry_path: fn(&str, &str) -> String,
@@ -116,225 +110,113 @@ fn run(
     options: &Pm2ShardOptions,
     progress: &SharedProgress<'_>,
     cpus: usize,
-    produce: impl FnOnce(&mut EntryVisitor<'_>) -> Result<(), String> + Send,
+    produce: impl FnOnce(&mut EntryVisitor<'_>) -> Result<(), String>,
 ) -> IngestPipelineOutcome {
-    std::thread::scope(|scope| {
-        let (jobs_tx, jobs_rx) = sync_channel(BUFFER_COUNT);
-        let (free_tx, free_rx) = sync_channel(BUFFER_COUNT);
-        for _ in 0..BUFFER_COUNT {
-            free_tx.send(Vec::with_capacity(CHUNK_SIZE)).unwrap();
-        }
-        let producer = std::thread::Builder::new()
-            .name("archive-decode".into())
-            .stack_size(16 * 1024 * 1024)
-            .spawn_scoped(scope, move || {
-                let mut files = BTreeMap::new();
-                // In a scope, this thread counts as one of those that use a core.
-                pool_core::scope(|_| {
-                    produce(&mut |order, entry_name, size, content, data| {
-                        let entry_path = entry_path(path, entry_name);
-                        let mut sink = EntrySink::new(
-                            order,
-                            entry_name,
-                            &entry_path,
-                            size,
-                            content,
-                            &jobs_tx,
-                            &free_rx,
-                            progress,
-                        );
-                        let written = data.copy_to(&mut sink)?;
-                        if size.is_some_and(|expected| expected != written) {
-                            return Err(format!("Incomplete archive entry: {entry_name}"));
-                        }
-                        if let Some(file) = sink.finish()? {
-                            files.insert(order, file);
-                        }
-                        Ok(())
-                    })
-                })?;
-                Ok::<_, String>(files)
-            });
-        let producer = match producer {
-            Ok(producer) => producer,
-            Err(error) => return failed(path, error.to_string()),
-        };
-
-        let parse = |job| match job {
-            Job::Nginx(mut bytes) => {
-                let mut shards = LogShards::default();
-                if !bytes.is_empty() && !progress.nginx.is_some_and(|context| !context.current()) {
-                    let mut engine = nginx_core::Engine::new();
-                    engine.feed_slice(&bytes);
-                    engine.end_source();
-                    shards.nginx.push(engine);
+    let free = Mutex::default();
+    let (parts_left, archives_left) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let nested = Mutex::new(Vec::new());
+    let mut logs = Vec::new();
+    let pipeline = Pipeline { depth, options, progress, cpus, free: &free, parts_left: &parts_left, archives_left: &archives_left, nested: &nested };
+    // Nested archives have a scope of their own, so that this thread does not start one of them
+    // while it only has to wait for a part.
+    let result = pool_core::scope(|archives| {
+        pool_core::scope(|scope| {
+            produce(&mut |order, entry_name, size, content, data| {
+                let entry_path = entry_path(path, entry_name);
+                let mut sink = EntrySink::new(pipeline, scope, archives, order, entry_name, &entry_path, size, content);
+                sink.keeper = data.keeper();
+                let (written, crc32) = data.copy_unchecked(&mut sink)?;
+                if size.is_some_and(|expected| expected != written) {
+                    return Err(format!("Incomplete archive entry: {entry_name}"));
                 }
-                bytes.clear();
-                if bytes.capacity() > CHUNK_SIZE {
-                    bytes = Vec::with_capacity(CHUNK_SIZE);
-                }
-                let _ = free_tx.send(bytes);
-                Parsed::Shards(shards)
-            }
-            Job::Pm2(mut bytes) => {
-                let mut shards = LogShards::default();
-                if bytes.is_empty() {
-                    // An exact chunk boundary can leave the producer holding
-                    // an empty recycled buffer at the end of an entry.
-                } else {
-                    let mut engine = pm2_core::Pm2Engine::new();
-                    let len = bytes.len() as f64;
-                    engine.parse_shard(&bytes, 0.0, len, len);
-                    shards.pm2_partials.push(engine.reaggregate_decoded(
-                        options.mode,
-                        options.status,
-                        options.min_ms,
-                        options.date_filter.as_bytes(),
-                        true,
-                    ));
-                    shards.pm2.push(engine);
-                }
-                bytes.clear();
-                if bytes.capacity() > CHUNK_SIZE {
-                    bytes = Vec::with_capacity(CHUNK_SIZE);
-                }
-                // There are exactly BUFFER_COUNT buffers, so returning one
-                // cannot fill the pool while another is still outstanding.
-                let _ = free_tx.send(bytes);
-                Parsed::Shards(shards)
-            }
-            Job::Nested(name, path, bytes, content) => Parsed::Nested(pipeline_archive_bytes(
-                &name,
-                &path,
-                Cow::Owned(bytes),
-                &content,
-                depth + 1,
-                options,
-                progress,
-                cpus,
-            )),
-            Job::Mongo(chunks, size) => Parsed::Shards(LogShards {
-                mongo: parse_mongo_stream(chunks, size, cpus, &free_tx),
-                ..LogShards::default()
-            }),
-        };
-
-        let outcomes = Mutex::new(Vec::new());
-        let run = |index, order, job| {
-            let parsed = parse(job);
-            outcomes.lock().unwrap().push(((order, index), parsed));
-        };
-        let queue = Mutex::new(jobs_rx.into_iter().enumerate());
-        pool_core::scope(|scope| take_jobs(scope, &queue, &run));
-        // Jobs finish out of order; the entry's archive position, then the job index,
-        // restore archive order, which cron pairing and unmatched samples rely on even
-        // when nested archives decode first.
-        let mut outcomes = outcomes.into_inner().unwrap();
-        outcomes.sort_unstable_by_key(|(key, _)| *key);
-        let mut files = match producer.join() {
-            Ok(Ok(files)) => files,
-            Ok(Err(error)) => return failed(path, error),
-            Err(_) => return failed(path, "Archive decoder thread failed".into()),
-        };
-        let mut outcome = IngestPipelineOutcome::default();
-        for ((order, _), parsed) in outcomes {
-            match parsed {
-                Parsed::Nested(nested) => outcome.merge(nested),
-                Parsed::Shards(mut shards) => {
-                    if let Some((file, content)) = files.remove(&order) {
-                        outcome.logs.push(ParsedLog { file, content, shards });
-                    } else if let Some(log) = outcome.logs.last_mut() {
-                        log.shards.append(&mut shards);
-                    }
-                }
-            }
-        }
-        outcome
-    })
-}
-
-/// Run the jobs that one archive's decoder sends. A single thread waits for the next one, and
-/// others are left to the logs inside nested archives, which are parsed meanwhile.
-fn take_jobs<'s>(
-    scope: &Scope<'s>,
-    queue: &'s Mutex<impl Iterator<Item = (usize, (usize, Job))> + Send>,
-    run: &'s (impl Fn(usize, usize, Job) + Sync),
-) {
-    while let Ok(mut jobs) = queue.try_lock() {
-        let next = pool_core::block(|| jobs.next());
-        drop(jobs);
-        let Some((index, (order, job))) = next else {
-            return;
-        };
-        // Another thread waits for the next job while this one runs.
-        scope.spawn(move |scope| take_jobs(scope, queue, run));
-        run(index, order, job);
+                logs.extend(sink.finish(crc32)?.map(|log| (order, log)));
+                Ok(())
+            })
+        })
+    });
+    if let Err(error) = result {
+        return failed(path, error);
     }
-}
-
-/// Keep the original logical shard boundaries: a Mongo query-hash fingerprint
-/// and connection metadata depend on earlier lines in that same shard. Physical
-/// decoder buffers may be smaller, but must never reset those parser caches.
-fn parse_mongo_stream(
-    chunks: Receiver<Vec<u8>>,
-    size: Option<u64>,
-    cpus: usize,
-    free: &SyncSender<Vec<u8>>,
-) -> Vec<mongo_core::MongoEngine> {
-    let plan = size
-        .and_then(|size| usize::try_from(size).ok())
-        .map(|size| mongo_shard_plan(size, cpus))
-        .unwrap_or_else(|| vec![(0, usize::MAX)]);
-    let mut shards = Vec::with_capacity(plan.len());
-    let records = (plan.len() > 1).then(Arc::<mongo_core::Records>::default);
-    let next_shard = || mongo_core::MongoEngine::for_shard(records.clone());
-    let mut engine = next_shard();
-    let mut shard_index = 0;
-    let mut absolute = 0usize;
-    while let Ok(mut bytes) = block(|| chunks.recv()) {
-        let mut cursor = 0;
-        while cursor < bytes.len() && shard_index < plan.len() {
-            let boundary = plan[shard_index].1.saturating_sub(absolute);
-            if boundary < cursor {
-                engine.end_shard();
-                shards.push(engine);
-                engine = next_shard();
-                shard_index += 1;
-                continue;
-            }
-            if boundary > bytes.len() {
-                engine.feed_slice(&bytes[cursor..]);
-                break;
-            }
-            // Like `parse_shard`, a line that straddles the boundary stays in this shard.
-            let starts_line = boundary == cursor || boundary > 0 && bytes[boundary - 1] == b'\n';
-            let end = if starts_line {
-                boundary
+    // The entries' positions restore archive order, which cron pairing and unmatched samples
+    // rely on even when nested archives decode first.
+    let logs = pool_core::map(logs, |(order, log): (usize, Log<'_>)| {
+        let Log { file, mut content, parts, crc32 } = log;
+        let parts = Arc::into_inner(parts).expect("every part is parsed");
+        let actual = parts.crc32();
+        if let Some(expected) = crc32.filter(|&expected| expected != actual) {
+            return Err(wrong_crc32(&file.path, expected, actual));
+        }
+        if content.needs_checksum() {
+            if content.size() == file.size {
+                content.set_crc32(actual);
             } else {
-                bytes[boundary..]
-                    .iter()
-                    .position(|byte| *byte == b'\n')
-                    .map_or(bytes.len(), |newline| boundary + newline + 1)
-            };
-            engine.feed_slice(&bytes[cursor..end]);
-            engine.end_shard();
-            shards.push(engine);
-            engine = next_shard();
-            shard_index += 1;
-            cursor = end;
+                // The archive did not tell the size.
+                content = LogContent::known(actual, file.size);
+            }
         }
-        absolute += bytes.len();
-        bytes.clear();
-        if bytes.capacity() > CHUNK_SIZE {
-            bytes = Vec::with_capacity(CHUNK_SIZE);
-        }
-        let _ = free.send(bytes);
+        let logs = vec![ParsedLog { file, content, shards: parts.log.finish() }];
+        Ok((order, IngestPipelineOutcome { logs, ..IngestPipelineOutcome::default() }))
+    });
+    let mut outcomes = match logs.into_iter().collect::<Result<Vec<_>, _>>() {
+        Ok(outcomes) => outcomes,
+        Err(error) => return failed(path, error),
+    };
+    outcomes.append(&mut nested.lock().unwrap());
+    outcomes.sort_by_key(|(order, _)| *order);
+    let mut outcome = IngestPipelineOutcome::default();
+    for (_, entry) in outcomes {
+        outcome.merge(entry);
     }
-    engine.end_shard();
-    if engine.total_lines() > 0 {
-        shards.push(engine);
+    outcome
+}
+
+fn wrong_crc32(path: &str, expected: u32, actual: u32) -> String {
+    format!("data CRC mismatch for {path}: expected {expected:#010x}, got {actual:#010x}")
+}
+
+/// A log whose parts were handed out.
+struct Log<'a> {
+    file: NativeFileInfo,
+    content: Arc<LogContent>,
+    parts: Arc<LogParts<'a>>,
+    /// What the archive says about it.
+    crc32: Option<u32>,
+}
+
+struct LogParts<'a> {
+    log: Box<dyn Parts + 'a>,
+    /// The position, checksum and length of every part.
+    crcs: Mutex<Vec<(usize, u32, u64)>>,
+}
+
+impl LogParts<'_> {
+    fn parse(&self, index: usize, lines: &[u8]) {
+        let crc = (index, simd_core::crc32(lines, 0), lines.len() as u64);
+        self.crcs.lock().unwrap().push(crc);
+        self.log.parse(index, lines);
     }
-    shards
+
+    fn crc32(&self) -> u32 {
+        let mut crcs = self.crcs.lock().unwrap();
+        crcs.sort_unstable();
+        crcs.iter().fold(0, |crc, &(_, next, len)| simd_core::crc32_combine(crc, next, len))
+    }
+}
+
+/// What every entry of one archive shares.
+#[derive(Clone, Copy)]
+struct Pipeline<'a> {
+    depth: usize,
+    options: &'a Pm2ShardOptions,
+    progress: &'a SharedProgress<'a>,
+    cpus: usize,
+    /// Buffers that were parsed.
+    free: &'a Mutex<Vec<Vec<u8>>>,
+    /// Parts and nested archives that were handed out and are not finished.
+    parts_left: &'a AtomicUsize,
+    archives_left: &'a AtomicUsize,
+    /// What nested archives gave, by their entry's position.
+    nested: &'a Mutex<Vec<(usize, IngestPipelineOutcome)>>,
 }
 
 fn failed(path: &str, error: String) -> IngestPipelineOutcome {
@@ -344,149 +226,250 @@ fn failed(path: &str, error: String) -> IngestPipelineOutcome {
     }
 }
 
-struct EntrySink<'a, 'p> {
+struct EntrySink<'e, 's> {
+    pipeline: Pipeline<'s>,
+    scope: &'e Scope<'s>,
+    archives: &'e Scope<'s>,
     order: usize,
-    name: &'a str,
-    path: &'a str,
+    name: &'e str,
+    path: &'e str,
     size: Option<u64>,
-    jobs: &'a SyncSender<(usize, Job)>,
-    free: &'a Receiver<Vec<u8>>,
-    progress: &'a SharedProgress<'p>,
     category: Option<LogCategory>,
+    parts: Option<Arc<LogParts<'s>>>,
+    /// Parts handed out.
+    count: usize,
+    /// Bytes that were not handed out yet: either copied ones, or others that are still in the
+    /// decoder's dictionary.
     bytes: Vec<u8>,
+    kept: Option<Span>,
+    keeper: Option<Keeper>,
+    part_size: usize,
+    /// Size at which `bytes` is cut.
     target: usize,
     written: u64,
-    progress_bytes: u64,
-    mongo_chunks: Option<SyncSender<Vec<u8>>>,
     content: Arc<LogContent>,
-    checksum: Option<Checksum>,
+    /// The checksum of an entry that is not a log.
+    crc32: u32,
 }
 
-impl<'a, 'p> EntrySink<'a, 'p> {
+impl<'e, 's> EntrySink<'e, 's> {
+    #[expect(clippy::too_many_arguments, reason = "an entry has this many properties")]
     fn new(
+        pipeline: Pipeline<'s>,
+        scope: &'e Scope<'s>,
+        archives: &'e Scope<'s>,
         order: usize,
-        name: &'a str,
-        path: &'a str,
+        name: &'e str,
+        path: &'e str,
         size: Option<u64>,
         content: Arc<LogContent>,
-        jobs: &'a SyncSender<(usize, Job)>,
-        free: &'a Receiver<Vec<u8>>,
-        progress: &'a SharedProgress<'p>,
     ) -> Self {
         Self {
+            pipeline,
+            scope,
+            archives,
             order,
             name,
             path,
             size,
-            jobs,
-            free,
-            progress,
             category: None,
+            parts: None,
+            count: 0,
             bytes: Vec::with_capacity(SNIFF_SIZE),
-            target: CHUNK_SIZE,
+            kept: None,
+            keeper: None,
+            part_size: 0,
+            target: 0,
             written: 0,
-            progress_bytes: 0,
-            mongo_chunks: None,
-            checksum: content.needs_checksum().then(Checksum::default),
             content,
+            crc32: 0,
         }
     }
 
     fn classify(&mut self) -> io::Result<()> {
         let category = classifier::classify_file_or_entry(self.name, &self.bytes);
         self.category = Some(category);
-        if matches!(category, LogCategory::Pm2 | LogCategory::Mongo | LogCategory::Nginx) {
-            if category == LogCategory::Nginx && self.progress.nginx.is_some_and(|context| !context.prepare()) {
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "Nginx import cancelled"));
+        match category {
+            LogCategory::Pm2 | LogCategory::Mongo | LogCategory::Nginx => {
+                let Pipeline { options, progress, .. } = self.pipeline;
+                let log = parts(category, self.size, options, progress)
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::Interrupted, "Nginx import cancelled"))?;
+                self.parts = Some(Arc::new(LogParts { log, crcs: Mutex::default() }));
+                self.part_size = part_size(category);
+                self.target = self.part_size;
+                let mut buffer = self.pipeline.free.lock().unwrap().pop().unwrap_or_default();
+                buffer.extend_from_slice(&self.bytes);
+                self.bytes = buffer;
             }
-            if category == LogCategory::Mongo {
-                let (sender, receiver) = sync_channel(BUFFER_COUNT);
-                self.send_job(Job::Mongo(receiver, self.size))?;
-                self.mongo_chunks = Some(sender);
+            LogCategory::Zip | LogCategory::Gzip | LogCategory::Archive => {
+                self.crc32 = simd_core::crc32(&self.bytes, 0);
+                if let Some(size) = self.size.and_then(|size| usize::try_from(size).ok()) {
+                    self.bytes
+                        .try_reserve_exact(size.saturating_sub(self.bytes.len()))
+                        .map_err(io::Error::other)?;
+                }
             }
-            let mut buffer = block(|| self.free.recv()).map_err(io::Error::other)?;
-            buffer.extend_from_slice(&self.bytes);
-            self.bytes = buffer;
-        } else if matches!(
-            category,
-            LogCategory::Zip | LogCategory::Gzip | LogCategory::Archive
-        ) {
-            if let Some(size) = self.size.and_then(|size| usize::try_from(size).ok()) {
-                self.bytes
-                    .try_reserve_exact(size.saturating_sub(self.bytes.len()))
-                    .map_err(io::Error::other)?;
+            _ => {
+                self.crc32 = simd_core::crc32(&self.bytes, 0);
+                self.bytes.clear();
             }
-        } else {
-            self.bytes.clear();
         }
         Ok(())
     }
 
-    fn send_chunk(&mut self, end: usize) -> io::Result<()> {
-        let tail = self.bytes[end..].to_vec();
+    /// Hands out the copied bytes up to `end` as a part of the log.
+    fn send_copied(&mut self, end: usize) {
+        let free = self.pipeline.free;
+        let mut next = free.lock().unwrap().pop().unwrap_or_default();
+        next.extend_from_slice(&self.bytes[end..]);
         self.bytes.truncate(end);
-        let bytes = std::mem::take(&mut self.bytes);
-        self.send_buffer(bytes)?;
-        self.bytes = block(|| self.free.recv()).map_err(io::Error::other)?;
-        self.bytes.extend_from_slice(&tail);
-        self.target = CHUNK_SIZE.max(self.bytes.len().saturating_add(1));
+        let mut lines = std::mem::replace(&mut self.bytes, next);
+        self.target = self.part_size.max(self.bytes.len() + 1);
+        let largest = self.part_size * 2;
+        self.send_part(move |parse| {
+            parse(&lines);
+            lines.clear();
+            if lines.capacity() <= largest {
+                free.lock().unwrap().push(lines);
+            }
+        });
+    }
+
+    /// Hands out a part of the log: `part` calls what it gets with the lines.
+    fn send_part(&mut self, part: impl FnOnce(&mut dyn FnMut(&[u8])) + Send + 's) {
+        let parts_left = self.pipeline.parts_left;
+        let limit = pool_core::threads() * PARTS_AHEAD;
+        self.scope.help_until(|| parts_left.load(Relaxed) < limit);
+        parts_left.fetch_add(1, Relaxed);
+
+        let parts = self.parts.clone().expect("the entry is a log");
+        let index = self.count;
+        self.count += 1;
+        self.scope.spawn(move |_| {
+            part(&mut |lines| parts.parse(index, lines));
+            drop(parts);
+            parts_left.fetch_sub(1, Relaxed);
+        });
+    }
+
+    fn add_copied(&mut self, mut data: &[u8]) -> io::Result<()> {
+        while !data.is_empty() {
+            let take = (self.target - self.bytes.len()).min(data.len());
+            self.bytes.extend_from_slice(&data[..take]);
+            data = &data[take..];
+            if self.bytes.len() == self.target {
+                if let Some(last) = simd_core::rfind_byte(&self.bytes, b'\n') {
+                    self.send_copied(last + 1);
+                } else {
+                    // A log line may exceed a part. Keep exactly
+                    // that line together rather than dropping its tail.
+                    self.bytes.try_reserve(self.target).map_err(io::Error::other)?;
+                    self.target *= 2;
+                }
+            }
+        }
         Ok(())
     }
 
-    fn send_job(&self, job: Job) -> io::Result<()> {
-        block(|| self.jobs.send((self.order, job))).map_err(|error| io::Error::other(error.to_string()))
-    }
-
-    fn send_buffer(&self, bytes: Vec<u8>) -> io::Result<()> {
-        if let Some(mongo) = &self.mongo_chunks {
-            block(|| mongo.send(bytes)).map_err(io::Error::other)
-        } else {
-            let is_nginx = self.category == Some(LogCategory::Nginx);
-            self.send_job(if is_nginx { Job::Nginx(bytes) } else { Job::Pm2(bytes) })
+    /// Adds bytes that need no copy, but for the line that copied ones began.
+    fn add_kept(&mut self, mut span: Span) -> io::Result<()> {
+        if let Some(mut kept) = self.kept.take() {
+            match kept.join(span) {
+                Ok(()) => span = kept,
+                Err(next) => {
+                    // The dictionary went on at its start.
+                    self.copy_kept(kept)?;
+                    span = next;
+                }
+            }
+        }
+        if !self.bytes.is_empty() {
+            let Some(end) = simd_core::find_byte(&span, b'\n') else {
+                return self.add_copied(&span);
+            };
+            let rest = span.split_off(end + 1);
+            self.add_copied(&span)?;
+            if !self.bytes.is_empty() {
+                self.send_copied(self.bytes.len());
+            }
+            span = rest;
+        }
+        if span.len() < self.part_size {
+            self.kept = Some(span);
+            return Ok(());
+        }
+        match simd_core::rfind_byte(&span, b'\n') {
+            Some(last) => {
+                self.kept = Some(span.split_off(last + 1));
+                self.send_part(move |parse| parse(&span));
+                Ok(())
+            }
+            None => self.add_copied(&span),
         }
     }
 
-    fn finish(mut self) -> Result<Option<(NativeFileInfo, Arc<LogContent>)>, String> {
-        self.progress.add(self.progress_bytes);
+    /// Hands out the whole lines of `kept` and copies the rest.
+    fn copy_kept(&mut self, mut kept: Span) -> io::Result<()> {
+        let lines = simd_core::rfind_byte(&kept, b'\n').map_or(0, |last| last + 1);
+        let rest = kept.split_off(lines);
+        if lines > 0 {
+            self.send_part(move |parse| parse(&kept));
+        }
+        self.add_copied(&rest)
+    }
+
+    /// Hands out a whole archive that is an entry of this one.
+    fn send_archive(&mut self) {
+        let Pipeline { depth, options, progress, cpus, archives_left, nested, .. } = self.pipeline;
+        self.archives.help_until(|| archives_left.load(Relaxed) < pool_core::threads());
+        archives_left.fetch_add(1, Relaxed);
+
+        let (order, name, path) = (self.order, self.name.to_string(), self.path.to_string());
+        let (bytes, content) = (std::mem::take(&mut self.bytes), self.content.clone());
+        self.archives.spawn(move |_| {
+            let bytes = Cow::Owned(bytes);
+            let outcome = pipeline_archive_bytes(&name, &path, bytes, &content, depth + 1, options, progress, cpus);
+            nested.lock().unwrap().push((order, outcome));
+            archives_left.fetch_sub(1, Relaxed);
+        });
+    }
+
+    /// The log, if the entry is one. The archive may have an unchecked CRC-32 for it.
+    fn finish(mut self, crc32: Option<u32>) -> Result<Option<Log<'s>>, String> {
         if self.category.is_none() {
             self.classify().map_err(|error| error.to_string())?;
         }
-        if let Some(checksum) = self.checksum.take() {
-            let crc32 = checksum.0;
-            if self.size.is_some() {
-                self.content.set_crc32(crc32);
-            } else {
-                self.content = LogContent::known(crc32, self.written);
+        if self.parts.is_none() {
+            if let Some(expected) = crc32.filter(|&expected| expected != self.crc32) {
+                return Err(wrong_crc32(self.path, expected, self.crc32));
+            }
+            if self.content.needs_checksum() {
+                if self.size.is_some() {
+                    self.content.set_crc32(self.crc32);
+                } else {
+                    self.content = LogContent::known(self.crc32, self.written);
+                }
             }
         }
         match self.category.unwrap() {
             category @ (LogCategory::Pm2 | LogCategory::Mongo | LogCategory::Nginx) => {
-                let bytes = std::mem::take(&mut self.bytes);
-                self.send_buffer(bytes).map_err(|error| error.to_string())?;
+                if let Some(kept) = self.kept.take() {
+                    self.send_part(move |parse| parse(&kept));
+                }
+                if !self.bytes.is_empty() {
+                    self.send_copied(self.bytes.len());
+                }
                 let file = NativeFileInfo {
-                    name: self
-                        .name
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or(self.name)
-                        .to_string(),
+                    name: file_name_of(self.name),
                     path: self.path.to_string(),
                     size: self.written,
-                    category: if category == LogCategory::Pm2 {
-                        "pm2"
-                    } else if category == LogCategory::Mongo {
-                        "mongo"
-                    } else {
-                        "nginx"
-                    }
-                    .into(),
+                    category: category_label(category).to_string(),
                 };
-                Ok(Some((file, self.content)))
+                let content = self.content;
+                Ok(self.parts.map(|parts| Log { file, content, parts, crc32 }))
             }
             LogCategory::Zip | LogCategory::Gzip | LogCategory::Archive => {
-                let bytes = std::mem::take(&mut self.bytes);
-                self.send_job(Job::Nested(self.name.into(), self.path.into(), bytes, self.content.clone()))
-                    .map_err(|error| error.to_string())?;
+                self.send_archive();
                 Ok(None)
             }
             _ => Ok(None),
@@ -498,14 +481,7 @@ impl Write for EntrySink<'_, '_> {
     fn write(&mut self, mut data: &[u8]) -> io::Result<usize> {
         let len = data.len();
         self.written += len as u64;
-        self.progress_bytes += len as u64;
-        if let Some(checksum) = &mut self.checksum {
-            checksum.0 = simd_core::crc32(data, checksum.0);
-        }
-        if self.progress_bytes >= 8 * 1024 * 1024 {
-            self.progress.add(self.progress_bytes);
-            self.progress_bytes = 0;
-        }
+        self.pipeline.progress.add(len as u64);
         if self.category.is_none() {
             let take = (SNIFF_SIZE - self.bytes.len()).min(data.len());
             self.bytes.extend_from_slice(&data[..take]);
@@ -517,31 +493,21 @@ impl Write for EntrySink<'_, '_> {
         }
         match self.category.unwrap() {
             LogCategory::Pm2 | LogCategory::Mongo | LogCategory::Nginx => {
-                while !data.is_empty() {
-                    let take = (self.target - self.bytes.len()).min(data.len());
-                    self.bytes.extend_from_slice(&data[..take]);
-                    data = &data[take..];
-                    if self.bytes.len() == self.target {
-                        if let Some(last) = simd_core::rfind_byte(&self.bytes, b'\n') {
-                            self.send_chunk(last + 1)?;
-                        } else {
-                            // A log line may exceed the chunk size. Keep exactly
-                            // that line together rather than dropping its tail.
-                            self.target = self
-                                .target
-                                .checked_add(CHUNK_SIZE)
-                                .ok_or_else(|| io::Error::other("Log line size overflow"))?;
-                            self.bytes
-                                .try_reserve_exact(CHUNK_SIZE)
-                                .map_err(io::Error::other)?;
+                match self.keeper.as_ref().and_then(|keeper| keeper.keep(data)) {
+                    Some(span) => self.add_kept(span)?,
+                    None => {
+                        if let Some(kept) = self.kept.take() {
+                            self.copy_kept(kept)?;
                         }
+                        self.add_copied(data)?;
                     }
                 }
             }
             LogCategory::Zip | LogCategory::Gzip | LogCategory::Archive => {
+                self.crc32 = simd_core::crc32(data, self.crc32);
                 self.bytes.extend_from_slice(data)
             }
-            _ => {}
+            _ => self.crc32 = simd_core::crc32(data, self.crc32),
         }
         Ok(len)
     }

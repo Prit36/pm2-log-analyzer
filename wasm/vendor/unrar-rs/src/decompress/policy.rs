@@ -18,6 +18,7 @@ thread_local! {
     static MODE: Cell<DecodeMode> = const { Cell::new(DecodeMode::Auto) };
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn serial() -> bool {
     MODE.get() == DecodeMode::Serial
 }

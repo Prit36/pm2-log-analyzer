@@ -7,6 +7,7 @@ import { readRange } from "../utils/readRange";
 import { FEED_BYTES, freeChunk } from "../utils/wasmFeed";
 import { normalizeModeCode, statusFamilyCode } from "../wasm/decodePartial";
 import { pm2Core, type Pm2Engine } from "../wasm/pm2Core";
+import { ownedBuffer, reportShard } from "./shardReport";
 
 export type ShardRequest =
   | { type: "INIT"; module: WebAssembly.Module }
@@ -18,17 +19,6 @@ export type ShardRequest =
       start: number;
       end: number;
       shardIndex: number;
-      normalizeMode?: string;
-    }
-  | {
-      type: "PARSE_SHARD_BUFFER";
-      epoch: number;
-      shardIndex: number;
-      buf: ArrayBuffer;
-      start: number;
-      end: number;
-      totalSize: number;
-      readStart: number;
       normalizeMode?: string;
     }
   | {
@@ -183,15 +173,6 @@ function writeIngest(src: Uint8Array): number {
   return len;
 }
 
-function transferableBuffer(bytes: Uint8Array): ArrayBuffer {
-  if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
-    // SAFETY: `core.ts` copies results into arrays of their own.
-    return bytes.buffer as ArrayBuffer;
-  }
-  // SAFETY: Copy a view when its backing buffer is shared with unrelated bytes.
-  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-}
-
 async function ensureInit(module: WebAssembly.Module) {
   if (ready && engine) return;
   const pm2 = await pm2Core.open(module);
@@ -205,7 +186,7 @@ async function parseFileRange(
   start: number,
   end: number,
   modeCode: number,
-): Promise<ShardTiming> {
+): Promise<Omit<ShardTiming, "metaWireMs" | "shardWallMs">> {
   let readMs = 0;
   let copyIngestMs = 0;
   let feedMs = 0;
@@ -242,14 +223,7 @@ async function parseFileRange(
   engine!.end_shard();
   const endShardMs = performance.now() - tEnd;
 
-  return {
-    readMs,
-    copyIngestMs,
-    feedMs,
-    endShardMs,
-    metaWireMs: 0,
-    shardWallMs: readMs + copyIngestMs + feedMs + endShardMs,
-  };
+  return { readMs, copyIngestMs, feedMs, endShardMs };
 }
 
 export type ShardResponse =
@@ -267,28 +241,6 @@ interface WorkerGlobal {
   onmessage: ((e: MessageEvent<ShardRequest>) => Promise<void> | void) | null;
 }
 declare const self: WorkerGlobal;
-
-type ShardMetaBuffers = {
-  cronWire: ArrayBuffer;
-  unmatchedWire: ArrayBuffer;
-  hourlyWire: ArrayBuffer;
-  datesWire: ArrayBuffer;
-  dailyWire: ArrayBuffer;
-};
-
-function metaBuffers(): ShardMetaBuffers {
-  const cron = engine!.cron_wire();
-  const unmatched = engine!.unmatched_sample_wire();
-  const hourly = engine!.hourly_wire();
-  const dates = engine!.dates_wire();
-  const daily = engine!.daily_wire();
-  const cronWire = transferableBuffer(cron);
-  const unmatchedWire = transferableBuffer(unmatched);
-  const hourlyWire = transferableBuffer(hourly);
-  const datesWire = transferableBuffer(dates);
-  const dailyWire = transferableBuffer(daily);
-  return { cronWire, unmatchedWire, hourlyWire, datesWire, dailyWire };
-}
 
 /** "all" or no date: an empty filter. */
 function dateFilterBytes(dateFilter: string | null | undefined): Uint8Array {
@@ -321,119 +273,12 @@ self.onmessage = async (e: MessageEvent<ShardRequest>) => {
     }
 
     if (msg.type === "PARSE_SHARD") {
-      const { file, start, end, shardIndex, epoch, normalizeMode } = msg;
+      const { file, start, end, normalizeMode } = msg;
       engine.clear();
       const modeCode = normalizeModeCode(normalizeMode ?? "collapseIds");
       const timing = await parseFileRange(file, start, end, modeCode);
-      engine.ensure_mode(modeCode);
-      const partialWireU8 = engine.reaggregate(modeCode, 0, 0, new Uint8Array(), true);
-      const partialWire = transferableBuffer(partialWireU8);
-      const tMeta = performance.now();
-      const { cronWire, unmatchedWire, hourlyWire, datesWire, dailyWire } = metaBuffers();
-      timing.metaWireMs = performance.now() - tMeta;
-      timing.shardWallMs =
-        timing.readMs + timing.copyIngestMs + timing.feedMs + timing.endShardMs + timing.metaWireMs;
-      const result: ShardParsed = {
-        type: "SHARD_PARSED",
-        shardIndex,
-        epoch,
-        hitCount: engine.hit_count(),
-        unmatchedCount: engine.unmatched_count(),
-        methodsMask: engine.methods_mask(),
-        cronWire,
-        unmatchedWire,
-        hourlyWire,
-        datesWire,
-        dailyWire,
-        partialWire,
-        wasmHeapBytes: wasmMemory!.buffer.byteLength,
-        pathCount: engine.path_count(),
-        timing,
-      };
-      self.postMessage(result, [
-        cronWire,
-        unmatchedWire,
-        hourlyWire,
-        datesWire,
-        dailyWire,
-        partialWire,
-      ]);
-      return;
-    }
-
-    if (msg.type === "PARSE_SHARD_BUFFER") {
-      const { buf, start, end, totalSize, readStart, shardIndex, epoch, normalizeMode } = msg;
-      engine.clear();
-      let bytes: Uint8Array | null = new Uint8Array(buf);
-      let copyIngestMs = 0;
-      let feedMs = 0;
-
-      engine.begin_shard(start, end, totalSize);
-      let off = readStart;
-      let bufOff = 0;
-      while (bufOff < bytes.length) {
-        const take = Math.min(FEED_BYTES, bytes.length - bufOff);
-        const tCopy = performance.now();
-        const n = writeIngest(bytes.subarray(bufOff, bufOff + take));
-        copyIngestMs += performance.now() - tCopy;
-
-        const tFeed = performance.now();
-        engine.feed(n, off);
-        feedMs += performance.now() - tFeed;
-
-        bufOff += take;
-        off += take;
-      }
-      bytes = null;
-
-      const tEnd = performance.now();
-      engine.end_shard();
-      const endShardMs = performance.now() - tEnd;
-
-      const modeCode = normalizeModeCode(normalizeMode ?? "collapseIds");
-      engine.ensure_mode(modeCode);
-      const partialWireU8 = engine.reaggregate(modeCode, 0, 0, new Uint8Array(), true);
-      const partialWire = transferableBuffer(partialWireU8);
-
-      const tMeta = performance.now();
-      const { cronWire, unmatchedWire, hourlyWire, datesWire, dailyWire } = metaBuffers();
-      const metaWireMs = performance.now() - tMeta;
-
-      const timing: ShardTiming = {
-        readMs: 0,
-        copyIngestMs,
-        feedMs,
-        endShardMs,
-        metaWireMs,
-        shardWallMs: copyIngestMs + feedMs + endShardMs + metaWireMs,
-      };
-
-      const result: ShardParsed = {
-        type: "SHARD_PARSED",
-        shardIndex,
-        epoch,
-        hitCount: engine.hit_count(),
-        unmatchedCount: engine.unmatched_count(),
-        methodsMask: engine.methods_mask(),
-        cronWire,
-        unmatchedWire,
-        hourlyWire,
-        datesWire,
-        dailyWire,
-        partialWire,
-        wasmHeapBytes: wasmMemory!.buffer.byteLength,
-        pathCount: engine.path_count(),
-        timing,
-      };
-
-      self.postMessage(result, [
-        cronWire,
-        unmatchedWire,
-        hourlyWire,
-        datesWire,
-        dailyWire,
-        partialWire,
-      ]);
+      const [parsed, transfer] = reportShard(engine, wasmMemory, msg, timing, modeCode);
+      self.postMessage(parsed, transfer);
       return;
     }
 
@@ -496,7 +341,7 @@ self.onmessage = async (e: MessageEvent<ShardRequest>) => {
     }
 
     if (msg.type === "STREAM_FINISH") {
-      const { epoch, shardIndex, normalizeMode } = msg;
+      const { epoch, normalizeMode } = msg;
       if (epoch !== streamEpoch) {
         // No stream reached this shard in this epoch.
         engine.clear();
@@ -507,53 +352,15 @@ self.onmessage = async (e: MessageEvent<ShardRequest>) => {
       engine.finish_streams();
       const endShardMs = performance.now() - tEnd;
       const modeCode = normalizeModeCode(normalizeMode ?? "collapseIds");
-      engine.ensure_mode(modeCode);
-      const partialWire = transferableBuffer(
-        engine.reaggregate(modeCode, 0, 0, new Uint8Array(), true),
-      );
-      const tMeta = performance.now();
-      const { cronWire, unmatchedWire, hourlyWire, datesWire, dailyWire } = metaBuffers();
-      const metaWireMs = performance.now() - tMeta;
-      const { copyIngestMs, feedMs } = streamTiming;
-      const result: ShardParsed = {
-        type: "SHARD_PARSED",
-        shardIndex,
-        epoch,
-        hitCount: engine.hit_count(),
-        unmatchedCount: engine.unmatched_count(),
-        methodsMask: engine.methods_mask(),
-        cronWire,
-        unmatchedWire,
-        hourlyWire,
-        datesWire,
-        dailyWire,
-        partialWire,
-        wasmHeapBytes: wasmMemory.buffer.byteLength,
-        pathCount: engine.path_count(),
-        timing: {
-          readMs: 0,
-          copyIngestMs,
-          feedMs,
-          endShardMs,
-          metaWireMs,
-          shardWallMs: copyIngestMs + feedMs + endShardMs + metaWireMs,
-        },
-      };
-      self.postMessage(result, [
-        cronWire,
-        unmatchedWire,
-        hourlyWire,
-        datesWire,
-        dailyWire,
-        partialWire,
-      ]);
+      const timing = { readMs: 0, ...streamTiming, endShardMs };
+      const [parsed, transfer] = reportShard(engine, wasmMemory, msg, timing, modeCode);
+      self.postMessage(parsed, transfer);
       return;
     }
 
     if (msg.type === "PARSE_BYTES") {
-      const { buf, shardIndex, epoch } = msg;
       engine.clear();
-      const bytes = new Uint8Array(buf);
+      const bytes = new Uint8Array(msg.buf);
       let copyIngestMs = 0;
       let feedMs = 0;
       engine.begin_shard(0, bytes.length, bytes.length);
@@ -571,32 +378,9 @@ self.onmessage = async (e: MessageEvent<ShardRequest>) => {
       const tEnd = performance.now();
       engine.end_shard();
       const endShardMs = performance.now() - tEnd;
-      const tMeta = performance.now();
-      const { cronWire, unmatchedWire, hourlyWire, datesWire, dailyWire } = metaBuffers();
-      const metaWireMs = performance.now() - tMeta;
-      const timing: ShardTiming = {
-        readMs: 0,
-        copyIngestMs,
-        feedMs,
-        endShardMs,
-        metaWireMs,
-        shardWallMs: copyIngestMs + feedMs + endShardMs + metaWireMs,
-      };
-      const result: ShardParsed = {
-        type: "SHARD_PARSED",
-        shardIndex,
-        epoch,
-        hitCount: engine.hit_count(),
-        unmatchedCount: engine.unmatched_count(),
-        methodsMask: engine.methods_mask(),
-        cronWire,
-        unmatchedWire,
-        hourlyWire,
-        datesWire,
-        dailyWire,
-        timing,
-      };
-      self.postMessage(result, [cronWire, unmatchedWire, hourlyWire, datesWire, dailyWire]);
+      const timing = { readMs: 0, copyIngestMs, feedMs, endShardMs };
+      const [parsed, transfer] = reportShard(engine, wasmMemory, msg, timing);
+      self.postMessage(parsed, transfer);
       return;
     }
 
@@ -610,7 +394,7 @@ self.onmessage = async (e: MessageEvent<ShardRequest>) => {
         msg.needSummary,
       );
       const reaggMs = performance.now() - t0;
-      const ab = transferableBuffer(partial);
+      const ab = ownedBuffer(partial);
       self.postMessage(
         {
           type: "SHARD_PARTIAL",
@@ -633,7 +417,7 @@ self.onmessage = async (e: MessageEvent<ShardRequest>) => {
         msg.method,
         new TextEncoder().encode(msg.path),
       ] as const;
-      const wire = transferableBuffer(
+      const wire = ownedBuffer(
         msg.detail ? engine.endpoint_detail(...query) : engine.endpoint_timeline(...query),
       );
       self.postMessage(

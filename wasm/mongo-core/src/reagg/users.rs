@@ -4,7 +4,7 @@
 use super::filter::{Filters, Selection, issues_of};
 use super::report::write_operation;
 use super::tally::{HOUR_MS, Tally};
-use super::{Context, Groups};
+use super::{Context, Groups, Ranks};
 use crate::fingerprint::MongoOp;
 use crate::parse::ActionKind;
 use crate::store::{Activity, Engine, NONE};
@@ -120,13 +120,14 @@ pub(super) fn write_users(
     engine: &Engine,
     selection: &Selection,
     groups: &Groups,
+    ranks: &Ranks,
 ) {
     let activities: Vec<&Activity> = activities(engine, selection)
         .map(|(_, activity)| activity)
         .collect();
-    let queries = groups.rows.iter().map(|&index| {
-        let row = &engine.rows[index as usize];
-        (row.time_ms, row.ctx, engine.user_of(row))
+    let queries = groups.queries.iter().map(|query| {
+        let (cell, _) = &groups.cells[query.cell as usize];
+        (query.time_ms, query.ctx, cell.user)
     });
     let actions = activities
         .iter()
@@ -169,7 +170,7 @@ pub(super) fn write_users(
             .counts
             .add(activity.kind);
     }
-    for (user, queries) in groups.by(|cell| cell.user) {
+    for (user, queries) in groups.by(ranks, |cell| cell.user) {
         users[place(user)].queries = queries;
     }
     let users = (0..)
@@ -181,7 +182,7 @@ pub(super) fn write_users(
     });
 
     json.key("span").object(|json| whole.write(json));
-    json.key("users").array(users, |json, (user, mut tally)| {
+    json.key("users").array(users, |json, (user, tally)| {
         let hosts = sorted(tally.hosts, |&(host, connections)| {
             (Reverse(connections), host)
         });
@@ -302,16 +303,15 @@ pub(super) fn write_activity(
         let context = &engine.context_info[ctx as usize];
         (context.host, context.driver)
     };
-    for &index in &groups.rows {
-        let row = &engine.rows[index as usize];
-        span.add(row.time_ms);
-        if row.time_ms > 0 {
-            let hour = hours.entry(row.time_ms.div_euclid(HOUR_MS)).or_default();
+    for query in &groups.queries {
+        span.add(query.time_ms);
+        if query.time_ms > 0 {
+            let hour = hours.entry(query.time_ms.div_euclid(HOUR_MS)).or_default();
             hour.queries += 1;
         }
-        let origin = origins.entry(origin_of(row.ctx)).or_default();
+        let origin = origins.entry(origin_of(query.ctx)).or_default();
         origin.queries += 1;
-        origin.last_at = origin.last_at.max(row.time_ms);
+        origin.last_at = origin.last_at.max(query.time_ms);
     }
     for &(index, activity) in activities {
         let at = activity.time_ms;

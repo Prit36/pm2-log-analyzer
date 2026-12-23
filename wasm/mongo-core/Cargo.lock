@@ -19,8 +19,13 @@ version = "0.1.0"
 dependencies = [
  "js-core",
  "json-core",
+ "pool-core",
  "simd-core",
 ]
+
+[[package]]
+name = "pool-core"
+version = "0.1.0"
 
 [[package]]
 name = "simd-core"

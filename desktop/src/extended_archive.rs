@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::io::{self, BufRead, Cursor, Write};
+use std::io::{self, BufRead, Write};
 
 use archive_core::sevenz::{self, Archive, Method};
 use archive_core::tar::{self, Tar};
@@ -63,6 +63,14 @@ pub enum EntryData<'a> {
 }
 
 impl EntryData<'_> {
+    /// Lets the writer keep what it gets without copying it, as far as the format can.
+    pub fn keeper(&self) -> Option<unrar_rs::Keeper> {
+        match self {
+            Self::Rar(entry) => entry.keeper(),
+            _ => None,
+        }
+    }
+
     pub fn copy_to(self, writer: &mut dyn Write) -> Result<u64, String> {
         match self {
             Self::Borrowed(bytes) => {
@@ -86,6 +94,14 @@ impl EntryData<'_> {
         }
     }
 
+    /// [`Self::copy_to`], but may return a CRC-32 that the caller has to compare.
+    pub fn copy_unchecked(self, writer: &mut dyn Write) -> Result<(u64, Option<u32>), String> {
+        match self {
+            Self::Rar(entry) => entry.copy_unchecked(writer).map_err(|error| error.to_string()),
+            data => Ok((data.copy_to(writer)?, None)),
+        }
+    }
+
     /// Pass over an entry nobody needs; solid archives still have to decode it.
     pub fn skip(self) -> Result<(), String> {
         match self {
@@ -105,7 +121,7 @@ pub fn for_each_stream(
 ) -> Result<(), String> {
     let data = source.as_ref();
     if data.starts_with(b"Rar!\x1a\x07") {
-        return visit_rar(source, false, |_, entry, data| consume(entry, data));
+        return visit_rar(source, None, |_, entry, data| consume(entry, data));
     }
     if data.starts_with(sevenz::MAGIC) {
         return visit_7z(data, threads, consume);
@@ -138,7 +154,7 @@ pub fn for_each_stream_nested_first(
     mut consume: impl FnMut(usize, EntryInfo<'_>, EntryData<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
     if source.as_ref().starts_with(b"Rar!\x1a\x07") {
-        return visit_rar(source, true, consume);
+        return visit_rar(source, Some(KEPT_BYTES), consume);
     }
     let mut order = 0;
     for_each_stream(name, source, threads, |entry, data| {
@@ -244,13 +260,20 @@ fn visit_tar(
     Ok(())
 }
 
+/// How much of a RAR entry its writer may keep at once.
+const KEPT_BYTES: usize = 8 << 20;
+
+/// With `kept`, the caller restores archive order itself and its writers keep that many bytes.
 fn visit_rar(
     source: ArchiveSource,
-    nested_first: bool,
+    kept: Option<usize>,
     mut consume: impl FnMut(usize, EntryInfo<'_>, EntryData<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut archive =
-        unrar_rs::RarArchive::open(Cursor::new(source)).map_err(|error| error.to_string())?;
+        unrar_rs::RarArchive::open_bytes(source).map_err(|error| error.to_string())?;
+    if let Some(kept) = kept {
+        archive.keep_output(kept);
+    }
     let entries: Vec<_> = archive.entries().collect();
     if archive.more_volumes()
         || entries
@@ -261,7 +284,7 @@ fn visit_rar(
     }
     let mut order: Vec<usize> = (0..entries.len()).collect();
     // Members of a non-solid archive decode independently, in any order.
-    if nested_first && !archive.is_solid() && !entries.iter().any(|info| info.compression.solid) {
+    if kept.is_some() && !archive.is_solid() && !entries.iter().any(|info| info.compression.solid) {
         order.sort_by_key(|&index| {
             let name = entries[index].name.to_ascii_lowercase();
             !(name.ends_with(".gz") || name.ends_with(".zip") || is_archive_name(&name))

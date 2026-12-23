@@ -1,8 +1,10 @@
 //! RarArchive: open, list members, and stream one member at a time.
 
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
+use std::sync::Arc;
 
 use crate::DecodeMode;
+use crate::decompress::lz::ring::Keeper;
 use crate::decompress::lz::split::SplitMember;
 use crate::decompress::lz::{self, LzDecoder};
 use crate::decompress::rar4_old::{self, Rar4Decoder};
@@ -21,6 +23,8 @@ impl<T: Read + Seek + Send> ReadSeek for T {}
 /// A parsed single-volume RAR archive.
 pub struct RarArchive {
     reader: Box<dyn ReadSeek>,
+    /// The archive's bytes, if they are in memory.
+    bytes: Option<Arc<dyn AsRef<[u8]> + Send + Sync>>,
     format: ArchiveFormat,
     is_solid: bool,
     more_volumes: bool,
@@ -30,6 +34,7 @@ pub struct RarArchive {
     /// over, the others reuse the allocated window.
     rar5_decoder: Option<LzDecoder>,
     rar4_decoder: Option<Rar4Decoder>,
+    keeper: Option<Keeper>,
     /// The member a solid archive has to decode next.
     solid_next_index: usize,
     /// The member that left the solid decoder mid-stream, and why. The
@@ -38,7 +43,26 @@ pub struct RarArchive {
     solid_poison: Option<(usize, String)>,
 }
 
+/// Bytes that a reader shares.
+struct Shared(Arc<dyn AsRef<[u8]> + Send + Sync>);
+
+impl AsRef<[u8]> for Shared {
+    fn as_ref(&self) -> &[u8] {
+        (*self.0).as_ref()
+    }
+}
+
 impl RarArchive {
+    /// [`open`](Self::open) for an archive in memory, whose packed data then is not copied.
+    pub fn open_bytes(bytes: impl AsRef<[u8]> + Send + Sync + 'static) -> RarResult<Self> {
+        let bytes: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(bytes);
+        let archive = Self::open(Cursor::new(Shared(bytes.clone())))?;
+        Ok(Self {
+            bytes: Some(bytes),
+            ..archive
+        })
+    }
+
     /// Open an archive and read its headers.
     pub fn open(reader: impl Read + Seek + Send + 'static) -> RarResult<Self> {
         let mut reader: Box<dyn ReadSeek> = Box::new(reader);
@@ -51,6 +75,7 @@ impl RarArchive {
         };
         Ok(Self {
             reader,
+            bytes: None,
             format,
             is_solid: headers.is_solid,
             more_volumes: headers.more_volumes,
@@ -58,6 +83,7 @@ impl RarArchive {
             decode_mode: DecodeMode::Auto,
             rar5_decoder: None,
             rar4_decoder: None,
+            keeper: None,
             solid_next_index: 0,
             solid_poison: None,
         })
@@ -140,7 +166,7 @@ impl RarArchive {
                 decoder.prepare_reuse(dict_size, range.version)?;
                 decoder
             }
-            None => LzDecoder::try_new(dict_size, range.version)?,
+            None => LzDecoder::try_new(dict_size, range.version, None)?,
         };
         let unpacked_size = member.unpacked_size.unwrap_or(0);
         Ok(SplitMember::new(decoder, member, unpacked_size))
@@ -158,6 +184,12 @@ impl RarArchive {
         result
     }
 
+    /// Lets writers keep the bytes of RAR5 members, see [`Entry::keeper`]. Call it before any
+    /// member is decoded. `extra` is how many bytes they may keep at once.
+    pub fn keep_output(&mut self, extra: usize) {
+        self.keeper = Some(Keeper::new(extra));
+    }
+
     /// Acquire the member at `index` (the order of [`entries`](Self::entries)).
     pub fn by_index(&mut self, index: usize) -> RarResult<Entry<'_>> {
         if index >= self.members.len() {
@@ -172,7 +204,13 @@ impl RarArchive {
         })
     }
 
-    fn extract<W: Write + ?Sized>(&mut self, index: usize, writer: &mut W) -> RarResult<u64> {
+    /// With `leaves_crc32`, the caller checks that itself.
+    fn extract<W: Write + ?Sized>(
+        &mut self,
+        index: usize,
+        writer: &mut W,
+        leaves_crc32: bool,
+    ) -> RarResult<u64> {
         let member = self.members[index].clone();
         if member.is_encrypted {
             return Err(RarError::EncryptedMember {
@@ -195,6 +233,9 @@ impl RarArchive {
         }
 
         let mut sums = Checksums::new(&member);
+        if leaves_crc32 {
+            sums.skip_crc32();
+        }
         let written = self.decode(&member, &mut HashingWriter::new(writer, &mut sums))?;
         writer.flush()?;
         sums.verify(&member)?;
@@ -258,9 +299,31 @@ impl RarArchive {
                     decoder.prepare_reuse(dict_size, info.version)?;
                     decoder
                 }
-                empty => empty.insert(LzDecoder::try_new(dict_size, info.version)?),
+                empty => empty.insert(LzDecoder::try_new(
+                    dict_size,
+                    info.version,
+                    self.keeper.clone(),
+                )?),
             };
-            decoder.decompress_reader_to_writer(packed, unpacked_size, writer)?
+            // Where the member starts, there is more than its own bytes to read.
+            let bytes = self
+                .bytes
+                .as_deref()
+                .map_or(&[][..], |bytes| bytes.as_ref());
+            let start = usize::try_from(member.data_offset)
+                .ok()
+                .and_then(|at| bytes.get(at..));
+            let length = usize::try_from(member.data_size).unwrap_or(usize::MAX);
+            let rest = |skipped: u64| {
+                packed
+                    .reader
+                    .seek(SeekFrom::Start(member.data_offset + skipped))?;
+                Ok(PackedData {
+                    remaining: packed.remaining - skipped,
+                    ..packed
+                })
+            };
+            decoder.decompress((start.unwrap_or(&[]), length), rest, unpacked_size, writer)?
         };
         if member.unpacked_size.is_none() && written >= MAX_MEMBER_DATA_SIZE {
             return Err(RarError::ResourceLimit {
@@ -296,11 +359,32 @@ pub struct Entry<'a> {
 }
 
 impl Entry<'_> {
+    /// Lets the writer of [`copy_to`](Self::copy_to) keep bytes without copying them, after
+    /// [`RarArchive::keep_output`].
+    pub fn keeper(&self) -> Option<Keeper> {
+        self.archive.keeper.clone()
+    }
+
     /// Stream the member's verified bytes into `writer` and return how many
     /// were produced. Nothing is buffered beyond the decoder's own window.
     pub fn copy_to<W: Write + ?Sized>(self, writer: &mut W) -> RarResult<u64> {
         let index = self.index;
-        self.consume(|archive| archive.extract(index, writer))
+        self.consume(|archive| archive.extract(index, writer, false))
+    }
+
+    /// [`copy_to`](Self::copy_to), but a CRC-32 is not checked: it is returned, and the caller
+    /// has to compare it with that of the bytes.
+    pub fn copy_unchecked<W: Write + ?Sized>(
+        self,
+        writer: &mut W,
+    ) -> RarResult<(u64, Option<u32>)> {
+        let index = self.index;
+        let crc32 = match self.archive.members[index].checksum {
+            Some(Checksum::Crc32(crc32)) => Some(crc32),
+            _ => None,
+        };
+        let written = self.consume(|archive| archive.extract(index, writer, true))?;
+        Ok((written, crc32))
     }
 
     /// Walk past the member without producing its bytes.

@@ -3,7 +3,6 @@ import MongoParserWorker from "../workers/mongoParserWorker.ts?worker";
 import { mongoStore } from "../store/mongoStore";
 import { formatNum } from "../utils/format";
 import { isDesktop } from "../utils/platform";
-import { whenIdle } from "../utils/idle";
 import { createLatest } from "../utils/latest";
 import {
   clearNative,
@@ -15,6 +14,7 @@ import {
   reaggregateMongoNative,
 } from "../services/nativeBridge";
 import type {
+  MongoAggregationResult,
   MongoDetail,
   MongoDetailKind,
   MongoFilters,
@@ -385,6 +385,16 @@ export function clearMongo(): void {
   clearAnalysis();
 }
 
-// Prewarm after first paint so the worker script fetch and Wasm compile stay off the load
-// path. The desktop app parses natively, so its workers are created only if a browser path needs them.
-if (!isDesktop()) whenIdle(() => getOrCreateMongoWorker());
+/** Gets the parser ready for the first import, like `warmUpPm2`. */
+export function warmUpMongo(): Promise<MongoAggregationResult> {
+  const sampleOnly = isDesktop();
+  const target = sampleOnly ? new MongoParserWorker() : getOrCreateMongoWorker();
+  target.postMessage({ type: "WARM_UP", payload: { sampleOnly } } satisfies MongoWorkerMessage);
+  return new Promise((resolve) => {
+    target.addEventListener("message", ({ data }: MessageEvent<MongoWorkerResponse>) => {
+      if (data.type !== "SAMPLE") return;
+      resolve(data.payload);
+      if (sampleOnly) target.terminate();
+    });
+  });
+}

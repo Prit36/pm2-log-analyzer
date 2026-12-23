@@ -1,45 +1,29 @@
-//! LZ block decompression orchestrator for RAR5.
+//! RAR5 decompression: blocks of Huffman codes that copy literals and earlier output.
 //!
-//! RAR5 compressed data is organized into blocks, each with a byte-aligned
-//! header followed by Huffman-encoded LZ data. Unlike RAR3, RAR5 uses only
-//! LZ+Huffman compression (no PPMd blocks).
-//!
-//! Block header (byte-aligned):
-//! - `flags` (1 byte): `bit_size[0:2]`, `byte_count[3:4]`, `is_last[6]`,
-//!   `table_present[7]`
-//! - `checksum` (1 byte): XOR of flags and all size bytes, must equal 0x5A
-//! - `block_size_bytes` (1-3 bytes, LE): high part of block size
-//! - Extra bits from bitstream: low part of block size (bit_size+1 bits)
-//!
-//! Symbol interpretation (NC table, 306 symbols):
-//! - 0-255: literal bytes
-//! - 256: filter marker
-//! - 257: repeat previous match (same length, same `distance[0]`)
-//! - 258-261: repeat distance cache references (length from RC table)
-//! - 262-305: inline length codes with extra bits (distance from DC/LDC tables)
+//! Every block starts at a byte boundary, with a header that holds its size, and most carry
+//! their own Huffman tables. [`tape`] turns blocks into operations, which needs nothing from
+//! the output before them. This module applies the operations to the dictionary in order and
+//! writes the output, through the filters that some of it needs.
 
-pub(super) mod batch_plan;
 pub mod bitstream;
 pub(super) mod block_reader;
 pub mod filter;
 pub mod huffman;
-#[cfg(target_family = "wasm")]
-mod no_threads;
-mod parallel;
-pub(super) mod phase_diagnostics;
+pub(crate) mod ring;
 pub(crate) mod split;
 pub(super) mod staged_input;
+mod tape;
 pub mod window;
 
 use std::io::{Read, Write};
-use std::sync::Arc;
 
 use crate::error::{RarError, RarResult};
 use crate::limits::RAR_MIN_LZ_WINDOW_SIZE;
-use bitstream::{BitRead, BitReader, StreamingBitReader};
 use filter::{FilterType, PendingFilter};
-use huffman::HuffmanTable;
+use ring::Keeper;
+use simd_core::{COPY_SLACK, copy_match};
 use staged_input::StagedInput;
+use tape::{Block, LOOKAHEAD_BYTES, Op, Scan, Tables, Tape, corrupt};
 use window::Window;
 
 /// Maximum number of length slots.
@@ -52,51 +36,29 @@ const DIST_CACHE_SIZE: usize = 4;
 /// Defensive RAR filter queue bound.
 const MAX_PENDING_FILTERS: usize = 8192;
 
-/// Maximum filter block size accepted from the bitstream.
-/// RAR filter blocks above this size are treated as invalid.
-const MAX_FILTER_BLOCK_SIZE: usize = 0x400000;
-
 /// Maximum number of bytes to accumulate before flushing decoded output.
 /// The oracle uses 4 MiB; 256 KiB hands the bytes to the checksum and the
 /// writer while they are still in the CPU cache (about 10% faster on a 32 MB
 /// dictionary). Only the offsets of the writes change, not the bytes.
 const UNPACK_MAX_WRITE: usize = 0x40000;
-const STREAMING_PARALLEL_MIN_PROCESS_SIZE: usize = 1024;
-/// Trailing staged bytes treated as unreliable for header/table parsing while
-/// more input may follow: a block header plus full Huffman tables fit well
-/// within this margin, so anything parsed before it only touches real bits.
-const STREAMING_HEADER_MARGIN: usize = 1024;
-/// Bit margin the mid-block staged decode keeps in reserve so no symbol read
-/// can reach the staging edge, where 16-bit peeks would otherwise fabricate
-/// zero bits in place of real, not-yet-staged data.
-/// The widest RAR5 symbol (code + length extra + distance code + high distance
-/// bits + align code, or a filter descriptor) stays under 128 bits.
-const STREAMING_SYMBOL_MARGIN_BITS: i64 = 512;
-const STREAMING_LARGE_BLOCK_BYTES: i64 = 0x20000;
+/// The same for writers that may keep the output, which is work for them each time.
+const KEPT_MAX_WRITE: usize = 0x80000;
 const MAX_INCREMENTAL_LZ_MATCH: u64 = 0x1004;
 
 /// State for the LZ decompressor.
 pub struct LzDecoder {
     /// Sliding window / ring buffer.
     window: Window,
+    /// Most output to hold back from the writer.
+    write_max: usize,
     /// Last-distance cache (4 entries for repeat matches).
     dist_cache: [usize; DIST_CACHE_SIZE],
     /// Length of the last match (for symbol 257 repeat).
     last_length: usize,
-    /// Current Huffman tables (kept across blocks when table_present is false).
-    nc_table: Option<Arc<HuffmanTable>>,
-    dc_table: Option<Arc<HuffmanTable>>,
-    ldc_table: Option<Arc<HuffmanTable>>,
-    rc_table: Option<Arc<HuffmanTable>>,
-    /// Persistent code lengths for delta encoding across blocks.
-    code_lengths: Vec<u8>,
+    /// The last block's Huffman tables, for blocks that have none.
+    tables: Option<Box<Tables>>,
     /// RAR7 uses larger distance tables and longer high-distance reads.
     extra_dist: bool,
-    /// Number of compressed bits remaining in the current block.
-    /// When 0, a new block header must be read.
-    block_bits_remaining: i64,
-    /// Whether the current block is the last one.
-    is_last_block: bool,
     /// Filters pending application to ranges of the current output.
     ///
     /// Kept sorted by `block_start` by [`filter::push_pending_filter`], so the
@@ -127,23 +89,22 @@ pub struct LzDecoder {
     current_file_emitted: u64,
     /// The member's declared unpacked size, i.e. the oracle's `DestUnpSize`.
     current_file_unpacked_size: u64,
-    /// Recycled decoded-item buffers for one bounded RAR5 controller batch.
-    /// Workers fill these slots before the caller applies them in archive order.
-    parallel_item_buffer_sets: Vec<Vec<parallel::DecodedItems>>,
-    /// Recycled per-batch controller bookkeeping (assignments, worker results).
+    /// Recycled between blocks.
+    tape: Tape,
+    #[cfg(not(target_family = "wasm"))]
+    parts: Vec<threads::Part>,
+    /// Recycled input staging buffer.
     ///
-    /// More than one is cached: the pipelined controller keeps one batch in
-    /// flight on the pool while the previous batch is applied on its thread.
-    parallel_batch_scratch: Vec<parallel::BatchScratch>,
-    /// A large compressed block switches the remainder of the current file
-    /// to inline decoding so decoded-item memory remains bounded.
-    parallel_mode_exhausted: bool,
-    /// Recycled input staging buffer for the streaming decode paths.
-    ///
-    /// Allocated on the first streaming decode and reset per member, so a
-    /// multi-member archive pays for the staging area once rather than once
-    /// per file.
+    /// Allocated on the first decode and reset per member, so a multi-member
+    /// archive pays for the staging area once rather than once per file.
     staged_input: Option<StagedInput>,
+}
+
+/// How much of a tape was applied: operations, and the literals they took.
+#[derive(Clone, Copy, Default)]
+struct Applied {
+    ops: usize,
+    literals: usize,
 }
 
 impl LzDecoder {
@@ -162,21 +123,19 @@ impl LzDecoder {
     }
 
     /// Fallibly create a new LZ decoder with the specified dictionary size.
-    pub fn try_new(dict_size: usize, version: u8) -> RarResult<Self> {
+    pub fn try_new(dict_size: usize, version: u8, keeper: Option<Keeper>) -> RarResult<Self> {
         let extra_dist = Self::extra_dist_for_version(version)?;
-        let total_symbols = huffman::total_symbols(extra_dist);
         let mut decoder = Self {
-            window: Window::try_new(dict_size)?,
+            write_max: if keeper.is_some() {
+                KEPT_MAX_WRITE
+            } else {
+                UNPACK_MAX_WRITE
+            },
+            window: Window::try_new_kept(dict_size, keeper)?,
             dist_cache: [usize::MAX; DIST_CACHE_SIZE],
             last_length: 0,
-            nc_table: None,
-            dc_table: None,
-            ldc_table: None,
-            rc_table: None,
-            code_lengths: vec![0u8; total_symbols],
+            tables: None,
             extra_dist,
-            block_bits_remaining: 0,
-            is_last_block: false,
             pending_filters: Vec::new(),
             flush_at: 0,
             current_file_base_total: 0,
@@ -186,9 +145,9 @@ impl LzDecoder {
             // must not have its writes clamped to zero. `begin_file_decode`
             // installs the member's real `DestUnpSize`.
             current_file_unpacked_size: u64::MAX,
-            parallel_item_buffer_sets: Vec::new(),
-            parallel_batch_scratch: Vec::new(),
-            parallel_mode_exhausted: false,
+            tape: Tape::default(),
+            #[cfg(not(target_family = "wasm"))]
+            parts: Vec::new(),
             staged_input: None,
         };
         decoder.recompute_flush_border();
@@ -196,7 +155,7 @@ impl LzDecoder {
     }
 
     fn flush_threshold(&self) -> usize {
-        self.window.dict_size().clamp(1, UNPACK_MAX_WRITE)
+        self.window.dict_size().clamp(1, self.write_max)
     }
 
     /// Re-derive the write border after a flush.
@@ -235,110 +194,7 @@ impl LzDecoder {
         self.current_file_emitted = 0;
         self.current_file_unpacked_size = unpacked_size;
         self.window.mark_flushed(self.current_file_base_total);
-        self.parallel_mode_exhausted = false;
         self.recompute_flush_border();
-    }
-
-    #[inline]
-    pub(super) fn insert_old_dist(&mut self, distance: usize) {
-        self.dist_cache[3] = self.dist_cache[2];
-        self.dist_cache[2] = self.dist_cache[1];
-        self.dist_cache[1] = self.dist_cache[0];
-        self.dist_cache[0] = distance;
-    }
-
-    #[inline]
-    pub(super) fn promote_old_dist(&mut self, cache_idx: usize) -> RarResult<usize> {
-        let distance = self.dist_cache[cache_idx];
-
-        if cache_idx > 0 {
-            // Explicit fixed rotations: a runtime-length shift loop here is
-            // recognized by LLVM's loop-idiom pass and lowered to a libc
-            // memmove call — 8-24 bytes through musl's backward `rep movsb`
-            // path, which fleet profiling measured as the hottest
-            // memmove caller in RAR extraction on musl builds.
-            match cache_idx {
-                1 => {
-                    self.dist_cache[1] = self.dist_cache[0];
-                }
-                2 => {
-                    self.dist_cache[2] = self.dist_cache[1];
-                    self.dist_cache[1] = self.dist_cache[0];
-                }
-                _ => {
-                    self.dist_cache[3] = self.dist_cache[2];
-                    self.dist_cache[2] = self.dist_cache[1];
-                    self.dist_cache[1] = self.dist_cache[0];
-                }
-            }
-            self.dist_cache[0] = distance;
-        }
-
-        Ok(distance)
-    }
-
-    fn consume_staged_prefix(
-        staged: &mut StagedInput,
-        staged_base: &mut u64,
-        count: usize,
-    ) -> RarResult<()> {
-        staged
-            .consume_prefix(count)
-            .map_err(|_| RarError::CorruptArchive {
-                detail: "RAR5 staged input prefix consumption exceeded logical input".into(),
-            })?;
-        *staged_base += count as u64;
-        if staged.logical_len() == 0 {
-            staged.compact();
-        }
-        Ok(())
-    }
-
-    fn advance_staged_prefix(
-        staged: &mut StagedInput,
-        staged_base: &mut u64,
-        bit_offset: &mut usize,
-    ) -> RarResult<()> {
-        let consumed_bytes = *bit_offset / 8;
-        Self::consume_staged_prefix(staged, staged_base, consumed_bytes)?;
-        *bit_offset %= 8;
-        if staged.logical_len() == 0 {
-            staged.compact();
-            *bit_offset = 0;
-        }
-        Ok(())
-    }
-
-    fn compact_staged_buffer(staged: &mut StagedInput) {
-        staged.compact();
-    }
-
-    /// Fill the staging buffer, not just the first short read.
-    ///
-    /// Readers layered over volumes, decryption, or pipes routinely hand back
-    /// far less than the requested span. Dispatching a decode round on such a
-    /// dribble costs a full scan/plan cycle for a fraction of a batch, so keep
-    /// reading until the staging space is full or the source reports EOF.
-    /// Returns the total bytes staged; a zero return still means EOF.
-    fn refill_staged_input<Rd: Read>(input: &mut Rd, staged: &mut StagedInput) -> RarResult<usize> {
-        let mut staged_bytes = 0usize;
-        loop {
-            let space = staged.read_space();
-            if space.is_empty() {
-                break;
-            }
-            let read = input.read(space).map_err(RarError::Io)?;
-            if read == 0 {
-                break;
-            }
-            staged
-                .commit_read(read)
-                .map_err(|_| RarError::CorruptArchive {
-                    detail: "RAR5 staged input committed beyond read space".into(),
-                })?;
-            staged_bytes += read;
-        }
-        Ok(staged_bytes)
     }
 
     fn flush_unfiltered_stream_output<W: Write + ?Sized>(
@@ -422,401 +278,6 @@ impl LzDecoder {
         Ok(())
     }
 
-    fn try_read_block_header_buffered(&mut self, reader: &mut BitReader<'_>) -> RarResult<bool> {
-        let reader_checkpoint = reader.clone();
-        let code_lengths_checkpoint = self.code_lengths.clone();
-        let nc_table_checkpoint = self.nc_table.clone();
-        let dc_table_checkpoint = self.dc_table.clone();
-        let ldc_table_checkpoint = self.ldc_table.clone();
-        let rc_table_checkpoint = self.rc_table.clone();
-        let block_bits_remaining_checkpoint = self.block_bits_remaining;
-        let is_last_block_checkpoint = self.is_last_block;
-        let parallel_mode_exhausted_checkpoint = self.parallel_mode_exhausted;
-
-        match self.read_block_header_bitreader(reader) {
-            Ok(()) => Ok(true),
-            Err(error) if parallel::is_truncated_input_error(&error) => {
-                *reader = reader_checkpoint;
-                self.code_lengths = code_lengths_checkpoint;
-                self.nc_table = nc_table_checkpoint;
-                self.dc_table = dc_table_checkpoint;
-                self.ldc_table = ldc_table_checkpoint;
-                self.rc_table = rc_table_checkpoint;
-                self.block_bits_remaining = block_bits_remaining_checkpoint;
-                self.is_last_block = is_last_block_checkpoint;
-                self.parallel_mode_exhausted = parallel_mode_exhausted_checkpoint;
-                Ok(false)
-            }
-            Err(error) => Err(error),
-        }
-    }
-
-    fn read_block_header_bitreader(&mut self, reader: &mut BitReader<'_>) -> RarResult<()> {
-        reader.align_byte();
-
-        let flags = reader.read_bits(8)? as u8;
-        let checksum = reader.read_bits(8)? as u8;
-
-        let extra_bits = (flags & 0x07) as i64 + 1;
-        let num_size_bytes = ((flags >> 3) & 0x03) + 1;
-        if num_size_bytes > 3 {
-            return Err(RarError::CorruptArchive {
-                detail: "RAR5 block header: invalid size byte count".into(),
-            });
-        }
-
-        self.is_last_block = (flags & 0x40) != 0;
-        let table_present = (flags & 0x80) != 0;
-
-        let mut block_bytes: i64 = 0;
-        let mut xor_sum = 0x5Au8 ^ flags;
-        for i in 0..num_size_bytes {
-            let b = reader.read_bits(8)? as u8;
-            xor_sum ^= b;
-            block_bytes |= (b as i64) << (i * 8);
-        }
-
-        if xor_sum != checksum {
-            return Err(RarError::CorruptArchive {
-                detail: format!(
-                    "RAR5 block header checksum mismatch: expected {:#04x}, got {:#04x}",
-                    checksum, xor_sum
-                ),
-            });
-        }
-
-        self.block_bits_remaining = if block_bytes == 0 {
-            0
-        } else {
-            extra_bits + (block_bytes - 1) * 8
-        };
-        if self.block_bits_remaining > STREAMING_LARGE_BLOCK_BYTES * 8 {
-            self.parallel_mode_exhausted = true;
-        }
-
-        if !table_present && self.nc_table.is_none() {
-            return Err(RarError::CorruptArchive {
-                detail: "RAR5 first block is missing Huffman tables".into(),
-            });
-        }
-
-        if table_present {
-            let pos_before = reader.position();
-            let (nc, dc, ldc, rc) =
-                huffman::read_tables_bitreader(reader, &mut self.code_lengths, self.extra_dist)?;
-            let bits_used = (reader.position() - pos_before) as i64;
-            self.block_bits_remaining -= bits_used;
-            self.nc_table = Some(Arc::new(nc));
-            self.dc_table = Some(Arc::new(dc));
-            self.ldc_table = Some(Arc::new(ldc));
-            self.rc_table = Some(Arc::new(rc));
-        }
-
-        Ok(())
-    }
-
-    /// Read a RAR5 block header.
-    ///
-    /// The block header is byte-aligned:
-    /// - flags (1 byte): `bit_size[0:2]`, `byte_count[3:4]`, `is_last[6]`,
-    ///   `table_present[7]`
-    /// - checksum (1 byte): must equal 0x5A ^ flags ^ size_byte_0 ^ ...
-    /// - size bytes (1-3 bytes, LE): block byte count
-    ///
-    /// For a nonempty block, the bit count is
-    /// `(block_bytes - 1) * 8 + ((flags & 7) + 1)`. The byte count includes
-    /// the final partial byte; the low three flag bits plus one give its valid
-    /// bits. A zero-byte block has zero bits.
-    fn read_block_header<R: BitRead>(&mut self, reader: &mut R) -> RarResult<()> {
-        // Block header is byte-aligned.
-        reader.align_byte()?;
-
-        let flags = reader.read_bits(8)? as u8;
-        let checksum = reader.read_bits(8)? as u8;
-
-        let extra_bits = (flags & 0x07) as i64 + 1; // valid bits in last byte (1-8)
-        let num_size_bytes = ((flags >> 3) & 0x03) + 1;
-        if num_size_bytes > 3 {
-            return Err(RarError::CorruptArchive {
-                detail: "RAR5 block header: invalid size byte count".into(),
-            });
-        }
-
-        self.is_last_block = (flags & 0x40) != 0;
-        let table_present = (flags & 0x80) != 0;
-
-        // Read block size bytes (little-endian) and validate checksum.
-        let mut block_bytes: i64 = 0;
-        let mut xor_sum = 0x5Au8 ^ flags;
-        for i in 0..num_size_bytes {
-            let b = reader.read_bits(8)? as u8;
-            xor_sum ^= b;
-            block_bytes |= (b as i64) << (i * 8);
-        }
-
-        if xor_sum != checksum {
-            return Err(RarError::CorruptArchive {
-                detail: format!(
-                    "RAR5 block header checksum mismatch: expected {:#04x}, got {:#04x}",
-                    checksum, xor_sum
-                ),
-            });
-        }
-
-        // Block size in bits = (block_bytes - 1) * 8 + extra_bits.
-        // The block_bytes value includes the last partial byte; extra_bits gives
-        // how many bits are valid in that last byte (1-8).
-        self.block_bits_remaining = if block_bytes == 0 {
-            0
-        } else {
-            extra_bits + (block_bytes - 1) * 8
-        };
-
-        if !table_present && self.nc_table.is_none() {
-            return Err(RarError::CorruptArchive {
-                detail: "RAR5 first block is missing Huffman tables".into(),
-            });
-        }
-
-        if table_present {
-            let pos_before = reader.position();
-            let (nc, dc, ldc, rc) =
-                huffman::read_tables(reader, &mut self.code_lengths, self.extra_dist)?;
-            let bits_used = (reader.position() - pos_before) as i64;
-            self.block_bits_remaining -= bits_used;
-            self.nc_table = Some(Arc::new(nc));
-            self.dc_table = Some(Arc::new(dc));
-            self.ldc_table = Some(Arc::new(ldc));
-            self.rc_table = Some(Arc::new(rc));
-        }
-
-        Ok(())
-    }
-
-    /// Apply distance-based length adjustment per RAR5 spec.
-    ///
-    /// Longer distances get +1 to the match length at each threshold:
-    /// - distance > 256 (0x100): +1
-    /// - distance > 8192 (0x2000): +1
-    /// - distance > 262144 (0x40000): +1
-    fn adjust_length_for_distance(length: usize, distance: usize) -> usize {
-        let mut len = length;
-        if distance > 0x100 {
-            len += 1;
-        }
-        if distance > 0x2000 {
-            len += 1;
-        }
-        if distance > 0x40000 {
-            len += 1;
-        }
-        len
-    }
-
-    /// Decode symbols from one LZ block.
-    ///
-    /// Returns the updated output_size.
-    ///
-    /// Hot loop optimized for the RAR5 unpacking layout:
-    /// - Precompute block end position — compare against it instead of
-    ///   decrementing block_bits_remaining per symbol
-    /// - No range checks — ordered `if/else if` with simple comparisons
-    ///   matching the format's frequency order (literal first, match >= 262 second)
-    /// - `has_bits()` instead of `bits_remaining() < 1`
-    fn decode_block<R: BitRead, W: Write + ?Sized>(
-        &mut self,
-        reader: &mut R,
-        mut decode_limit: u64,
-        output_size: &mut u64,
-        writer: &mut W,
-    ) -> RarResult<()> {
-        // Precompute the bitstream position at which this block ends.
-        // This replaces per-symbol block_bits_remaining decrement with a
-        // single comparison per iteration.
-        let block_end_pos = reader.position() as i64 + self.block_bits_remaining;
-
-        // Hoist the per-block tables out of the symbol loop. Cloning the Arcs
-        // (a refcount bump per block) keeps `self` free for mutable window and
-        // filter calls without an Option check per symbol.
-        let nc_table = Arc::clone(
-            self.nc_table
-                .as_ref()
-                .ok_or_else(|| missing_table_error("literal/length"))?,
-        );
-        let dc_table = Arc::clone(
-            self.dc_table
-                .as_ref()
-                .ok_or_else(|| missing_table_error("distance"))?,
-        );
-        let ldc_table = Arc::clone(
-            self.ldc_table
-                .as_ref()
-                .ok_or_else(|| missing_table_error("low-distance"))?,
-        );
-        let rc_table = Arc::clone(
-            self.rc_table
-                .as_ref()
-                .ok_or_else(|| missing_table_error("repeat-length"))?,
-        );
-
-        while *output_size < decode_limit && (reader.position() as i64) < block_end_pos {
-            if !reader.has_bits() {
-                break;
-            }
-
-            // One comparison per symbol against the precomputed border, as in
-            // RAR's Unpack5 loop. The flush routines re-derive the border.
-            if self.window.total_written() >= self.flush_at {
-                self.flush_stream_output(writer)?;
-            }
-
-            let sym = nc_table.decode(reader)? as u32;
-
-            if sym < 256 {
-                // Literal byte (most common case — first).
-                self.window.put_byte(sym as u8);
-                *output_size += 1;
-            } else if sym >= 262 {
-                // Inline length-distance pair (second most common).
-                let length_idx = (sym - 262) as usize;
-                let mut length = Self::slot_to_length(reader, length_idx)?;
-                let distance = self.decode_distance(reader, &dc_table, &ldc_table)?;
-                length = Self::adjust_length_for_distance(length, distance);
-
-                self.insert_old_dist(distance);
-
-                self.last_length = length;
-                self.window.copy(distance, length)?;
-                *output_size += length as u64;
-            } else if sym == 256 {
-                // Filter marker: queue only — RAR writes at the border, at
-                // filter-queue overflow, and at member end, never on registration.
-                self.handle_filter(reader, *output_size, writer)?;
-                // The block just queued may reach past the declared size, and a
-                // block is written whole or not at all, so the bound has to
-                // cover it. Refreshed here rather than per symbol: only this arm
-                // can move it.
-                decode_limit = self.decode_limit();
-            } else if sym == 257 {
-                // Repeat previous match.
-                if self.last_length != 0 {
-                    let distance = self.dist_cache[0];
-                    let length = self.last_length;
-                    self.window.copy(distance, length)?;
-                    *output_size += length as u64;
-                }
-            } else {
-                // sym 258..=261: repeat distance from cache.
-                let cache_idx = (sym - 258) as usize;
-                let distance = self.promote_old_dist(cache_idx)?;
-
-                let length = self.decode_rc_length(reader, &rc_table)?;
-
-                self.last_length = length;
-                self.window.copy(distance, length)?;
-                *output_size += length as u64;
-            }
-        }
-
-        // Update block_bits_remaining from final position.
-        self.block_bits_remaining = block_end_pos - reader.position() as i64;
-
-        Ok(())
-    }
-
-    /// Convert a length slot (0-43) to a match length.
-    ///
-    /// Uses the RAR SlotToLength formula:
-    /// - Slots 0-7: length = 2 + slot, no extra bits
-    /// - Slots 8+:  extra_bits = slot/4 - 1
-    ///   length = 2 + (4 | (slot & 3)) << extra_bits + read_bits(extra_bits)
-    fn slot_to_length<R: BitRead>(reader: &mut R, slot: usize) -> RarResult<usize> {
-        // Both producers are bounded by their table size: sym-262 over the
-        // 306-symbol NC table yields at most 43, and the RC table is built from
-        // exactly NUM_LENGTH_SLOTS lengths. `HuffmanTable::decode` never returns
-        // a symbol at or past `num_symbols`.
-        debug_assert!(slot < NUM_LENGTH_SLOTS, "length slot out of range: {slot}");
-        let (base, extra_bits) = if slot < 8 {
-            (2 + slot, 0)
-        } else {
-            let lbits = slot / 4 - 1;
-            (2 + ((4 | (slot & 3)) << lbits), lbits)
-        };
-        let extra_val = if extra_bits > 0 {
-            reader.read_bits(extra_bits as u8)? as usize
-        } else {
-            0
-        };
-        Ok(base + extra_val)
-    }
-
-    /// Decode a length from the RC/LenDecoder table (used for symbols 256 and 258-261).
-    fn decode_rc_length<R: BitRead>(&self, reader: &mut R, rc: &HuffmanTable) -> RarResult<usize> {
-        let slot = rc.decode(reader)? as usize;
-        Self::slot_to_length(reader, slot)
-    }
-
-    /// Decode a distance value from the DC and LDC (AlignDecoder) tables.
-    ///
-    /// RAR5 distance decoding:
-    /// - dist_code < 4: distance = dist_code + 1
-    /// - dist_code >= 4: base + extra bits, where extra bits may be split
-    ///   between the bitstream (high) and AlignDecoder/LDC (low 4 bits)
-    fn decode_distance<R: BitRead>(
-        &self,
-        reader: &mut R,
-        dc: &HuffmanTable,
-        ldc: &HuffmanTable,
-    ) -> RarResult<usize> {
-        let dist_code = dc.decode(reader)? as usize;
-        // The DC table is built from exactly 64 (RAR5) or 80 (RAR7) code
-        // lengths and `HuffmanTable::decode` cannot return a symbol at or past
-        // `num_symbols`, so the slot is always within range.
-        debug_assert!(
-            dist_code <= if self.extra_dist { 79 } else { 63 },
-            "distance code out of range: {dist_code}"
-        );
-
-        if dist_code < 4 {
-            return Ok(dist_code + 1);
-        }
-
-        let num_bits = (dist_code >> 1) - 1;
-        let distance = if num_bits >= 4 {
-            // Split: high bits from bitstream, low 4 bits from AlignDecoder (LDC).
-            let high = if num_bits > 4 {
-                reader.read_bits64((num_bits - 4) as u8)? << 4
-            } else {
-                0
-            };
-            let low = ldc.decode(reader)? as u64;
-            Self::distance_from_slot_parts(dist_code, num_bits, high, low)?
-        } else {
-            // All extra bits from bitstream.
-            let extra = reader.read_bits64(num_bits as u8)?;
-            Self::distance_from_slot_parts(dist_code, num_bits, extra, 0)?
-        };
-
-        Ok(distance)
-    }
-
-    fn distance_from_slot_parts(
-        dist_code: usize,
-        num_bits: usize,
-        high_or_extra: u64,
-        low: u64,
-    ) -> RarResult<usize> {
-        // Weaver is 64-bit only, so it accepts distances that would overflow
-        // a 32-bit size_t sentinel. The widest slot (RAR7 code 79) gives
-        // num_bits 38, so the terms are bounded by 3 << 38, (2^34 - 1) << 4,
-        // 15 and 1 — u64 cannot overflow and no checked arithmetic is needed.
-        debug_assert!(num_bits <= 38);
-        let base = (2u64 | (dist_code as u64 & 1)) << num_bits;
-        let distance = base + high_or_extra + low + 1;
-        // 32-bit targets (wasm32) still need the narrowing check.
-        usize::try_from(distance).map_err(|_| distance_out_of_range_error(distance))
-    }
-
     /// Queue a pending filter, draining the queue first when it is full.
     ///
     /// Mirrors RAR's `AddFilter`: an overflowing queue triggers one write (which
@@ -837,271 +298,305 @@ impl LzDecoder {
         Ok(())
     }
 
-    /// Handle a filter marker (symbol 256).
+    /// Decompresses a member of `unpacked_size` bytes and returns the bytes written.
     ///
-    /// Reads the full filter descriptor from the bitstream and pushes a
-    /// [`PendingFilter`] for later application to the output.
-    fn handle_filter<R: BitRead, W: Write + ?Sized>(
+    /// Its first packed bytes may be at hand: `start` holds `length` of them, and more bytes
+    /// of any kind. The whole blocks in there are decoded in place, and `rest` makes a reader
+    /// of what follows the given number of bytes.
+    pub fn decompress<Rd: Read, W: Write>(
         &mut self,
-        reader: &mut R,
-        output_size: u64,
-        writer: &mut W,
-    ) -> RarResult<()> {
-        let block_start_delta = Self::read_filter_data(reader)? as u64;
-        let block_start = self.current_file_base_total + output_size + block_start_delta;
-        let mut block_length = Self::read_filter_data(reader)? as usize;
-        let filter_code = reader.read_bits(3)? as u8;
-        let filter_type = FilterType::from_code(filter_code);
-
-        if block_length > MAX_FILTER_BLOCK_SIZE {
-            block_length = 0;
-        }
-
-        let channels = if filter_type == FilterType::Delta {
-            (reader.read_bits(5)? + 1) as u8
-        } else {
-            0
-        };
-
-        self.register_pending_filter(
-            PendingFilter {
-                filter_type,
-                block_start,
-                block_length,
-                channels,
-            },
-            writer,
-        )?;
-
-        Ok(())
-    }
-
-    fn read_filter_data<R: BitRead>(reader: &mut R) -> RarResult<u32> {
-        let byte_count = reader.read_bits(2)? as usize + 1;
-        let mut data = 0u32;
-        for index in 0..byte_count {
-            data |= reader.read_bits(8)? << (index * 8);
-        }
-        Ok(data)
-    }
-
-    pub fn decompress_reader_to_writer<Rd: std::io::Read, W: Write>(
-        &mut self,
-        mut input: Rd,
+        (start, length): (&[u8], usize),
+        rest: impl FnOnce(u64) -> RarResult<Rd>,
         unpacked_size: u64,
         writer: &mut W,
     ) -> RarResult<u64> {
         if unpacked_size == 0 {
             return Ok(0);
         }
-
-        // Serial decoding stages its input too: its block reader is faster than
-        // the streaming one (about 15% in the browser), which Wasm builds leave out.
-        if !cfg!(target_family = "wasm")
-            && !parallel::parallel_enabled()
-            && !crate::decompress::policy::serial()
-        {
-            return self.decompress_reader_to_writer_single_thread(input, unpacked_size, writer, 0);
+        self.begin_file_decode(unpacked_size);
+        let mut blocks = Blocks::new(start, length);
+        if self.decode_blocks(&mut blocks, writer)? && !blocks.is_over {
+            let mut staged = self.staged_input.take().unwrap_or_default();
+            staged.reset();
+            let result = self.decode_staged(&mut rest(blocks.at as u64)?, writer, &mut staged);
+            self.staged_input = Some(staged);
+            result?;
         }
-
-        let mut staged = self.take_staged_input();
-        let result =
-            self.decompress_reader_to_writer_staged(&mut input, unpacked_size, writer, &mut staged);
-        self.recycle_staged_input(staged);
-        result
+        self.flush_filters_and_write(writer)?;
+        Ok(self.current_file_emitted)
     }
 
-    /// Staged block-parallel decode over a caller-owned input buffer.
-    ///
-    /// Split out so the staging allocation lives in the decoder and survives
-    /// both the happy path and any error return.
-    fn decompress_reader_to_writer_staged<Rd: std::io::Read, W: Write>(
+    fn decode_staged<Rd: Read, W: Write + ?Sized>(
         &mut self,
         input: &mut Rd,
-        unpacked_size: u64,
         writer: &mut W,
         staged: &mut StagedInput,
-    ) -> RarResult<u64> {
-        self.begin_file_decode(unpacked_size);
-        let mut output_size = 0u64;
-        let mut reached_eof = false;
-        let mut staged_bit_offset = 0usize;
-        let mut staged_base = 0u64;
-
-        while output_size < self.decode_limit() {
-            if staged.read_space_len() == 0 {
-                Self::compact_staged_buffer(staged);
+    ) -> RarResult<()> {
+        loop {
+            let ended = staged.refill(input).map_err(RarError::Io)?;
+            let mut blocks = Blocks::new(staged.padded_input(), staged.len());
+            if !self.decode_blocks(&mut blocks, writer)? || blocks.is_over {
+                return Ok(());
             }
-
-            if !reached_eof && staged.read_space_len() > 0 {
-                if Self::refill_staged_input(input, staged)? == 0 {
-                    reached_eof = true;
-                }
-            }
-
-            // A finished block can end mid-byte; the remaining bits of that
-            // byte belong to the finished block, and the next header starts at
-            // the following byte boundary. Align here so the buffered header
-            // parse below sees the true header start (and so this loop cannot
-            // spin on a zero-length residual decode). The offset can span
-            // multiple bytes when a header/table parse left no block data.
-            if self.block_bits_remaining <= 0 && staged_bit_offset > 0 {
-                let consumed_bytes = staged_bit_offset.div_ceil(8);
-                Self::consume_staged_prefix(staged, &mut staged_base, consumed_bytes)?;
-                staged_bit_offset = 0;
-            }
-
-            let staged_slice = staged.logical_input();
-            if staged_slice.is_empty() {
-                if reached_eof {
-                    break;
-                }
-                continue;
-            }
-
-            let have_incomplete_block = self.block_bits_remaining > 0 || staged_bit_offset > 0;
-            if have_incomplete_block {
-                // Clamp the decode budget a symbol-width short of the staging
-                // edge: 16-bit peeks fabricate zero bits past the slice end,
-                // which can silently desync the stream when the real bits
-                // arrive with the next refill.
-                let avail_bits = (staged_slice.len() * 8).saturating_sub(staged_bit_offset) as i64;
-                let usable_bits = if reached_eof {
-                    avail_bits
-                } else {
-                    avail_bits - STREAMING_SYMBOL_MARGIN_BITS
-                };
-                if usable_bits <= 0 {
-                    if reached_eof {
-                        break;
-                    }
-                    continue;
-                }
-
-                let full_remaining = self.block_bits_remaining;
-                self.block_bits_remaining = full_remaining.min(usable_bits);
-
-                let mut reader = BitReader::new(staged.padded_input());
-                if staged_bit_offset > 0 {
-                    reader.skip_bits(staged_bit_offset as u32)?;
-                }
-
-                let decode_result =
-                    self.decode_block(&mut reader, self.decode_limit(), &mut output_size, writer);
-                let consumed_bits = (reader.position() - staged_bit_offset) as i64;
-                self.block_bits_remaining = full_remaining - consumed_bits;
-
-                match decode_result {
-                    Ok(()) => {
-                        self.flush_stream_output(writer)?;
-                        staged_bit_offset = reader.position();
-                        Self::advance_staged_prefix(
-                            staged,
-                            &mut staged_base,
-                            &mut staged_bit_offset,
-                        )?;
-                        continue;
-                    }
-                    Err(error) if parallel::is_truncated_input_error(&error) && !reached_eof => {
-                        staged_bit_offset = reader.position();
-                        Self::advance_staged_prefix(
-                            staged,
-                            &mut staged_base,
-                            &mut staged_bit_offset,
-                        )?;
-                        continue;
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-
-            // Only accept block headers that start clear of the unreliable
-            // staging tail (header plus tables always fit in the margin).
-            let header_limit = if reached_eof {
-                staged_slice.len()
+            let Blocks { at, wanted, .. } = blocks;
+            if at > 0 {
+                staged.consume(at);
+            } else if ended {
+                // What is missing shows in the checksum.
+                return Ok(());
             } else {
-                staged_slice.len().saturating_sub(STREAMING_HEADER_MARGIN)
-            };
-            let consumed = self.process_buffered_blocks(
-                staged.padded_input(),
-                staged.logical_len(),
-                header_limit,
-                unpacked_size,
-                &mut output_size,
-                writer,
-            )?;
-            if consumed > 0 {
-                Self::consume_staged_prefix(staged, &mut staged_base, consumed)?;
-                staged_bit_offset = 0;
-                continue;
+                // One block may be longer than the buffer is.
+                staged.grow(wanted);
             }
-
-            if !reached_eof && staged_slice.len() < STREAMING_PARALLEL_MIN_PROCESS_SIZE {
-                continue;
-            }
-
-            // The next block is incomplete in the stage. Defer it whenever one
-            // more compaction plus refill can complete it, so the fast
-            // scan/batch path decodes it over the padded buffer next round
-            // instead of the checked mid-block reader. Only a block that can
-            // never be staged whole — the source is exhausted, or the stage is
-            // already full — falls through to the streaming path below.
-            // Deferring always makes progress: the loop head refills, and a
-            // refill either stages bytes (bounded by the capacity that this
-            // guard tests) or reports EOF.
-            if !reached_eof && staged.read_space_len() > 0 {
-                continue;
-            }
-
-            let mut reader = BitReader::new(staged_slice);
-            if !self.try_read_block_header_buffered(&mut reader)? {
-                if reached_eof {
-                    break;
-                }
-                // The deferral above means only a full stage gets here, so
-                // waiting would re-read the same bytes forever. A header plus
-                // its tables always fit well inside the staging capacity.
-                return Err(RarError::CorruptArchive {
-                    detail: "RAR5 block header did not fit a full input stage".into(),
-                });
-            }
-
-            staged_bit_offset = reader.position();
         }
-
-        self.flush_filters_and_write(writer)?;
-        Ok(self.current_file_emitted)
     }
 
-    fn decompress_reader_to_writer_single_thread<Rd: std::io::Read, W: Write>(
+    /// Decodes whole blocks. Returns false once the member has its declared size.
+    fn decode_blocks<W: Write + ?Sized>(
         &mut self,
-        input: Rd,
-        unpacked_size: u64,
+        blocks: &mut Blocks<'_>,
         writer: &mut W,
-        mut output_size: u64,
-    ) -> RarResult<u64> {
-        self.begin_file_decode(unpacked_size);
-        let mut reader = StreamingBitReader::new(input);
-
-        while output_size < self.decode_limit() {
-            if self.block_bits_remaining <= 0 {
-                if reader.bits_remaining() < 16 {
-                    break;
-                }
-                self.read_block_header(&mut reader)?;
-            }
-
-            // Writes happen at the write border inside `decode_block`.
-            self.decode_block(&mut reader, self.decode_limit(), &mut output_size, writer)?;
-
-            // The input ended inside a block: decoding on would never finish.
-            if self.block_bits_remaining > 0 && !reader.has_bits() {
-                break;
+    ) -> RarResult<bool> {
+        #[cfg(not(target_family = "wasm"))]
+        if !super::policy::serial() && pool_core::threads() > 1 {
+            return self.decode_on_threads(blocks, writer);
+        }
+        while let Some(block) = blocks.scan()? {
+            blocks.pass(&block);
+            if !self.decode_block(blocks.input, &block, writer)? {
+                return Ok(false);
             }
         }
+        Ok(true)
+    }
 
-        self.flush_filters_and_write(writer)?;
-        Ok(self.current_file_emitted)
+    /// Decodes a block of any size on this thread.
+    fn decode_block<W: Write + ?Sized>(
+        &mut self,
+        input: &[u8],
+        block: &Block,
+        writer: &mut W,
+    ) -> RarResult<bool> {
+        let mut position = block.start;
+        let mut tables = self.tables.take();
+        if block.has_tables {
+            tables.get_or_insert_with(Tables::new).read(
+                input,
+                &mut position,
+                block.end,
+                self.extra_dist,
+            )?;
+        }
+        let tables = tables.ok_or_else(|| corrupt("RAR5 block has no Huffman tables"))?;
+        let mut tape = std::mem::take(&mut self.tape);
+        let mut goes_on = true;
+        while goes_on && position < block.end {
+            tape.clear();
+            tape::decode(&tables, input, &mut position, block.end, &mut tape)?;
+            tape.finish();
+            goes_on = self.apply(tape.ops(), tape.literals(), writer)?;
+        }
+        self.tape = tape;
+        self.tables = Some(tables);
+        Ok(goes_on)
+    }
+
+    /// Applies the operations of a tape in order. Returns false once the member has its
+    /// declared size, which may leave some of them.
+    ///
+    /// A tape may come from another worker, so it is checked as it is read: a damaged one
+    /// fails instead of reading past its ends.
+    fn apply<W: Write + ?Sized>(
+        &mut self,
+        ops: &[Op],
+        literals: &[u8],
+        writer: &mut W,
+    ) -> RarResult<bool> {
+        let applied = &mut Applied::default();
+        let mut limit = self.decode_limit();
+        let mut room = 0;
+        while applied.ops < ops.len() {
+            if self.window.total_written() >= room {
+                room = self.window.wait_for_room();
+            }
+            if self.pending_filters.is_empty() {
+                let end = self
+                    .current_file_base_total
+                    .saturating_add(limit)
+                    .min(self.flush_at)
+                    .min(room);
+                self.apply_fast(ops, literals, applied, end);
+                if applied.ops == ops.len() {
+                    break;
+                }
+            }
+            // The fast path left an operation. Its literals, then its action, each checked
+            // against the limit and preceded by a flush once the border is reached.
+            let [head, distance] = ops[applied.ops];
+            let (lits, length) = ((head & 0xFFFF) as usize, (head >> 16) as usize);
+            let mut run = literals
+                .get(applied.literals..)
+                .and_then(|rest| rest.get(..lits))
+                .ok_or_else(corrupt_tape)?;
+            while !run.is_empty() {
+                let output = self.window.total_written() - self.current_file_base_total;
+                if output >= limit {
+                    return Ok(false);
+                }
+                if self.window.total_written() >= self.flush_at {
+                    self.flush_stream_output(writer)?;
+                }
+                let written = self.window.total_written();
+                // The flush border is a soft threshold that leaves room for a whole match. A
+                // pending filter can keep it behind the write position: then one byte
+                // advances and the flush is tried again, within what the window may hold.
+                let retained = written - self.window.total_flushed();
+                let free = (self.window.dict_size() as u64).saturating_sub(retained);
+                let take = self
+                    .flush_at
+                    .saturating_sub(written)
+                    .max(1)
+                    .min(free)
+                    .min(limit - output);
+                if take == 0 {
+                    return Err(corrupt("RAR5 literals do not fit the dictionary window"));
+                }
+                let (now, rest) = run.split_at(run.len().min(take as usize));
+                self.window.put_bytes(now);
+                run = rest;
+            }
+            applied.literals += lits;
+            applied.ops += 1;
+            if distance == 0 && length == tape::LITERALS {
+                continue;
+            }
+            if distance == 0 && length == tape::END {
+                let &[[a, b], [c, d], [last_length, _]] =
+                    ops[applied.ops..].first_chunk().ok_or_else(corrupt_tape)?;
+                applied.ops += 3;
+                self.dist_cache = [a, b, c, d].map(|distance| self.known_distance(distance));
+                if last_length != tape::UNKNOWN_LENGTH {
+                    self.last_length = last_length as usize;
+                }
+                continue;
+            }
+            let output = self.window.total_written() - self.current_file_base_total;
+            if output >= limit {
+                return Ok(false);
+            }
+            if self.window.total_written() >= self.flush_at {
+                self.flush_stream_output(writer)?;
+            }
+            if distance != 0 {
+                self.copy_match(self.known_distance(distance), length, writer)?;
+            } else if length == tape::REPEAT {
+                self.copy_match(self.dist_cache[0], self.last_length, writer)?;
+            } else if length == tape::FILTER {
+                let &[[kind, block_length], [block_start, _]] =
+                    ops[applied.ops..].first_chunk().ok_or_else(corrupt_tape)?;
+                applied.ops += 2;
+                let filter = PendingFilter {
+                    filter_type: FilterType::from_code(kind as u8),
+                    block_start: self.window.total_written() + u64::from(block_start),
+                    block_length: block_length as usize,
+                    channels: (kind >> 8) as u8,
+                };
+                // Only a full queue forces a write.
+                self.register_pending_filter(filter, writer)?;
+                // The block may reach past the declared size, and it is written whole.
+                limit = self.decode_limit();
+            } else {
+                return Err(corrupt_tape());
+            }
+        }
+        Ok(true)
+    }
+
+    /// A tape names distances from before it by their place in the cache.
+    fn known_distance(&self, distance: u32) -> usize {
+        match distance.checked_sub(tape::UNKNOWN) {
+            Some(index) => self.dist_cache[(index & 3) as usize],
+            None => distance as usize,
+        }
+    }
+
+    /// Applies operations while nothing can need [`Self::apply`]'s checks: they end before
+    /// the total output `end` and the end of the ring, and their matches read bytes that do
+    /// not wrap around it. Always stops between two operations.
+    #[inline(never)]
+    fn apply_fast(&mut self, ops: &[Op], literals: &[u8], applied: &mut Applied, end: u64) {
+        let (base, start, ring, dict_size, wrapped) = self.window.fast_begin();
+        let room = end.saturating_sub(self.window.total_written());
+        let end = start + room.min((ring - start) as u64) as usize;
+        let mut position = start;
+        let mut literal = applied.literals;
+        // Runs are copied 16 bytes at a time, which the padding of a tape leaves room for.
+        let last_run = literals.len().saturating_sub(16);
+        let mut rest = ops[applied.ops..].iter();
+        while let Some(&[head, distance]) = rest.as_slice().first() {
+            let (lits, length, distance) = (
+                (head & 0xFFFF) as usize,
+                (head >> 16) as usize,
+                distance as usize,
+            );
+            let at = position + lits;
+            let next = at + length;
+            if next > end || literal + lits > last_run {
+                break;
+            }
+            // Damaged data may reach back further than the dictionary does, which gives zeros.
+            if distance <= at.min(dict_size) {
+                if distance == 0 {
+                    break;
+                }
+                // SAFETY: `next <= end <= ring`, and the allocation holds `COPY_SLACK` more
+                // bytes. The run is inside `literals`, with 16 bytes behind it. The match
+                // starts `distance <= at` bytes back.
+                unsafe {
+                    copy_run(literals.as_ptr().add(literal), base.add(position), lits);
+                    copy_match(base.add(at), at, distance, length);
+                }
+            } else if wrapped && distance <= dict_size && at + ring - distance + length <= ring {
+                // The last lap's bytes, at least `COPY_SLACK` ahead of the write position.
+                // SAFETY: as above, and the source ends inside the ring.
+                unsafe {
+                    copy_run(literals.as_ptr().add(literal), base.add(position), lits);
+                    copy_ahead(base.add(at + ring - distance), base.add(at), length);
+                }
+            } else {
+                break;
+            }
+            literal += lits;
+            position = next;
+            rest.next();
+        }
+        applied.ops = ops.len() - rest.len();
+        applied.literals = literal;
+        self.window.fast_commit(position, position - start);
+    }
+
+    /// Copies a match, in parts where the window holds no more before a flush: a filter that
+    /// is not complete may keep the flush border behind.
+    fn copy_match<W: Write + ?Sized>(
+        &mut self,
+        distance: usize,
+        mut length: usize,
+        writer: &mut W,
+    ) -> RarResult<()> {
+        while length != 0 {
+            let retained = self.window.total_written() - self.window.total_flushed();
+            let free = (self.window.dict_size() as u64).saturating_sub(retained) as usize;
+            if free == 0 {
+                return Err(corrupt("RAR5 match does not fit the dictionary window"));
+            }
+            let take = length.min(free);
+            self.window.copy(distance, take)?;
+            length -= take;
+            if length != 0 {
+                self.flush_stream_output(writer)?;
+            }
+        }
+        Ok(())
     }
 
     /// Flush pending filters and remaining window data to a writer.
@@ -1196,12 +691,9 @@ impl LzDecoder {
     /// files, enabling cross-file back-references. The distance cache and
     /// Huffman tables also persist.
     pub fn prepare_solid_continuation(&mut self) {
-        self.block_bits_remaining = 0;
-        self.is_last_block = false;
         self.pending_filters.clear();
         self.current_file_base_total = self.window.total_written();
         self.current_file_written_size = 0;
-        self.parallel_mode_exhausted = false;
         self.recompute_flush_border();
     }
 
@@ -1220,13 +712,7 @@ impl LzDecoder {
                 ),
             });
         }
-        let extra_dist = Self::extra_dist_for_version(version)?;
-        if extra_dist != self.extra_dist {
-            self.extra_dist = extra_dist;
-            self.code_lengths.clear();
-            self.code_lengths
-                .resize(huffman::total_symbols(extra_dist), 0);
-        }
+        self.extra_dist = Self::extra_dist_for_version(version)?;
         Ok(())
     }
 
@@ -1251,64 +737,244 @@ impl LzDecoder {
         // No memset: `reset_for_reuse` documents why the window's own
         // first-window guard makes leftover bytes unreachable.
         self.window.reset_for_reuse(dict_size)?;
-
-        if extra_dist == self.extra_dist {
-            self.code_lengths.fill(0);
-        } else {
-            self.extra_dist = extra_dist;
-            self.code_lengths.clear();
-            self.code_lengths
-                .resize(huffman::total_symbols(extra_dist), 0);
-        }
-
+        self.extra_dist = extra_dist;
         self.dist_cache = [usize::MAX; DIST_CACHE_SIZE];
         self.last_length = 0;
-        self.nc_table = None;
-        self.dc_table = None;
-        self.ldc_table = None;
-        self.rc_table = None;
-        self.block_bits_remaining = 0;
-        self.is_last_block = false;
+        self.tables = None;
         self.pending_filters.clear();
         self.current_file_base_total = 0;
         self.current_file_written_size = 0;
-        self.parallel_mode_exhausted = false;
         self.recompute_flush_border();
         Ok(())
     }
+}
 
-    /// Borrow the recycled input stage, or allocate it on first streaming use.
-    fn take_staged_input(&mut self) -> StagedInput {
-        match self.staged_input.take() {
-            Some(mut staged) => {
-                staged.reset();
-                staged
-            }
-            None => StagedInput::new(),
+/// Finds the whole blocks at the start of some input.
+struct Blocks<'a> {
+    input: &'a [u8],
+    /// Where the member's part of the input ends.
+    length: usize,
+    /// Where the next block starts.
+    at: usize,
+    /// How long the input has to be from there for that block.
+    wanted: usize,
+    /// The member ends with the last block.
+    is_over: bool,
+}
+
+impl<'a> Blocks<'a> {
+    fn new(input: &'a [u8], length: usize) -> Self {
+        Self {
+            input,
+            length: length.min(input.len()),
+            at: 0,
+            wanted: 0,
+            is_over: false,
         }
     }
 
-    fn recycle_staged_input(&mut self, staged: StagedInput) {
-        self.staged_input = Some(staged);
+    /// The next block, if all of it and the bytes that decoding may read behind it are there.
+    fn scan(&mut self) -> RarResult<Option<Block>> {
+        if self.is_over {
+            return Ok(None);
+        }
+        match tape::scan_block(&self.input[..self.length], self.at)? {
+            Scan::Block(block) if block.end.div_ceil(8) + LOOKAHEAD_BYTES <= self.input.len() => {
+                Ok(Some(block))
+            }
+            Scan::Block(block) => {
+                self.wanted = block.end.div_ceil(8) - self.at;
+                Ok(None)
+            }
+            Scan::Incomplete(wanted) => {
+                self.wanted = wanted;
+                Ok(None)
+            }
+        }
+    }
+
+    fn pass(&mut self, block: &Block) {
+        self.at = block.end.div_ceil(8);
+        self.is_over = block.is_last;
     }
 }
 
-/// Error construction kept out of the per-block table hoist.
-#[cold]
-#[inline(never)]
-fn missing_table_error(what: &str) -> RarError {
-    RarError::CorruptArchive {
-        detail: format!("RAR5 LZ block is missing {what} table"),
+/// Blocks decoded by several threads while this one applies them.
+#[cfg(not(target_family = "wasm"))]
+mod threads {
+    use super::tape::MAX_TAPE_BITS;
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    use std::sync::{Arc, Mutex};
+
+    /// Runs decoded ahead per thread: few enough for the tapes to stay in the CPU cache until
+    /// they are applied.
+    const RUNS_AHEAD: usize = 2;
+
+    /// What decoding a run of blocks takes and gives. Recycled.
+    #[derive(Default)]
+    pub struct Part {
+        tables: Option<Box<Tables>>,
+        tape: Tape,
+    }
+
+    /// A few blocks, of which only the first may have tables.
+    struct Run {
+        blocks: Vec<Block>,
+        /// Whether it decodes without the runs before it, into one tape.
+        is_apart: bool,
+        is_done: AtomicBool,
+        decoded: Mutex<Option<RarResult<Part>>>,
+    }
+
+    impl Run {
+        /// The next blocks, or none.
+        fn next(blocks: &mut Blocks<'_>) -> RarResult<Self> {
+            let mut run = Vec::new();
+            let mut bits = 0;
+            while bits <= MAX_TAPE_BITS
+                && let Some(block) = blocks.scan()?
+                && (run.is_empty() || !block.has_tables)
+            {
+                blocks.pass(&block);
+                bits += block.end - block.start;
+                run.push(block);
+            }
+            Ok(Self {
+                is_apart: bits <= MAX_TAPE_BITS
+                    && run.first().is_some_and(|block| block.has_tables),
+                blocks: run,
+                is_done: AtomicBool::new(false),
+                decoded: Mutex::new(None),
+            })
+        }
+    }
+
+    impl LzDecoder {
+        pub(super) fn decode_on_threads<W: Write + ?Sized>(
+            &mut self,
+            blocks: &mut Blocks<'_>,
+            writer: &mut W,
+        ) -> RarResult<bool> {
+            let input = blocks.input;
+            let extra_dist = self.extra_dist;
+            let free = Mutex::new(std::mem::take(&mut self.parts));
+            let is_over = AtomicBool::new(false);
+            let result = pool_core::scope(|scope| {
+                let mut runs = VecDeque::new();
+                // Counts once everything before it is applied.
+                let mut end = None;
+                let mut apply = || {
+                    loop {
+                        while end.is_none() && runs.len() < RUNS_AHEAD * pool_core::threads() {
+                            let run = match Run::next(blocks) {
+                                Ok(run) if run.blocks.is_empty() => {
+                                    end = Some(Ok(true));
+                                    break;
+                                }
+                                Ok(run) => Arc::new(run),
+                                Err(error) => {
+                                    end = Some(Err(error));
+                                    break;
+                                }
+                            };
+                            runs.push_back(run.clone());
+                            if !run.is_apart {
+                                continue;
+                            }
+                            let (free, is_over) = (&free, &is_over);
+                            scope.spawn(move |_| {
+                                if !is_over.load(Relaxed) {
+                                    let mut part = free.lock().unwrap().pop().unwrap_or_default();
+                                    let Part { tables, tape } = &mut part;
+                                    let decoded = split::decode_run(
+                                        input,
+                                        &run.blocks,
+                                        extra_dist,
+                                        tables,
+                                        tape,
+                                    );
+                                    *run.decoded.lock().unwrap() = Some(decoded.map(|()| part));
+                                }
+                                run.is_done.store(true, Relaxed);
+                            });
+                        }
+                        let Some(run) = runs.pop_front() else {
+                            return end.take().expect("the blocks ended");
+                        };
+                        if !run.is_apart {
+                            for block in &run.blocks {
+                                if !self.decode_block(input, block, writer)? {
+                                    return Ok(false);
+                                }
+                            }
+                            continue;
+                        }
+                        scope.help_until(|| run.is_done.load(Relaxed));
+                        let decoded = run.decoded.lock().unwrap().take();
+                        let mut part = decoded.expect("a run is decoded")?;
+                        std::mem::swap(&mut self.tables, &mut part.tables);
+                        let goes_on = self.apply(part.tape.ops(), part.tape.literals(), writer)?;
+                        free.lock().unwrap().push(part);
+                        if !goes_on {
+                            return Ok(false);
+                        }
+                    }
+                };
+                let result = apply();
+                is_over.store(true, Relaxed);
+                result
+            });
+            self.parts = free.into_inner().unwrap();
+            result
+        }
     }
 }
 
-/// Error construction kept out of the per-symbol distance path.
-#[cold]
-#[inline(never)]
-pub(super) fn distance_out_of_range_error(distance: u64) -> RarError {
-    RarError::CorruptArchive {
-        detail: format!("RAR5 distance {distance} does not fit in usize"),
+/// Copies a literal run, mostly of a few bytes, 16 at a time.
+///
+/// # Safety
+///
+/// Both ranges must have room for 15 more bytes, and those behind `to` may change.
+#[inline(always)]
+unsafe fn copy_run(from: *const u8, to: *mut u8, length: usize) {
+    // SAFETY: the caller's.
+    unsafe {
+        to.cast::<[u8; 16]>()
+            .write_unaligned(from.cast::<[u8; 16]>().read_unaligned());
+        if length > 16 {
+            from.copy_to_nonoverlapping(to, length);
+        }
     }
+}
+
+/// Copies bytes that lie at least [`COPY_SLACK`] ahead of where they go.
+///
+/// # Safety
+///
+/// Both ranges must have room for [`COPY_SLACK`] more bytes, and those behind `to` may change.
+#[inline(always)]
+unsafe fn copy_ahead(from: *const u8, to: *mut u8, length: usize) {
+    const STEP: usize = COPY_SLACK / 2;
+    let mut at = 0;
+    loop {
+        // SAFETY: the caller's; what a step writes lies before everything read later.
+        unsafe {
+            from.add(at).copy_to_nonoverlapping(to.add(at), STEP);
+            from.add(at + STEP)
+                .copy_to_nonoverlapping(to.add(at + STEP), STEP);
+        }
+        at += COPY_SLACK;
+        if at >= length {
+            return;
+        }
+    }
+}
+
+#[cold]
+fn corrupt_tape() -> RarError {
+    corrupt("RAR5 decoded segment is damaged")
 }
 
 pub(crate) fn effective_lz_window_size(dict_size: u64) -> u64 {

@@ -1199,12 +1199,13 @@ async function importLogFiles(
    * queued. Every queued task keeps one.
    */
   const decodersFor = (task: BatchExtractTask, free: number): number => {
-    // An import with a MongoDB log waits for that log's parsers: splitting it only costs
-    // memory, and splitting another log takes processor time from them.
-    const pending = [task, ...queue, ...runningTasks.values()];
-    if (pending.some((other) => other.category === "mongo")) return 1;
+    const others = [...queue, ...runningTasks.values()];
     // Logs in nested archives already decode side by side.
-    if (task.buffer && pending.length > 1) return 1;
+    if (task.buffer && others.length > 0) return 1;
+    // An import of MongoDB and other logs waits for the MongoDB parsers, which need the processor
+    // time that splitting takes.
+    const mongoLogs = [task, ...others].filter(({ category }) => category === "mongo");
+    if (mongoLogs.length > 0 && mongoLogs.length <= others.length) return 1;
     const deflated = task.kind === "zip_entry" ? task.isDeflated : task.kind !== "archive_file";
     if (!streaming || !deflated || isArchiveName(task.cleanName)) return 1;
     if (!splitsWell(task.compressedSize, task.uncompressedSize)) return 1;

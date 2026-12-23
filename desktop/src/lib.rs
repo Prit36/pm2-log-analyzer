@@ -1,3 +1,4 @@
+mod allocator;
 mod archive;
 mod blocks;
 mod chunk_logs;
@@ -15,8 +16,11 @@ mod raw_log;
 mod shell;
 mod win32;
 
+#[global_allocator]
+static ALLOCATOR: allocator::Allocator = allocator::Allocator;
+
 use classifier::LogCategory;
-use content::{ArchiveFile, Checksum, ContentClaims, FileStamp, LoadedContent, LogContent};
+use content::{ArchiveFile, ContentClaims, FileStamp, LoadedContent, LogContent};
 use file_map::FileMap;
 use json_core::{from_json, to_json};
 use raw_log::{LogBytes, RawLog};
@@ -746,7 +750,7 @@ fn parse_pm2_raw(
     let shard_options = Pm2ShardOptions::new(options);
     let (mut shards, partials) =
         parse_pm2_logs(&[log.bytes()], &shard_options, &progress, pool_core::threads());
-    drop_in_background(log);
+    drop(log);
     emit_progress(app_handle, "complete", total_bytes, total_bytes, 100);
 
     let json = finalize::finalize_pm2_with_partials(&mut shards, options, partials)?;
@@ -783,12 +787,6 @@ fn parse_pm2_logs(
         (engine, partial)
     });
     engines.into_iter().unzip()
-}
-
-/// Unmapping multi-GB views blocks the caller for a while on Windows, so hand
-/// them to a detached thread once parsing is done.
-fn drop_in_background<Value: Send + 'static>(value: Value) {
-    std::thread::spawn(move || drop(value));
 }
 
 /// The reaggregation settings every PM2 shard parse shares.
@@ -873,24 +871,6 @@ fn pm2_shard_plan(file_size: usize, cpus: usize) -> Vec<(usize, usize)> {
     plan
 }
 
-fn mongo_shard_plan(file_size: usize, cpus: usize) -> Vec<(usize, usize)> {
-    let n_shards = if file_size <= 8 * 1024 * 1024 {
-        1
-    } else {
-        file_size.div_ceil(16 * 1024 * 1024).clamp(1, cpus.min(16))
-    };
-    let chunk_size = file_size.div_ceil(n_shards);
-    let mut plan = Vec::with_capacity(n_shards);
-    for i in 0..n_shards {
-        let start = i * chunk_size;
-        if start >= file_size {
-            break;
-        }
-        plan.push((start, ((i + 1) * chunk_size).min(file_size)));
-    }
-    plan
-}
-
 fn parse_mongo_raw(
     log: RawLog,
     options: &MongoFilterOptions,
@@ -901,7 +881,7 @@ fn parse_mongo_raw(
     let total_bytes = log.bytes().len();
     let progress = SharedProgress::new(app_handle, total_bytes as u64);
     let parsed = parse_mongo_logs(&[log.bytes()], &progress);
-    drop_in_background(log);
+    drop(log);
     emit_progress(app_handle, "complete", total_bytes, total_bytes, 100);
 
     let engine = add_to_mongo(existing_engine, parsed);
@@ -969,7 +949,7 @@ fn parse_pm2_items(
     let (mut shards, partials) =
         parse_pm2_logs(&logs, &shard_options, &progress, pool_core::threads());
     let shards_ms = t_shards.elapsed().as_millis();
-    drop_in_background(items);
+    drop(items);
     emit_progress(
         app_handle,
         "complete",
@@ -1032,7 +1012,7 @@ fn parse_mongo_items(
     let progress = SharedProgress::new(app_handle, total_bytes);
     let logs: Vec<_> = items.iter().map(|item| item.data.bytes()).collect();
     let engine = parse_mongo_logs(&logs, &progress).unwrap_or_default();
-    drop_in_background(items);
+    drop(items);
     emit_progress(
         app_handle,
         "complete",
@@ -1905,6 +1885,28 @@ pub fn ingest_native_internal(
     app_handle: Option<&AppHandle>,
     state: &AppState,
 ) -> Result<NativeIngestResult, String> {
+    let result = ingest(
+        paths, pm2_options, mongo_options, nginx_options, nginx_generation, upload_mode, app_handle, state,
+    );
+    // Nothing needs buffers like those of an import soon.
+    std::thread::spawn(allocator::trim);
+    result
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the IPC command threads its options and engine state through"
+)]
+fn ingest(
+    paths: &[String],
+    pm2_options: &Pm2ParseOptions,
+    mongo_options: &MongoFilterOptions,
+    nginx_options: &nginx_core::Filters,
+    nginx_generation: u64,
+    upload_mode: Option<&str>,
+    app_handle: Option<&AppHandle>,
+    state: &AppState,
+) -> Result<NativeIngestResult, String> {
     let t0 = Instant::now();
     let nginx_context = nginx::Ingest::new(nginx_options, state, nginx_generation, upload_mode != Some("append"));
     let loaded = loaded_logs(state, upload_mode);
@@ -2176,7 +2178,6 @@ fn ingest_raw_file(
             let mut progress = SharedProgress::new(app_handle, size);
             progress.nginx = Some(nginx_context);
             let shards = nginx::parse_log(LogBytes::of_file(&mmap, file_path), &progress, pool_core::threads());
-            drop_in_background(mmap);
             let nginx = nginx_context.finish(shards, vec![content], t0)?;
             Ok(Some(NativeIngestResult {
                 pm2: None,

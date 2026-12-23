@@ -16,8 +16,9 @@ for other platforms was removed.
 
 ## Kept from upstream
 
-- `decompress/`: the decoders are upstream's code without the entry points,
-  fields and diagnostics that nothing here reaches. The RAR4 decode thread,
+- `decompress/`: apart from the RAR5 block decoder (see below), the decoders are
+  upstream's code without the entry points, fields and diagnostics that nothing
+  here reaches. The RAR4 decode thread,
   off by default upstream, the adaptive RAR5 mode and the `tracing` calls are
   gone as well.
 - `signature.rs`, `path.rs`, `vint.rs`: the parts still in use.
@@ -28,6 +29,12 @@ for other platforms was removed.
   same formats, limits and error messages in one place each.
 - `hash.rs`: checksums run while the data is written. CRC-32 comes from
   `wasm/simd-core`, which is about 5x faster than `crc32fast` in Wasm; BLAKE2sp runs on its own thread for members of 8 MiB or more.
+- `decompress/lz/mod.rs`, `tape.rs`, `split.rs`, `staged_input.rs`: the RAR5
+  block decoder. All of its modes, on one thread, on all threads and in the
+  browser's workers, now turn blocks into the same operation tapes and apply them
+  with the same loop. Upstream's streaming reader, its batch planner and its
+  parallel decoder are gone. The latter gave other bytes than its serial decoder
+  for 4 of 6,500 generated archives; the new modes all agree with the serial one.
 - `blake2sp.rs`: replaces `blake2s_simd`, whose only browser path is scalar.
 
 ## Added
@@ -39,20 +46,22 @@ for other platforms was removed.
   turns runs of whole blocks into operation tapes anywhere, and `SplitMember`
   (from `RarArchive::split_member`) applies them in order, or decodes a run
   itself, and checks the member's checksum in `RarArchive::finish_split`.
-- Decoded blocks are a compact tape of `u32` words with byte-native literal
-  runs instead of one enum per operation, and the apply loop copies without
-  per-operation checks while nothing can need them: no filter queued, and
-  room before the flush border, the decode limit and the end of the ring. A
-  tape from another worker is bounds-checked as it is read.
-- The RAR5 apply loop uses techniques from
-  [rarchive](https://github.com/gelenmedya/rarchive) (no code is copied). Each
-  head word carries the literal count before its match, so a match costs one
-  dispatch. Matches that read the previous lap of the ring stay on the fast
-  path. The ring is 64 bytes longer than the dictionary and the allocation 16
-  bytes longer than the ring, so the fast path can copy matches and short
-  literal runs 16 bytes at a time: the extra bytes it writes lie more than a
-  dictionary behind every later match and are overwritten before they are
-  flushed. Validity checks still use the dictionary size.
+- A tape is a list of `u32` words with byte-native literal runs. Each head word
+  carries the literal count before its match, so a match costs one dispatch (a
+  technique from [rarchive](https://github.com/gelenmedya/rarchive); no code is
+  copied). The apply loop copies without per-operation checks while nothing can
+  need them: no filter queued, and room before the flush border, the decode limit
+  and the end of the ring. A tape from another worker is bounds-checked as it is
+  read. The ring is `COPY_SLACK` bytes longer than the dictionary and the
+  allocation as much longer than the ring, so the loop can copy in wide steps: the
+  extra bytes it writes lie more than a dictionary behind every later match and are
+  overwritten before they are flushed. Validity checks still use the dictionary size.
+- `decompress/lz/ring.rs`: a writer can keep the decoded bytes it was given
+  (`Keeper`, `Span`) and read them in the dictionary itself while the decoder goes
+  on, so the desktop app parses a log without copying it.
+- `RarArchive::open_bytes` reads an archive that is in memory in place, and
+  `Entry::copy_unchecked` and `leaves_crc32` leave the CRC-32 of a member to the
+  caller, which computes it on the threads that parse the bytes.
 
 ## Removed
 
@@ -64,15 +73,13 @@ error.
 ## Behaviour that differs from upstream
 
 - Members decode on `wasm/pool-core` instead of `rayon`. Browser builds leave
-  threads out: `lz/no_threads.rs` stands in for them, because members decode on
-  one thread there.
+  threads out, because members decode on one thread or in several workers there.
 - File times are not read: the app shows none.
 - A header cut off inside its first seven bytes is an error.
 - Single-threaded RAR5 decoding stops when the input ends inside a block.
   Upstream loops forever there, so a damaged file froze the browser import.
-- `DecodeMode::Serial` stages its input like the parallel decoder and decodes
-  blocks with the bounded block reader, which is about 15% faster in Wasm than
-  upstream's streaming reader. Wasm builds leave that reader out for RAR5.
+- After a damaged member of a solid archive, the later ones can fail or give other
+  bytes than upstream. Neither is reliable, because they copy from the damaged one.
 - Skipping a member of a solid archive decodes it without checking its
   checksum, and links in solid archives can be skipped.
 - RAR 1.4 checksums are verified in solid archives too.

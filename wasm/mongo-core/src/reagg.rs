@@ -6,15 +6,30 @@ mod tally;
 mod users;
 
 use simd_core::HashMap;
-use std::hash::Hash;
+use std::hash::{Hash, Hasher};
 
 use crate::fingerprint::{pattern_fields, plan_indexes};
 use crate::store::{Engine, Interner, NONE, Row};
-use filter::Selection;
-use tally::{DurationBins, Tally, Timeline};
+use filter::{IssueTotals, Selection};
+use json_core::Json;
+use tally::{Bucket, DurationBins, HOUR_MS, Ranked, Tally};
 
 pub use filter::Filters;
 pub use users::{LogQuery, log as user_log};
+
+/// `each` of the items, on many threads.
+#[cfg(not(target_family = "wasm"))]
+use pool_core::{map, threads};
+
+#[cfg(target_family = "wasm")]
+fn map<I: IntoIterator, R>(items: I, each: impl Fn(I::Item) -> R) -> Vec<R> {
+    items.into_iter().map(each).collect()
+}
+
+#[cfg(target_family = "wasm")]
+fn threads() -> usize {
+    1
+}
 
 /// Queries listed in a report's `operations`.
 const MAX_OPERATIONS: usize = 300;
@@ -152,7 +167,7 @@ fn shape_id(namespace: u32, op: u8, group: u32) -> String {
 
 /// What queries are grouped by. A log has far fewer combinations than queries, so each
 /// query is counted once, and every grouping adds up its combinations.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Cell {
     namespace: u32,
     group: u32,
@@ -162,81 +177,271 @@ struct Cell {
     op: u8,
 }
 
-/// The selected rows and their totals.
-#[derive(Default)]
-struct Groups {
-    cells: HashMap<Cell, Tally>,
-    bins: DurationBins,
-    hourly: Timeline,
-    rows: Vec<u32>,
+impl Hash for Cell {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let pair = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
+        state.write_u64(pair(self.namespace, self.group));
+        state.write_u64(pair(self.plan, self.host));
+        state.write_u64(pair(self.user, u32::from(self.op)));
+    }
 }
 
+/// A selected query: what the groupings need of its row.
+#[derive(Clone, Copy)]
+struct Query {
+    time_ms: i64,
+    index: u32,
+    ctx: u32,
+    duration_ms: u32,
+    /// Positions in `Groups::cells` and `Groups::hours`.
+    cell: u32,
+    hour: u32,
+}
+
+/// The selected queries and their totals.
+#[derive(Default)]
+struct Groups {
+    queries: Vec<Query>,
+    cells: Vec<(Cell, Tally)>,
+    places: HashMap<Cell, u32>,
+    bins: DurationBins,
+    /// By hour since the epoch, in the order they first appear.
+    hours: Vec<(i64, Bucket)>,
+    hour_places: HashMap<i64, u32>,
+    last_hour: u32,
+    issues: IssueTotals,
+}
+
+/// Rows that one thread takes at once.
+const SHARE: usize = 8 * 1024;
+
 impl Groups {
+    /// The queries `takes` selects.
+    fn new(context: &Context, takes: impl Fn(&mut IssueTotals, &Row) -> bool + Sync) -> Self {
+        let rows = &context.engine.rows;
+        let share = rows.len().div_ceil(threads()).max(SHARE);
+        let parts = map(rows.chunks(share).enumerate(), |(part, rows)| {
+            let mut groups = Self::default();
+            for (index, row) in (part * share..).zip(rows) {
+                if takes(&mut groups.issues, row) {
+                    groups.record(context, index, row);
+                }
+            }
+            groups
+        });
+        let mut parts = parts.into_iter();
+        let mut all = parts.next().unwrap_or_default();
+        all.queries
+            .reserve(parts.as_slice().iter().map(|part| part.queries.len()).sum());
+        parts.for_each(|part| all.merge(part));
+        all
+    }
+
     fn record(&mut self, context: &Context, index: usize, row: &Row) {
-        self.rows.push(index as u32);
         self.bins.add(row.duration_ms);
-        // Lines without a timestamp stay out of the timelines.
-        if row.time_ms > 0 {
-            self.hourly.add(row);
-        }
-        let cell = Cell {
+        let cell = self.cell(Cell {
             namespace: row.namespace,
             group: context.group_of(row),
             plan: row.plan,
             host: row.host,
             user: context.engine.user_of(row),
             op: row.op as u8,
-        };
-        self.cells.entry(cell).or_default().add(row);
+        });
+        self.cells[cell as usize].1.add(row);
+        // Lines without a timestamp stay out of the timelines.
+        let mut hour = NONE;
+        if row.time_ms > 0 {
+            hour = self.hour(row.time_ms.div_euclid(HOUR_MS));
+            self.hours[hour as usize].1.add(row);
+        }
+        self.queries.push(Query {
+            time_ms: row.time_ms,
+            index: index as u32,
+            ctx: row.ctx,
+            duration_ms: row.duration_ms,
+            cell,
+            hour,
+        });
     }
 
-    fn summary(&self) -> Tally {
-        let mut summary = Tally::default();
-        self.cells.values().for_each(|tally| summary.merge(tally));
-        summary
+    fn cell(&mut self, cell: Cell) -> u32 {
+        *self.places.entry(cell).or_insert_with(|| {
+            self.cells.push((cell, Tally::default()));
+            self.cells.len() as u32 - 1
+        })
+    }
+
+    fn hour(&mut self, hour: i64) -> u32 {
+        // Logs are in time order, so it is nearly always that of the last query.
+        if self
+            .hours
+            .get(self.last_hour as usize)
+            .is_none_or(|last| last.0 != hour)
+        {
+            self.last_hour = *self.hour_places.entry(hour).or_insert_with(|| {
+                self.hours.push((hour, Bucket::default()));
+                self.hours.len() as u32 - 1
+            });
+        }
+        self.last_hour
+    }
+
+    /// Adds the queries that come after these.
+    fn merge(&mut self, other: Self) {
+        self.bins.merge(&other.bins);
+        self.issues.merge(&other.issues);
+        let cells: Vec<u32> = other
+            .cells
+            .into_iter()
+            .map(|(cell, tally)| {
+                let place = self.cell(cell);
+                self.cells[place as usize].1.merge(&tally);
+                place
+            })
+            .collect();
+        let hours: Vec<u32> = other
+            .hours
+            .into_iter()
+            .map(|(hour, bucket)| {
+                let place = self.hour(hour);
+                self.hours[place as usize].1.merge(&bucket);
+                place
+            })
+            .collect();
+        self.queries
+            .extend(other.queries.into_iter().map(|query| Query {
+                cell: cells[query.cell as usize],
+                hour: hours.get(query.hour as usize).copied().unwrap_or(NONE),
+                ..query
+            }));
+    }
+
+    fn ranks(&self) -> Ranks {
+        const DIGIT: u32 = 11;
+        let mut sorted: Vec<_> = self
+            .queries
+            .iter()
+            .map(|query| (query.duration_ms, query.cell, query.hour))
+            .collect();
+        let longest = sorted.iter().map(|query| query.0).max().unwrap_or(0);
+        let mut next = sorted.clone();
+        for shift in (0..u32::BITS - longest.leading_zeros()).step_by(DIGIT as usize) {
+            let digit = |query: &(u32, u32, u32)| (query.0 >> shift) as usize & ((1 << DIGIT) - 1);
+            let mut places = [0u32; 1 << DIGIT];
+            sorted.iter().for_each(|query| places[digit(query)] += 1);
+            let mut start = 0;
+            for place in &mut places {
+                start += std::mem::replace(place, start);
+            }
+            for query in &sorted {
+                let place = &mut places[digit(query)];
+                next[*place as usize] = *query;
+                *place += 1;
+            }
+            std::mem::swap(&mut sorted, &mut next);
+        }
+        Ranks(sorted)
+    }
+
+    fn summary(&self, ranks: &Ranks) -> Tally {
+        self.by(ranks, |_| ())
+            .pop()
+            .map_or_else(Tally::default, |(_, tally)| tally)
     }
 
     /// Totals per `key`.
-    fn by<K: Eq + Hash>(&self, key: impl Fn(&Cell) -> K) -> HashMap<K, Tally> {
-        let mut totals: HashMap<K, Tally> = HashMap::default();
-        for (cell, tally) in &self.cells {
-            totals.entry(key(cell)).or_default().merge(tally);
-        }
-        totals
+    fn by<K: Eq + Hash + Copy>(&self, ranks: &Ranks, key: impl Fn(&Cell) -> K) -> Vec<(K, Tally)> {
+        let mut totals = Totals::default();
+        let places: Vec<u32> = self
+            .cells
+            .iter()
+            .map(|(cell, tally)| totals.add(key(cell), tally))
+            .collect();
+        ranks.set(&mut totals.list, |cell, _| [places[cell as usize]]);
+        totals.list
     }
 
     /// Totals per namespace and index.
-    fn indexes(&self, context: &Context) -> HashMap<(u32, u32), Tally> {
-        let mut totals: HashMap<(u32, u32), Tally> = HashMap::default();
-        for (cell, tally) in &self.cells {
-            for &index in &context.plan_indexes[cell.plan as usize] {
-                let total = totals.entry((cell.namespace, index)).or_default();
-                total.merge(tally);
-            }
+    fn indexes(&self, ranks: &Ranks, context: &Context) -> Vec<((u32, u32), Tally)> {
+        let mut totals = Totals::default();
+        let places: Vec<Vec<u32>> = self
+            .cells
+            .iter()
+            .map(|(cell, tally)| {
+                context.plan_indexes[cell.plan as usize]
+                    .iter()
+                    .map(|&index| totals.add((cell.namespace, index), tally))
+                    .collect()
+            })
+            .collect();
+        ranks.set(&mut totals.list, |cell, _| {
+            places[cell as usize].iter().copied()
+        });
+        totals.list
+    }
+
+    /// Writes `hourly` and `daily`, in time order; `t` is the start of each in epoch ms.
+    fn write_timeline(&self, ranks: &Ranks, json: &mut Json) {
+        let mut hours = self.hours.clone();
+        let mut days: Vec<(i64, Bucket)> = Vec::new();
+        let day_of: Vec<u32> = hours
+            .iter()
+            .map(|(hour, bucket)| {
+                let day = hour.div_euclid(24);
+                let known = days.iter().rposition(|known| known.0 == day);
+                let place = known.unwrap_or_else(|| {
+                    days.push((day, Bucket::default()));
+                    days.len() - 1
+                });
+                days[place].1.merge(bucket);
+                place as u32
+            })
+            .collect();
+        ranks.set(&mut hours, |_, hour| (hour != NONE).then_some(hour));
+        ranks.set(&mut days, |_, hour| day_of.get(hour as usize).copied());
+        for (name, mut buckets, span_ms) in
+            [("hourly", hours, HOUR_MS), ("daily", days, 24 * HOUR_MS)]
+        {
+            buckets.sort_unstable_by_key(|&(start, _)| start);
+            json.key(name).array(buckets, |json, (start, bucket)| {
+                bucket.write(json, start * span_ms);
+            });
         }
-        totals
     }
 
     /// Every shape, most time first.
-    fn shapes(&self) -> Vec<ShapeTally> {
-        let mut shapes: HashMap<(u32, u8, u32), ShapeTally> = HashMap::default();
-        for (cell, tally) in &self.cells {
-            let shape = shapes
-                .entry((cell.namespace, cell.op, cell.group))
-                .or_insert_with(|| ShapeTally {
-                    namespace: cell.namespace,
-                    op: cell.op,
-                    group: cell.group,
-                    tally: Tally::default(),
-                    plans: Vec::new(),
-                });
-            shape.tally.merge(tally);
-            match shape.plans.iter_mut().find(|known| known.0 == cell.plan) {
-                Some(known) => known.1 += tally.total_ms,
-                None => shape.plans.push((cell.plan, tally.total_ms)),
-            }
-        }
-        let mut shapes: Vec<ShapeTally> = shapes.into_values().collect();
+    fn shapes(&self, ranks: &Ranks) -> Vec<ShapeTally> {
+        let mut totals = Totals::default();
+        let mut plans: Vec<Vec<(u32, u64)>> = Vec::new();
+        let places: Vec<u32> = self
+            .cells
+            .iter()
+            .map(|(cell, tally)| {
+                let place = totals.add((cell.namespace, cell.op, cell.group), tally);
+                if plans.len() <= place as usize {
+                    plans.push(Vec::new());
+                }
+                let plans = &mut plans[place as usize];
+                match plans.iter_mut().find(|known| known.0 == cell.plan) {
+                    Some(known) => known.1 += tally.total_ms,
+                    None => plans.push((cell.plan, tally.total_ms)),
+                }
+                place
+            })
+            .collect();
+        ranks.set(&mut totals.list, |cell, _| [places[cell as usize]]);
+        let mut shapes: Vec<ShapeTally> = totals
+            .list
+            .into_iter()
+            .zip(plans)
+            .map(|(((namespace, op, group), tally), plans)| ShapeTally {
+                namespace,
+                op,
+                group,
+                tally,
+                plans,
+            })
+            .collect();
         shapes.sort_unstable_by_key(|shape| {
             (
                 std::cmp::Reverse(shape.tally.total_ms),
@@ -250,24 +455,102 @@ impl Groups {
 
     /// The `limit` rows that come first by `order`.
     fn top_rows(&self, engine: &Engine, order: &str, limit: usize) -> Vec<u32> {
-        let rank = |&index: &u32| {
-            let row = &engine.rows[index as usize];
-            let value = match order {
-                "time" => row.time_ms,
-                "docs" => i64::from(row.docs),
-                "read" => i64::from(row.read_kb),
-                "planning" => i64::from(row.planning_ms),
-                _ => i64::from(row.duration_ms),
-            };
-            (std::cmp::Reverse((value, row.duration_ms)), index)
+        let value: fn(&Row) -> i64 = match order {
+            "time" => |row| row.time_ms,
+            "docs" => |row| i64::from(row.docs),
+            "read" => |row| i64::from(row.read_kb),
+            "planning" => |row| i64::from(row.planning_ms),
+            _ => |row| i64::from(row.duration_ms),
         };
-        let mut rows = self.rows.clone();
-        if rows.len() > limit {
-            rows.select_nth_unstable_by_key(limit - 1, rank);
-            rows.truncate(limit);
+        let mut best = Vec::with_capacity(2 * limit);
+        // What the last of `limit` better rows has.
+        let mut bar = None;
+        for query in &self.queries {
+            let value = value(&engine.rows[query.index as usize]);
+            let rank = (std::cmp::Reverse((value, query.duration_ms)), query.index);
+            if bar.is_some_and(|bar| rank > bar) {
+                continue;
+            }
+            best.push(rank);
+            if best.len() == 2 * limit {
+                bar = Some(*best.select_nth_unstable(limit - 1).1);
+                best.truncate(limit);
+            }
         }
-        rows.sort_unstable_by_key(rank);
-        rows
+        best.sort_unstable();
+        best.truncate(limit);
+        best.into_iter().map(|(_, index)| index).collect()
+    }
+}
+
+/// The duration, cell and hour of every query, shortest first.
+struct Ranks(Vec<(u32, u32, u32)>);
+
+impl Ranks {
+    /// Sets the percentiles of `totals`, given the positions of those that a cell and an hour
+    /// belong to.
+    ///
+    /// Going through the queries in order of duration, a group's percentile is the duration of
+    /// its nth query. So one pass serves all groups, and nothing has to be collected or sorted
+    /// for each of them.
+    fn set<K, T: Ranked, I: IntoIterator<Item = u32>>(
+        &self,
+        totals: &mut [(K, T)],
+        members: impl Fn(u32, u32) -> I,
+    ) {
+        let ranks = |count: u32| {
+            T::PERCENTS.map(|percent| {
+                ((f64::from(count) * percent / 100.0).ceil() as u32).saturating_sub(1)
+            })
+        };
+        // How many queries of a group were passed, and at which one to stop next.
+        let mut states: Vec<(u32, u32)> = totals
+            .iter()
+            .map(|(_, total)| (0, ranks(total.count())[0]))
+            .collect();
+        for &(duration_ms, cell, hour) in &self.0 {
+            for member in members(cell, hour) {
+                let (passed, stop) = &mut states[member as usize];
+                if passed == stop {
+                    let total = &mut totals[member as usize].1;
+                    let ranks = ranks(total.count());
+                    for (rank, value) in ranks.iter().zip(total.percentiles()) {
+                        if rank == passed {
+                            *value = duration_ms;
+                        }
+                    }
+                    *stop = ranks.into_iter().find(|rank| rank > passed).unwrap_or(NONE);
+                }
+                *passed += 1;
+            }
+        }
+    }
+}
+
+/// Totals by key, in the order the keys first appear.
+struct Totals<K> {
+    list: Vec<(K, Tally)>,
+    places: HashMap<K, u32>,
+}
+
+impl<K> Default for Totals<K> {
+    fn default() -> Self {
+        Self {
+            list: Vec::new(),
+            places: HashMap::default(),
+        }
+    }
+}
+
+impl<K: Eq + Hash + Copy> Totals<K> {
+    /// Adds `tally` to that of `key`, and returns its position.
+    fn add(&mut self, key: K, tally: &Tally) -> u32 {
+        let place = *self.places.entry(key).or_insert_with(|| {
+            self.list.push((key, Tally::default()));
+            self.list.len() as u32 - 1
+        });
+        self.list[place as usize].1.merge(tally);
+        place
     }
 }
 
@@ -389,19 +672,14 @@ fn fold_prefixes(found: &mut Vec<Suggestion>) {
 pub fn reaggregate(engine: &Engine, filters: &Filters) -> String {
     let context = Context::new(engine);
     let selection = Selection::new(&context, filters);
-    let mut groups = Groups::default();
-    let mut issues = filter::IssueTotals::default();
-    for (index, row) in engine.rows.iter().enumerate() {
-        if !selection.matches(engine, row) {
-            continue;
+    let groups = Groups::new(&context, |issues, row| {
+        selection.matches(engine, row) && {
+            let found = filter::issues_of(engine, row);
+            issues.add(row, found);
+            selection.issue_allows(found)
         }
-        let found = filter::issues_of(engine, row);
-        issues.add(row, found);
-        if selection.issue_allows(found) {
-            groups.record(&context, index, row);
-        }
-    }
-    report::write_report(&context, &selection, groups, &issues, filters.order)
+    });
+    report::write_report(&context, &selection, &groups, filters.order)
 }
 
 /// One shape, collection, client, user or index within the current filters; `null` when
@@ -412,15 +690,11 @@ pub fn detail(engine: &Engine, filters: &Filters, kind: &str, key: &str) -> Stri
         return "null".into();
     };
     let selection = Selection::new(&context, filters);
-    let mut groups = Groups::default();
-    for (index, row) in engine.rows.iter().enumerate() {
-        if focus.covers(&context, row)
+    let groups = Groups::new(&context, |_, row| {
+        focus.covers(&context, row)
             && selection.matches(engine, row)
             && selection.issue_allows(filter::issues_of(engine, row))
-        {
-            groups.record(&context, index, row);
-        }
-    }
+    });
     let activities: Option<Vec<_>> = match focus {
         Focus::User(user) => Some(
             users::activities(engine, &selection)
@@ -429,10 +703,10 @@ pub fn detail(engine: &Engine, filters: &Filters, kind: &str, key: &str) -> Stri
         ),
         _ => None,
     };
-    if groups.rows.is_empty() && activities.as_ref().is_none_or(Vec::is_empty) {
+    if groups.queries.is_empty() && activities.as_ref().is_none_or(Vec::is_empty) {
         return "null".into();
     }
-    report::write_detail(&context, groups, activities.as_deref())
+    report::write_detail(&context, &groups, activities.as_deref())
 }
 
 /// The log line of a query or event: `{"exact":…,"line":…}`, or `null`.

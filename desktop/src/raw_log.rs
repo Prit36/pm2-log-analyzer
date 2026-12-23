@@ -12,7 +12,8 @@ use simd_core::find_byte;
 
 use crate::file_map::FileMap;
 
-/// Bytes read at once.
+/// Bytes read at once. Windows keeps files in views of this size, so a read inside one of them
+/// is the fastest.
 const WINDOW: usize = 256 * 1024;
 
 /// A mapped log file.
@@ -76,7 +77,7 @@ impl<'a> LogBytes<'a> {
         if let Some(file) = self.file.and_then(|path| File::open(path).ok()) {
             let mut window = vec![0; WINDOW.min(range.len())];
             while at < range.end {
-                let wanted = window.len().min(range.end - at);
+                let wanted = (WINDOW - at % WINDOW).min(range.end - at).min(window.len());
                 match file.seek_read(&mut window[..wanted], at as u64) {
                     Ok(read) if read > 0 => {
                         feed(&window[..read]);

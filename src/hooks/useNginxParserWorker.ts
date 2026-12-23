@@ -9,7 +9,6 @@ import type { NginxSelection, NginxSource } from "../store/nginxStore";
 import { nginxStore } from "../store/nginxStore";
 import { formatNum } from "../utils/format";
 import { isDesktop } from "../utils/platform";
-import { whenIdle } from "../utils/idle";
 import { createLatest } from "../utils/latest";
 import {
   cancelNginxNative,
@@ -74,6 +73,7 @@ function getWorker(): Worker {
       setWorkerReady(true);
       return;
     }
+    if (data.type === "SAMPLE") return;
     const operation = pending.get(data.id);
     if (data.id < 0) {
       if (data.type === "ERROR") operation?.reject(new Error(data.message));
@@ -121,7 +121,7 @@ function getWorker(): Worker {
 }
 
 function run(
-  message: NginxWorkerMessage,
+  message: Exclude<NginxWorkerMessage, { type: "WARM_UP" }>,
   transfer: Transferable[] = [],
 ): Promise<NginxResult | null> {
   return new Promise((resolve, reject) => {
@@ -381,6 +381,17 @@ export function clearNginx(): void {
   clearAnalysis();
 }
 
-// Prewarm after first paint so the worker script fetch and Wasm compile stay off the load
-// path. The desktop app parses natively, so its workers are created only if a browser path needs them.
-if (!isDesktop()) whenIdle(() => getWorker());
+/** Gets the parser ready for the first import, like `warmUpPm2`. */
+export function warmUpNginx(): Promise<NginxResult> {
+  const sampleOnly = isDesktop();
+  const target = sampleOnly ? new NginxParserWorker() : getWorker();
+  const { filters } = nginxStore.getState();
+  target.postMessage({ type: "WARM_UP", filters, sampleOnly } satisfies NginxWorkerMessage);
+  return new Promise((resolve) => {
+    target.addEventListener("message", ({ data }: MessageEvent<NginxWorkerResponse>) => {
+      if (data.type !== "SAMPLE") return;
+      resolve(data.payload);
+      if (sampleOnly) target.terminate();
+    });
+  });
+}

@@ -90,10 +90,19 @@ impl Deref for FileMap {
     }
 }
 
+/// Unmapping takes a few ms per 100 MB that were read, so nobody waits for more than this.
+const QUICK: usize = 1 << 20;
+
 impl Drop for FileMap {
     fn drop(&mut self) {
-        if self.length > 0 {
-            unsafe { UnmapViewOfFile(self.start.cast()) };
+        if self.length == 0 {
+            return;
+        }
+        let start = self.start as usize;
+        // SAFETY: this is the only owner of the view.
+        let unmap = move || unsafe { UnmapViewOfFile(start as *const c_void) };
+        if self.length <= QUICK || std::thread::Builder::new().spawn(unmap).is_err() {
+            unmap();
         }
     }
 }

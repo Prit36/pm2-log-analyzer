@@ -37,7 +37,7 @@ pub fn shuffle(bytes: [u8; 16], indexes: &[u8; 16]) -> [u8; 16] {
     indexes.map(|index| bytes[usize::from(index)])
 }
 
-/// How many bytes [`copy_match`] may write past the end of a copy.
+/// How many symbols [`copy_match`] may write past the end of a copy.
 pub const COPY_SLACK: usize = 64;
 
 /// Copies `len` symbols of one or two bytes from `dist` back to `dst`, which `before` symbols
@@ -45,7 +45,7 @@ pub const COPY_SLACK: usize = 64;
 ///
 /// # Safety
 /// `dist` must be from 1 to `before`, and there must be room for the copy and [`COPY_SLACK`]
-/// bytes.
+/// symbols.
 #[inline(always)]
 pub unsafe fn copy_match<T: Copy>(dst: *mut T, before: usize, dist: usize, len: usize) {
     // SAFETY: see above; each load reads only symbols written before it.
@@ -56,9 +56,13 @@ pub unsafe fn copy_match<T: Copy>(dst: *mut T, before: usize, dist: usize, len: 
                 let to = dst.add(at);
                 std::ptr::copy_nonoverlapping(to.sub(dist), to, wide);
             };
-            copy(0);
-            copy(wide);
-            let mut at = 2 * wide;
+            // Most matches are no longer than this. Always copying it all is faster than
+            // mispredicting how much of it one needs.
+            let mut at = 0;
+            while at < COPY_SLACK {
+                copy(at);
+                at += wide;
+            }
             while at < len {
                 copy(at);
                 at += wide;

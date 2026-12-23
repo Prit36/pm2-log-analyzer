@@ -1,11 +1,12 @@
 import { lazy, Loading, Show } from "solid-js";
-import { mongoState } from "../../store/mongoStore";
-import { whenIdle } from "../../utils/idle";
+import { warmUpMongo } from "../../hooks/useMongoParserWorker";
+import { mongoState, mongoStore } from "../../store/mongoStore";
+import { warmUpView } from "../ui/warmUpView";
 import { Welcome } from "../ui/Welcome";
 
 // Own chunk, preloaded at idle (see Pm2AppView).
 const MongoDashboard = lazy(() => import("./MongoDashboard"));
-whenIdle(() => void MongoDashboard.preload());
+warmUpView(MongoDashboard, mongoStore, warmUpMongo);
 
 export function MongoAppView() {
   return (

@@ -4,7 +4,7 @@ use super::filter::{ISSUES, IssueTotals, Selection, issues_of};
 use super::tally::Tally;
 use super::users::{write_activity, write_users};
 use super::{
-    Context, Groups, MAX_DETAIL_ROWS, MAX_OPERATIONS, ShapeTally, missing_indexes, shape_id,
+    Context, Groups, MAX_DETAIL_ROWS, MAX_OPERATIONS, ShapeTally, map, missing_indexes, shape_id,
     suggestions,
 };
 use crate::fingerprint::{MongoOp, create_index_command};
@@ -17,77 +17,111 @@ const MAX_CLIENTS: usize = 300;
 /// Details listed per event, most frequent first.
 const LISTED_EVENT_DETAILS: usize = 50;
 
-/// `map` as a list, most time first.
-fn by_time<K: Ord + Copy>(map: HashMap<K, Tally>) -> Vec<(K, Tally)> {
-    let mut list: Vec<_> = map.into_iter().collect();
+/// `list` with most time first.
+fn by_time<K: Ord + Copy>(mut list: Vec<(K, Tally)>) -> Vec<(K, Tally)> {
     list.sort_unstable_by_key(|(key, tally)| (std::cmp::Reverse(tally.total_ms), *key));
     list
+}
+
+/// Writes members of the report.
+type Section<'a> = &'a (dyn Fn(&mut Json) + Sync);
+
+/// What each of the `sections` writes.
+fn write_sections<const N: usize>(sections: [Section; N]) -> Vec<String> {
+    map(sections, |section| {
+        let mut json = Json::default();
+        section(&mut json);
+        json.finish()
+    })
 }
 
 pub(super) fn write_report(
     context: &Context,
     selection: &Selection,
-    mut groups: Groups,
-    issues: &IssueTotals,
+    groups: &Groups,
     order: &str,
 ) -> String {
     let engine = context.engine;
-    let operations = groups.top_rows(engine, order, MAX_OPERATIONS);
-    let mut shapes = groups.shapes();
-    let suggested = suggestions(context, &shapes);
+    let ranked = || {
+        let ranks = &groups.ranks();
+        let shapes = &groups.shapes(ranks);
+        write_sections([
+            &|json| {
+                json.key("totalLines").value(engine.total_lines);
+                json.key("summary")
+                    .object(|json| groups.summary(ranks).write(json));
+                write_issues(json, &groups.issues);
+                write_suggestions(json, context, shapes);
+            },
+            &|json| {
+                let collections = groups.by(ranks, |cell| cell.namespace);
+                write_collections(json, context, shapes, collections);
+            },
+            &|json| write_indexes(json, context, shapes, groups.indexes(ranks, context)),
+            &|json| write_shapes(json, context, shapes),
+            &|json| {
+                groups.write_timeline(ranks, json);
+                groups.bins.write(json);
+            },
+            &|json| write_clients(json, engine, groups.by(ranks, |cell| cell.host)),
+            &|json| write_users(json, engine, selection, groups, ranks),
+        ])
+    };
+    // Ranking takes about as long as these.
+    let others = || {
+        write_sections([
+            &|json| {
+                let operations = groups.top_rows(engine, order, MAX_OPERATIONS);
+                write_operations(json, context, &operations);
+            },
+            &|json| {
+                write_drivers(json, engine);
+                write_connections(json, engine);
+                write_events(json, engine);
+                write_options(json, engine);
+            },
+        ])
+    };
+    let parts: [&(dyn Fn() -> Vec<String> + Sync); 2] = [&ranked, &others];
+    let mut sections: Vec<String> = map(parts, |write| write()).into_iter().flatten().collect();
+    // The operations come before the clients.
+    sections[5..8].rotate_right(1);
+    format!("{{{}}}", sections.join(","))
+}
 
-    let mut json = Json::with_capacity(512 * 1024);
-    json.object(|json| {
-        json.key("totalLines").value(engine.total_lines);
-        json.key("summary")
-            .object(|json| groups.summary().write(json));
-        write_issues(json, issues);
-        json.key("suggestions")
-            .array(&suggested, |json, suggestion| {
-                let collection = collection_of(engine.namespaces.name(suggestion.namespace));
-                json.object(|json| {
-                    json.key("ns")
-                        .value(engine.namespaces.name(suggestion.namespace));
-                    json.key("keys").value(&suggestion.pattern);
-                    json.key("command")
-                        .value(create_index_command(collection, &suggestion.pattern));
-                    json.key("plan")
-                        .value(engine.plans.name(suggestion.current_plan));
-                    json.key("count").value(suggestion.tally.count);
-                    json.key("totalMs").value(suggestion.tally.total_ms);
-                    json.key("docs").value(suggestion.tally.docs);
-                    json.key("returned").value(suggestion.tally.returned);
-                    json.key("shapes").array(&suggestion.shapes, |json, id| {
-                        json.value(id);
-                    });
+fn write_suggestions(json: &mut Json, context: &Context, shapes: &[ShapeTally]) {
+    let engine = context.engine;
+    json.key("suggestions")
+        .array(suggestions(context, shapes), |json, suggestion| {
+            let namespace = engine.namespaces.name(suggestion.namespace);
+            let command = create_index_command(collection_of(namespace), &suggestion.pattern);
+            json.object(|json| {
+                json.key("ns").value(namespace);
+                json.key("keys").value(&suggestion.pattern);
+                json.key("command").value(command);
+                json.key("plan")
+                    .value(engine.plans.name(suggestion.current_plan));
+                json.key("count").value(suggestion.tally.count);
+                json.key("totalMs").value(suggestion.tally.total_ms);
+                json.key("docs").value(suggestion.tally.docs);
+                json.key("returned").value(suggestion.tally.returned);
+                json.key("shapes").array(&suggestion.shapes, |json, id| {
+                    json.value(id);
                 });
             });
-        let collections = groups.by(|cell| cell.namespace);
-        write_collections(json, context, &shapes, collections);
-        write_indexes(json, context, &shapes, groups.indexes(context));
-        write_shapes(json, context, &mut shapes);
-        std::mem::take(&mut groups.hourly).write(json);
-        groups.bins.write(json);
-        write_operations(json, context, &operations);
-        write_clients(json, engine, groups.by(|cell| cell.host));
-        write_users(json, engine, selection, &groups);
-        write_drivers(json, engine);
-        write_connections(json, engine);
-        write_events(json, engine);
-        write_options(json, engine);
-    });
-    json.finish()
+        });
 }
 
 /// `activities` are those of the user the detail is about, with their positions.
 pub(super) fn write_detail(
     context: &Context,
-    mut groups: Groups,
+    groups: &Groups,
     activities: Option<&[(u32, &Activity)]>,
 ) -> String {
     let engine = context.engine;
     let operations = groups.top_rows(engine, "duration", MAX_DETAIL_ROWS);
-    let mut shapes = groups.shapes();
+    let ranks = &groups.ranks();
+    let mut shapes = groups.shapes(ranks);
     let shape_count = shapes.len();
     shapes.truncate(MAX_DETAIL_ROWS);
 
@@ -96,7 +130,7 @@ pub(super) fn write_detail(
             json.key(&format!("{name}Count")).value(list.len());
             json.key(name).array(
                 list.into_iter().take(MAX_DETAIL_ROWS),
-                |json, (id, mut tally)| {
+                |json, (id, tally)| {
                     json.object(|json| {
                         json.key("name").value(label(id));
                         tally.write(json);
@@ -108,32 +142,38 @@ pub(super) fn write_detail(
     let mut json = Json::with_capacity(64 * 1024);
     json.object(|json| {
         json.key("summary")
-            .object(|json| groups.summary().write(json));
-        std::mem::take(&mut groups.hourly).write(json);
+            .object(|json| groups.summary(ranks).write(json));
+        groups.write_timeline(ranks, json);
         groups.bins.write(json);
         json.key("shapesCount").value(shape_count);
-        write_shapes(json, context, &mut shapes);
-        ranking(json, "plans", by_time(groups.by(|cell| cell.plan)), &|id| {
-            engine.plans.name(id).to_string()
-        });
+        write_shapes(json, context, &shapes);
+        ranking(
+            json,
+            "plans",
+            by_time(groups.by(ranks, |cell| cell.plan)),
+            &|id| engine.plans.name(id).to_string(),
+        );
         ranking(
             json,
             "collections",
-            by_time(groups.by(|cell| cell.namespace)),
+            by_time(groups.by(ranks, |cell| cell.namespace)),
             &|id| engine.namespaces.name(id).to_string(),
         );
         ranking(
             json,
             "clients",
-            by_time(groups.by(|cell| cell.host)),
+            by_time(groups.by(ranks, |cell| cell.host)),
             &|id| engine.hosts.name(id).to_string(),
         );
-        ranking(json, "users", by_time(groups.by(|cell| cell.user)), &|id| {
-            engine.users.name(id).to_string()
-        });
+        ranking(
+            json,
+            "users",
+            by_time(groups.by(ranks, |cell| cell.user)),
+            &|id| engine.users.name(id).to_string(),
+        );
         write_operations(json, context, &operations);
         if let Some(activities) = activities {
-            write_activity(json, engine, &groups, activities);
+            write_activity(json, engine, groups, activities);
         }
     });
     json.finish()
@@ -158,7 +198,7 @@ fn write_issues(json: &mut Json, issues: &IssueTotals) {
     });
 }
 
-fn write_shapes(json: &mut Json, context: &Context, shapes: &mut [ShapeTally]) {
+fn write_shapes(json: &mut Json, context: &Context, shapes: &[ShapeTally]) {
     let engine = context.engine;
     json.key("shapes").array(shapes, |json, shape| {
         let known = &engine.shapes[shape.group as usize].shape;
@@ -185,14 +225,14 @@ fn write_collections(
     json: &mut Json,
     context: &Context,
     shapes: &[ShapeTally],
-    collections: HashMap<u32, Tally>,
+    collections: Vec<(u32, Tally)>,
 ) {
     let mut shape_counts: HashMap<u32, u32> = HashMap::default();
     for shape in shapes {
         *shape_counts.entry(shape.namespace).or_default() += 1;
     }
     json.key("collections")
-        .array(by_time(collections), |json, (id, mut tally)| {
+        .array(by_time(collections), |json, (id, tally)| {
             json.object(|json| {
                 json.key("ns").value(context.engine.namespaces.name(id));
                 json.key("shapes").value(shape_counts[&id]);
@@ -205,7 +245,7 @@ fn write_indexes(
     json: &mut Json,
     context: &Context,
     shapes: &[ShapeTally],
-    indexes: HashMap<(u32, u32), Tally>,
+    indexes: Vec<((u32, u32), Tally)>,
 ) {
     let mut users: HashMap<(u32, u32), HashSet<(u8, u32)>> = HashMap::default();
     for shape in shapes {
@@ -219,7 +259,7 @@ fn write_indexes(
         }
     }
     json.key("indexes")
-        .array(by_time(indexes), |json, (key, mut tally)| {
+        .array(by_time(indexes), |json, (key, tally)| {
             json.object(|json| {
                 json.key("ns").value(context.engine.namespaces.name(key.0));
                 json.key("keys").value(context.indexes.name(key.1));
@@ -267,11 +307,14 @@ pub(super) fn write_operation(json: &mut Json, context: &Context, index: u32) {
     });
 }
 
-fn write_clients(json: &mut Json, engine: &Engine, mut clients: HashMap<u32, Tally>) {
+fn write_clients(json: &mut Json, engine: &Engine, mut clients: Vec<(u32, Tally)>) {
     // Clients that connected without a slow query are listed too.
-    for id in 0..engine.hosts.names.len() as u32 {
-        clients.entry(id).or_default();
-    }
+    let mut is_listed = vec![false; engine.hosts.names.len()];
+    clients
+        .iter()
+        .for_each(|&(id, _)| is_listed[id as usize] = true);
+    let others = (0..).zip(is_listed).filter(|&(_, is_listed)| !is_listed);
+    clients.extend(others.map(|(id, _)| (id, Tally::default())));
     let mut users: HashMap<u32, Vec<u32>> = HashMap::default();
     let mut drivers: HashMap<u32, Vec<u32>> = HashMap::default();
     for context in &engine.context_info {
@@ -291,9 +334,8 @@ fn write_clients(json: &mut Json, engine: &Engine, mut clients: HashMap<u32, Tal
     });
     let names = |map: &HashMap<u32, Vec<u32>>, id: u32| map.get(&id).cloned().unwrap_or_default();
     json.key("clientCount").value(list.len());
-    json.key("clients").array(
-        list.into_iter().take(MAX_CLIENTS),
-        |json, (id, mut tally)| {
+    json.key("clients")
+        .array(list.into_iter().take(MAX_CLIENTS), |json, (id, tally)| {
             let info = &engine.host_info[id as usize];
             json.object(|json| {
                 json.key("name").value(engine.hosts.name(id));
@@ -309,8 +351,7 @@ fn write_clients(json: &mut Json, engine: &Engine, mut clients: HashMap<u32, Tal
                     });
                 tally.write(json);
             });
-        },
-    );
+        });
 }
 
 /// In id order, because clients and users refer to drivers by position.
