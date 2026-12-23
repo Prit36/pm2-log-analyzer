@@ -35592,5 +35592,382 @@
         "jsHeapUsedAfterMB": 15.508766174316406
       }
     ]
+  },
+  {
+    "id": "2026-12-16T03:39:32.907Z",
+    "method": "browser-app",
+    "note": "baseline before endpoint-count pass",
+    "git": {
+      "commit": "35eae7b",
+      "dirty": true
+    },
+    "file": "C:\\Users\\My_Home\\Desktop\\projects\\pm2-logs\\pm2-log-analyzer\\test_data\\methaq-api&mongodb-07-09\\api-out.log.1",
+    "fileMB": 256.21713161468506,
+    "runs": 5,
+    "result": {
+      "matched": 907336,
+      "unmatched": 1712658,
+      "apiEndpoints": 842,
+      "cronJobs": 39,
+      "p95Ms": 2671.146484375
+    },
+    "summary": {
+      "parseWallSec": {
+        "avg": 0.21939999999999998,
+        "stddev": 0.014650597257449952,
+        "min": 0.206,
+        "max": 0.247
+      },
+      "uploadToReadySec": {
+        "avg": 0.27711414,
+        "stddev": 0.03202061185215548,
+        "min": 0.2547909,
+        "max": 0.3401087
+      },
+      "throughputMBps": {
+        "avg": 1172.6842506506032,
+        "stddev": 73.09590660693662,
+        "min": 1037.3163223266602,
+        "max": 1243.7724835664324
+      },
+      "browserRssPeakMB": {
+        "avg": 400.89765625,
+        "stddev": 1.7688531744422358,
+        "min": 397.98046875,
+        "max": 403.5546875
+      },
+      "workerWasmHeapMB": 56,
+      "jsHeapPeakMB": {
+        "avg": 8.246613311767579,
+        "stddev": 0.01661206456698675,
+        "min": 8.225990295410156,
+        "max": 8.26418685913086
+      },
+      "reaggAvgMs": {
+        "avg": 10.933333333333334,
+        "stddev": 0.3887301263230202,
+        "min": 10.333333333333334,
+        "max": 11.333333333333334
+      },
+      "stages": {
+        "wasmCompileMs": 0,
+        "shardPoolInitMs": 0,
+        "readMs": 357.0639999999665,
+        "copyIngestMs": 6.934000000264495,
+        "feedMs": 56.079999999795106,
+        "endShardMs": 10.080999999959023,
+        "metaWireMs": 0.5160000001080334,
+        "shardWallMaxMs": 426.99600000004284,
+        "mergeMetaMs": 0,
+        "shardCount": 4,
+        "workerWasmHeapMB": 56,
+        "paths": 167135,
+        "shardReaggMaxMs": 0,
+        "decodePartialsMs": 0,
+        "finishApiMs": 5.732999999960884,
+        "firstReaggMs": 5.749999999953434,
+        "totalParseMs": 188.8560000000056,
+        "kind": "parse"
+      },
+      "reaggStages": {
+        "shardReaggMaxMs": 3.188333333345751,
+        "decodePartialsMs": 0,
+        "finishApiMs": 2.0446666666772217,
+        "totalMs": 5.404666666702057,
+        "kind": "reagg"
+      }
+    },
+    "iterations": [
+      {
+        "run": 1,
+        "parseWallSec": 0.247,
+        "uploadToReadySec": 0.3401087,
+        "throughputMBps": 1037.3163223266602,
+        "reaggAvgMs": 11.333333333333334,
+        "reaggWallMs": [
+          15,
+          11,
+          8
+        ],
+        "stages": {
+          "kind": "parse",
+          "wasmCompileMs": 0,
+          "shardPoolInitMs": 0,
+          "readMs": 367.20999999996275,
+          "copyIngestMs": 7.040000001899898,
+          "feedMs": 57.739999999059364,
+          "endShardMs": 12.014999999897555,
+          "metaWireMs": 0.5850000001955777,
+          "shardWallMaxMs": 441.60500000067987,
+          "mergeMetaMs": 0,
+          "shardCount": 4,
+          "workerWasmHeapMB": 56,
+          "paths": 167135,
+          "shardReaggMaxMs": 0,
+          "decodePartialsMs": 0,
+          "finishApiMs": 6.534999999916181,
+          "firstReaggMs": 6.560000000055879,
+          "totalParseMs": 203.30000000004657
+        },
+        "reaggStages": [
+          {
+            "kind": "reagg",
+            "shardReaggMaxMs": 4.0200000000186265,
+            "decodePartialsMs": 0,
+            "finishApiMs": 2.4149999998044223,
+            "totalMs": 6.600000000093132
+          },
+          {
+            "kind": "reagg",
+            "shardReaggMaxMs": 3.8049999999348074,
+            "decodePartialsMs": 0,
+            "finishApiMs": 2.6550000000279397,
+            "totalMs": 6.600000000093132
+          },
+          {
+            "kind": "reagg",
+            "shardReaggMaxMs": 2.090000000083819,
+            "decodePartialsMs": 0,
+            "finishApiMs": 0.9649999998509884,
+            "totalMs": 3.159999999916181
+          }
+        ],
+        "browserRssPeakMB": 403.5546875,
+        "jsHeapPeakMB": 8.258460998535156,
+        "jsHeapUsedAfterMB": 6.6220855712890625
+      },
+      {
+        "run": 2,
+        "parseWallSec": 0.213,
+        "uploadToReadySec": 0.2605281,
+        "throughputMBps": 1202.897331524343,
+        "reaggAvgMs": 11.333333333333334,
+        "reaggWallMs": [
+          13,
+          11,
+          10
+        ],
+        "stages": {
+          "kind": "parse",
+          "wasmCompileMs": 0,
+          "shardPoolInitMs": 0,
+          "readMs": 347.8149999997113,
+          "copyIngestMs": 6.71999999997206,
+          "feedMs": 55.514999999897555,
+          "endShardMs": 13.739999999990687,
+          "metaWireMs": 0.5450000001583248,
+          "shardWallMaxMs": 420.1549999997951,
+          "mergeMetaMs": 0,
+          "shardCount": 4,
+          "workerWasmHeapMB": 56,
+          "paths": 167135,
+          "shardReaggMaxMs": 0,
+          "decodePartialsMs": 0,
+          "finishApiMs": 5.774999999906868,
+          "firstReaggMs": 5.784999999916181,
+          "totalParseMs": 185.6699999999255
+        },
+        "reaggStages": [
+          {
+            "kind": "reagg",
+            "shardReaggMaxMs": 3.6499999999068677,
+            "decodePartialsMs": 0,
+            "finishApiMs": 1.7600000000093132,
+            "totalMs": 5.659999999916181
+          },
+          {
+            "kind": "reagg",
+            "shardReaggMaxMs": 3.2399999999906868,
+            "decodePartialsMs": 0,
+            "finishApiMs": 3.1049999999813735,
+            "totalMs": 6.53000000002794
+          },
+          {
+            "kind": "reagg",
+            "shardReaggMaxMs": 2.005000000121072,
+            "decodePartialsMs": 0,
+            "finishApiMs": 1.1850000000558794,
+            "totalMs": 3.3799999998882413
+          }
+        ],
+        "browserRssPeakMB": 401.1015625,
+        "jsHeapPeakMB": 8.26418685913086,
+        "jsHeapUsedAfterMB": 6.635387420654297
+      },
+      {
+        "run": 3,
+        "parseWallSec": 0.206,
+        "uploadToReadySec": 0.2547909,
+        "throughputMBps": 1243.7724835664324,
+        "reaggAvgMs": 10.666666666666666,
+        "reaggWallMs": [
+          13,
+          11,
+          8
+        ],
+        "stages": {
+          "kind": "parse",
+          "wasmCompileMs": 0,
+          "shardPoolInitMs": 0,
+          "readMs": 336.214999999851,
+          "copyIngestMs": 7.045000000856817,
+          "feedMs": 58.029999998398125,
+          "endShardMs": 5.194999999832362,
+          "metaWireMs": 0.5549999999348074,
+          "shardWallMaxMs": 404.1299999994226,
+          "mergeMetaMs": 0,
+          "shardCount": 4,
+          "workerWasmHeapMB": 56,
+          "paths": 167135,
+          "shardReaggMaxMs": 0,
+          "decodePartialsMs": 0,
+          "finishApiMs": 5.364999999990687,
+          "firstReaggMs": 5.385000000009313,
+          "totalParseMs": 179.58500000019558
+        },
+        "reaggStages": [
+          {
+            "kind": "reagg",
+            "shardReaggMaxMs": 3.800000000046566,
+            "decodePartialsMs": 0,
+            "finishApiMs": 2.125,
+            "totalMs": 6.080000000074506
+          },
+          {
+            "kind": "reagg",
+            "shardReaggMaxMs": 3.6500000001396984,
+            "decodePartialsMs": 0,
+            "finishApiMs": 2.7700000000186265,
+            "totalMs": 6.600000000093132
+          },
+          {
+            "kind": "reagg",
+            "shardReaggMaxMs": 2.3100000000558794,
+            "decodePartialsMs": 0,
+            "finishApiMs": 1.1600000001490116,
+            "totalMs": 3.580000000074506
+          }
+        ],
+        "browserRssPeakMB": 397.98046875,
+        "jsHeapPeakMB": 8.257488250732422,
+        "jsHeapUsedAfterMB": 6.611072540283203
+      },
+      {
+        "run": 4,
+        "parseWallSec": 0.221,
+        "uploadToReadySec": 0.2719566000000001,
+        "throughputMBps": 1159.3535367180318,
+        "reaggAvgMs": 10.333333333333334,
+        "reaggWallMs": [
+          11,
+          10,
+          10
+        ],
+        "stages": {
+          "kind": "parse",
+          "wasmCompileMs": 0,
+          "shardPoolInitMs": 0,
+          "readMs": 361.9000000001397,
+          "copyIngestMs": 7.0399999988731,
+          "feedMs": 54.59500000113621,
+          "endShardMs": 12.75,
+          "metaWireMs": 0.4150000000372529,
+          "shardWallMaxMs": 432.9849999996368,
+          "mergeMetaMs": 0,
+          "shardCount": 4,
+          "workerWasmHeapMB": 56,
+          "paths": 167135,
+          "shardReaggMaxMs": 0,
+          "decodePartialsMs": 0,
+          "finishApiMs": 5.505000000121072,
+          "firstReaggMs": 5.519999999785796,
+          "totalParseMs": 194.49499999987893
+        },
+        "reaggStages": [
+          {
+            "kind": "reagg",
+            "shardReaggMaxMs": 3.7399999999906868,
+            "decodePartialsMs": 0,
+            "finishApiMs": 2.2149999998509884,
+            "totalMs": 6.120000000111759
+          },
+          {
+            "kind": "reagg",
+            "shardReaggMaxMs": 3.5899999998509884,
+            "decodePartialsMs": 0,
+            "finishApiMs": 3.175000000046566,
+            "totalMs": 7.054999999934807
+          },
+          {
+            "kind": "reagg",
+            "shardReaggMaxMs": 2.0700000000651926,
+            "decodePartialsMs": 0,
+            "finishApiMs": 1.2800000000279397,
+            "totalMs": 3.4850000001024455
+          }
+        ],
+        "browserRssPeakMB": 400.80078125,
+        "jsHeapPeakMB": 8.226940155029297,
+        "jsHeapUsedAfterMB": 6.652446746826172
+      },
+      {
+        "run": 5,
+        "parseWallSec": 0.21,
+        "uploadToReadySec": 0.2581863999999999,
+        "throughputMBps": 1220.081579117548,
+        "reaggAvgMs": 11,
+        "reaggWallMs": [
+          13,
+          10,
+          10
+        ],
+        "stages": {
+          "kind": "parse",
+          "wasmCompileMs": 0,
+          "shardPoolInitMs": 0,
+          "readMs": 372.18000000016764,
+          "copyIngestMs": 6.824999999720603,
+          "feedMs": 54.52000000048429,
+          "endShardMs": 6.705000000074506,
+          "metaWireMs": 0.4800000002142042,
+          "shardWallMaxMs": 436.10500000067987,
+          "mergeMetaMs": 0,
+          "shardCount": 4,
+          "workerWasmHeapMB": 56,
+          "paths": 167135,
+          "shardReaggMaxMs": 0,
+          "decodePartialsMs": 0,
+          "finishApiMs": 5.484999999869615,
+          "firstReaggMs": 5.5,
+          "totalParseMs": 181.22999999998137
+        },
+        "reaggStages": [
+          {
+            "kind": "reagg",
+            "shardReaggMaxMs": 3.619999999878928,
+            "decodePartialsMs": 0,
+            "finishApiMs": 2.0300000000279397,
+            "totalMs": 5.870000000111759
+          },
+          {
+            "kind": "reagg",
+            "shardReaggMaxMs": 3.9050000000279397,
+            "decodePartialsMs": 0,
+            "finishApiMs": 2.430000000167638,
+            "totalMs": 6.455000000074506
+          },
+          {
+            "kind": "reagg",
+            "shardReaggMaxMs": 2.330000000074506,
+            "decodePartialsMs": 0,
+            "finishApiMs": 1.4000000001396984,
+            "totalMs": 3.8950000000186265
+          }
+        ],
+        "browserRssPeakMB": 401.05078125,
+        "jsHeapPeakMB": 8.225990295410156,
+        "jsHeapUsedAfterMB": 6.635047912597656
+      }
+    ]
   }
 ]
