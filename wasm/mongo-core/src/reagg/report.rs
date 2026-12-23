@@ -3,14 +3,14 @@
 use super::filter::{ISSUES, IssueTotals, Selection, issues_of};
 use super::tally::Tally;
 use super::users::{write_activity, write_users};
-use super::write::Json;
 use super::{
     Context, Groups, MAX_DETAIL_ROWS, MAX_OPERATIONS, ShapeTally, missing_indexes, shape_id,
     suggestions,
 };
 use crate::fingerprint::{MongoOp, create_index_command};
 use crate::store::{Activity, Engine, MAX_EVENT_DETAILS, NONE};
-use hashbrown::{HashMap, HashSet};
+use json_core::Json;
+use simd_core::{HashMap, HashSet};
 
 /// Clients listed in a report, busiest first.
 const MAX_CLIENTS: usize = 300;
@@ -38,7 +38,7 @@ pub(super) fn write_report(
 
     let mut json = Json::with_capacity(512 * 1024);
     json.object(|json| {
-        json.key("totalLines").number(engine.total_lines);
+        json.key("totalLines").value(engine.total_lines);
         json.key("summary")
             .object(|json| groups.summary().write(json));
         write_issues(json, issues);
@@ -47,18 +47,18 @@ pub(super) fn write_report(
                 let collection = collection_of(engine.namespaces.name(suggestion.namespace));
                 json.object(|json| {
                     json.key("ns")
-                        .string(engine.namespaces.name(suggestion.namespace));
-                    json.key("keys").string(&suggestion.pattern);
+                        .value(engine.namespaces.name(suggestion.namespace));
+                    json.key("keys").value(&suggestion.pattern);
                     json.key("command")
-                        .string(&create_index_command(collection, &suggestion.pattern));
+                        .value(create_index_command(collection, &suggestion.pattern));
                     json.key("plan")
-                        .string(engine.plans.name(suggestion.current_plan));
-                    json.key("count").number(suggestion.tally.count);
-                    json.key("totalMs").number(suggestion.tally.total_ms);
-                    json.key("docs").number(suggestion.tally.docs);
-                    json.key("returned").number(suggestion.tally.returned);
+                        .value(engine.plans.name(suggestion.current_plan));
+                    json.key("count").value(suggestion.tally.count);
+                    json.key("totalMs").value(suggestion.tally.total_ms);
+                    json.key("docs").value(suggestion.tally.docs);
+                    json.key("returned").value(suggestion.tally.returned);
                     json.key("shapes").array(&suggestion.shapes, |json, id| {
-                        json.string(id);
+                        json.value(id);
                     });
                 });
             });
@@ -93,12 +93,12 @@ pub(super) fn write_detail(
 
     let ranking =
         |json: &mut Json, name: &str, list: Vec<(u32, Tally)>, label: &dyn Fn(u32) -> String| {
-            json.key(&format!("{name}Count")).number(list.len());
+            json.key(&format!("{name}Count")).value(list.len());
             json.key(name).array(
                 list.into_iter().take(MAX_DETAIL_ROWS),
                 |json, (id, mut tally)| {
                     json.object(|json| {
-                        json.key("name").string(&label(id));
+                        json.key("name").value(label(id));
                         tally.write(json);
                     });
                 },
@@ -111,7 +111,7 @@ pub(super) fn write_detail(
             .object(|json| groups.summary().write(json));
         std::mem::take(&mut groups.hourly).write(json);
         groups.bins.write(json);
-        json.key("shapesCount").number(shape_count);
+        json.key("shapesCount").value(shape_count);
         write_shapes(json, context, &mut shapes);
         ranking(json, "plans", by_time(groups.by(|cell| cell.plan)), &|id| {
             engine.plans.name(id).to_string()
@@ -151,8 +151,8 @@ fn write_issues(json: &mut Json, issues: &IssueTotals) {
     json.key("issues").object(|json| {
         for (name, (count, total_ms)) in named {
             json.key(name).object(|json| {
-                json.key("count").number(count);
-                json.key("totalMs").number(total_ms);
+                json.key("count").value(count);
+                json.key("totalMs").value(total_ms);
             });
         }
     });
@@ -164,18 +164,17 @@ fn write_shapes(json: &mut Json, context: &Context, shapes: &mut [ShapeTally]) {
         let known = &engine.shapes[shape.group as usize].shape;
         let collection = collection_of(engine.namespaces.name(shape.namespace));
         json.object(|json| {
-            json.key("id").string(&shape.id());
+            json.key("id").value(shape.id());
             json.key("ns")
-                .string(engine.namespaces.name(shape.namespace));
-            json.key("op").string(MongoOp::from_u8(shape.op).as_str());
-            json.key("text").string(&known.text);
-            json.key("regex").string(&known.regex);
-            json.key("plan")
-                .string(engine.plans.name(shape.main_plan()));
-            json.key("planCount").number(shape.plans.len());
+                .value(engine.namespaces.name(shape.namespace));
+            json.key("op").value(MongoOp::from_u8(shape.op).as_str());
+            json.key("text").value(&known.text);
+            json.key("regex").value(&known.regex);
+            json.key("plan").value(engine.plans.name(shape.main_plan()));
+            json.key("planCount").value(shape.plans.len());
             json.key("indexCommands")
                 .array(missing_indexes(context, shape), |json, pattern| {
-                    json.string(&create_index_command(collection, pattern));
+                    json.value(create_index_command(collection, pattern));
                 });
             shape.tally.write(json);
         });
@@ -188,15 +187,15 @@ fn write_collections(
     shapes: &[ShapeTally],
     collections: HashMap<u32, Tally>,
 ) {
-    let mut shape_counts: HashMap<u32, u32> = HashMap::new();
+    let mut shape_counts: HashMap<u32, u32> = HashMap::default();
     for shape in shapes {
         *shape_counts.entry(shape.namespace).or_default() += 1;
     }
     json.key("collections")
         .array(by_time(collections), |json, (id, mut tally)| {
             json.object(|json| {
-                json.key("ns").string(context.engine.namespaces.name(id));
-                json.key("shapes").number(shape_counts[&id]);
+                json.key("ns").value(context.engine.namespaces.name(id));
+                json.key("shapes").value(shape_counts[&id]);
                 tally.write(json);
             });
         });
@@ -208,7 +207,7 @@ fn write_indexes(
     shapes: &[ShapeTally],
     indexes: HashMap<(u32, u32), Tally>,
 ) {
-    let mut users: HashMap<(u32, u32), HashSet<(u8, u32)>> = HashMap::new();
+    let mut users: HashMap<(u32, u32), HashSet<(u8, u32)>> = HashMap::default();
     for shape in shapes {
         for &(plan, ..) in &shape.plans {
             for &index in &context.plan_indexes[plan as usize] {
@@ -222,9 +221,9 @@ fn write_indexes(
     json.key("indexes")
         .array(by_time(indexes), |json, (key, mut tally)| {
             json.object(|json| {
-                json.key("ns").string(context.engine.namespaces.name(key.0));
-                json.key("keys").string(context.indexes.name(key.1));
-                json.key("shapes").number(users[&key].len());
+                json.key("ns").value(context.engine.namespaces.name(key.0));
+                json.key("keys").value(context.indexes.name(key.1));
+                json.key("shapes").value(users[&key].len());
                 tally.write(json);
             });
         });
@@ -242,31 +241,28 @@ pub(super) fn write_operation(json: &mut Json, context: &Context, index: u32) {
     let row = &engine.rows[index as usize];
     let issues = issues_of(engine, row);
     json.object(|json| {
-        json.key("row").number(index);
-        json.key("at").number(row.time_ms);
-        json.key("ns").string(engine.namespaces.name(row.namespace));
-        json.key("op").string(row.op.as_str());
-        json.key("shape").string(&shape_id(
-            row.namespace,
-            row.op as u8,
-            context.group_of(row),
-        ));
-        json.key("plan").string(engine.plans.name(row.plan));
-        json.key("client").string(engine.hosts.name(row.host));
+        json.key("row").value(index);
+        json.key("at").value(row.time_ms);
+        json.key("ns").value(engine.namespaces.name(row.namespace));
+        json.key("op").value(row.op.as_str());
+        json.key("shape")
+            .value(shape_id(row.namespace, row.op as u8, context.group_of(row)));
+        json.key("plan").value(engine.plans.name(row.plan));
+        json.key("client").value(engine.hosts.name(row.host));
         json.key("user")
-            .string(engine.users.name(engine.user_of(row)));
-        json.key("durationMs").number(row.duration_ms);
-        json.key("planningMs").number(row.planning_ms);
-        json.key("readMs").number(row.read_ms);
-        json.key("readKb").number(row.read_kb);
-        json.key("cpuMs").number(row.cpu_ms);
-        json.key("docs").number(row.docs);
-        json.key("keysRead").number(row.keys);
-        json.key("returned").number(row.returned);
-        json.key("responseBytes").number(row.response_bytes);
+            .value(engine.users.name(engine.user_of(row)));
+        json.key("durationMs").value(row.duration_ms);
+        json.key("planningMs").value(row.planning_ms);
+        json.key("readMs").value(row.read_ms);
+        json.key("readKb").value(row.read_kb);
+        json.key("cpuMs").value(row.cpu_ms);
+        json.key("docs").value(row.docs);
+        json.key("keysRead").value(row.keys);
+        json.key("returned").value(row.returned);
+        json.key("responseBytes").value(row.response_bytes);
         let found = (0..ISSUES.len()).filter(|index| issues & (1 << index) != 0);
         json.key("issues").array(found, |json, index| {
-            json.string(ISSUES[index]);
+            json.value(ISSUES[index]);
         });
     });
 }
@@ -276,8 +272,8 @@ fn write_clients(json: &mut Json, engine: &Engine, mut clients: HashMap<u32, Tal
     for id in 0..engine.hosts.names.len() as u32 {
         clients.entry(id).or_default();
     }
-    let mut users: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut drivers: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut users: HashMap<u32, Vec<u32>> = HashMap::default();
+    let mut drivers: HashMap<u32, Vec<u32>> = HashMap::default();
     for context in &engine.context_info {
         for (map, id) in [(&mut users, context.user), (&mut drivers, context.driver)] {
             if id != NONE && context.host != NONE {
@@ -294,22 +290,22 @@ fn write_clients(json: &mut Json, engine: &Engine, mut clients: HashMap<u32, Tal
         std::cmp::Reverse((tally.total_ms, opened))
     });
     let names = |map: &HashMap<u32, Vec<u32>>, id: u32| map.get(&id).cloned().unwrap_or_default();
-    json.key("clientCount").number(list.len());
+    json.key("clientCount").value(list.len());
     json.key("clients").array(
         list.into_iter().take(MAX_CLIENTS),
         |json, (id, mut tally)| {
             let info = &engine.host_info[id as usize];
             json.object(|json| {
-                json.key("name").string(engine.hosts.name(id));
-                json.key("opened").number(info.opened);
-                json.key("logins").number(info.logins);
-                json.key("failedLogins").number(info.failed_logins);
+                json.key("name").value(engine.hosts.name(id));
+                json.key("opened").value(info.opened);
+                json.key("logins").value(info.logins);
+                json.key("failedLogins").value(info.failed_logins);
                 json.key("users").array(names(&users, id), |json, user| {
-                    json.string(engine.users.name(user));
+                    json.value(engine.users.name(user));
                 });
                 json.key("drivers")
                     .array(names(&drivers, id), |json, driver| {
-                        json.number(driver);
+                        json.value(driver);
                     });
                 tally.write(json);
             });
@@ -329,12 +325,12 @@ fn write_drivers(json: &mut Json, engine: &Engine) {
         engine.drivers.iter().zip(connections),
         |json, (driver, count)| {
             json.object(|json| {
-                json.key("name").string(&driver.name);
-                json.key("version").string(&driver.version);
-                json.key("platform").string(&driver.platform);
-                json.key("os").string(&driver.os);
-                json.key("app").string(&driver.app);
-                json.key("connections").number(count);
+                json.key("name").value(&driver.name);
+                json.key("version").value(&driver.version);
+                json.key("platform").value(&driver.platform);
+                json.key("os").value(&driver.os);
+                json.key("app").value(&driver.app);
+                json.key("connections").value(count);
             });
         },
     );
@@ -360,23 +356,23 @@ fn write_connections(json: &mut Json, engine: &Engine) {
         .map(|host| u64::from(host.failed_logins))
         .sum();
     json.key("connections").object(|json| {
-        json.key("opened").number(total(|bucket| bucket.opened));
-        json.key("closed").number(total(|bucket| bucket.closed));
-        json.key("peak").number(
+        json.key("opened").value(total(|bucket| bucket.opened));
+        json.key("closed").value(total(|bucket| bucket.closed));
+        json.key("peak").value(
             hours
                 .iter()
                 .map(|(_, bucket)| bucket.peak)
                 .max()
                 .unwrap_or(0),
         );
-        json.key("logins").number(logins);
-        json.key("failedLogins").number(failed);
+        json.key("logins").value(logins);
+        json.key("failedLogins").value(failed);
         json.key("hourly").array(&hours, |json, (hour, bucket)| {
             json.object(|json| {
-                json.key("t").number(*hour * 3_600_000);
-                json.key("opened").number(bucket.opened);
-                json.key("closed").number(bucket.closed);
-                json.key("peak").number(bucket.peak);
+                json.key("t").value(*hour * 3_600_000);
+                json.key("opened").value(bucket.opened);
+                json.key("closed").value(bucket.closed);
+                json.key("peak").value(bucket.peak);
             });
         });
     });
@@ -414,7 +410,7 @@ fn write_events(json: &mut Json, engine: &Engine) {
                 .iter()
                 .map(|(text, &count)| (&text[..], count)),
         );
-        let mut users: HashMap<u32, u32> = HashMap::new();
+        let mut users: HashMap<u32, u32> = HashMap::default();
         for (&context, count) in &event.contexts {
             *users
                 .entry(engine.context_info[context as usize].user)
@@ -426,38 +422,38 @@ fn write_events(json: &mut Json, engine: &Engine) {
                 .map(|(user, count)| (engine.users.name(user), count)),
         );
         json.object(|json| {
-            json.key("index").number(index);
+            json.key("index").value(index);
             json.key("severity")
-                .string(std::str::from_utf8(&[event.severity]).unwrap_or("I"));
-            json.key("id").number(event.id);
-            json.key("component").string(&event.component);
-            json.key("message").string(&event.message);
-            json.key("code").string(&event.code);
-            json.key("count").number(event.count);
-            json.key("firstAt").number(event.first_ms);
-            json.key("lastAt").number(event.last_ms);
+                .value(std::str::from_utf8(&[event.severity]).unwrap_or("I"));
+            json.key("id").value(event.id);
+            json.key("component").value(&event.component);
+            json.key("message").value(&event.message);
+            json.key("code").value(&event.code);
+            json.key("count").value(event.count);
+            json.key("firstAt").value(event.first_ms);
+            json.key("lastAt").value(event.last_ms);
             json.key("hourly").array(hours, |json, (hour, count)| {
                 json.object(|json| {
-                    json.key("t").number(hour * 3_600_000);
-                    json.key("count").number(count);
+                    json.key("t").value(hour * 3_600_000);
+                    json.key("count").value(count);
                 });
             });
-            json.key("detailCount").number(details.len());
+            json.key("detailCount").value(details.len());
             json.key("detailsCut")
-                .number(details.len() >= MAX_EVENT_DETAILS);
+                .value(details.len() >= MAX_EVENT_DETAILS);
             json.key("details").array(
                 details.into_iter().take(LISTED_EVENT_DETAILS),
                 |json, (text, count)| {
                     json.object(|json| {
-                        json.key("text").string(text);
-                        json.key("count").number(count);
+                        json.key("text").value(text);
+                        json.key("count").value(count);
                     });
                 },
             );
             json.key("users").array(users, |json, (user, count)| {
                 json.object(|json| {
-                    json.key("name").string(user);
-                    json.key("count").number(count);
+                    json.key("name").value(user);
+                    json.key("count").value(count);
                 });
             });
         });
@@ -485,17 +481,17 @@ fn write_options(json: &mut Json, engine: &Engine) {
     ops.sort_by_key(|&(count, _)| std::cmp::Reverse(count));
     json.key("options").object(|json| {
         json.key("operations").array(ops, |json, (_, op)| {
-            json.string(op.as_str());
+            json.value(op.as_str());
         });
         json.key("collections").array(collections, |json, name| {
-            json.string(name);
+            json.value(name);
         });
         json.key("users").array(users, |json, name| {
-            json.string(name);
+            json.value(name);
         });
         // Start of each day in epoch ms.
         json.key("days").array(days, |json, day| {
-            json.number(day * 86_400_000);
+            json.value(day * 86_400_000);
         });
     });
 }

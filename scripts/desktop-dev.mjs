@@ -45,15 +45,9 @@ async function rebuild() {
 }
 
 let timer;
-for (const dir of [
-  "desktop/src",
-  "wasm/pm2-core/src",
-  "wasm/mongo-core/src",
-  "wasm/nginx-core/src",
-  "wasm/simd-core/src",
-  "wasm/inflate-core/src",
-]) {
-  watch(dir, { recursive: true }, () => {
+for (const dir of ["desktop/src", "wasm"]) {
+  watch(dir, { recursive: true }, (_event, name) => {
+    if (!name?.endsWith(".rs") || name.includes("target")) return;
     clearTimeout(timer);
     timer = setTimeout(rebuild, 200);
   });

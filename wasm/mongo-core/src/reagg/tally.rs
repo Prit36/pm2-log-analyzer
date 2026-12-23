@@ -1,10 +1,10 @@
 //! Totals over a set of slow queries.
 
 use super::filter::mostly_planning;
-use super::write::{Json, percentiles};
 use crate::parse::flag;
 use crate::store::Row;
-use hashbrown::HashMap;
+use json_core::Json;
+use simd_core::HashMap;
 
 /// Upper bounds (ms, exclusive) of the duration histogram bins; a copy of
 /// `pm2_core::LATENCY_BIN_EDGES_MS` so every dashboard bins latency the same way
@@ -24,7 +24,7 @@ impl DurationBins {
 
     pub fn write(&self, json: &mut Json) {
         json.key("durationBins").array(self.0, |json, count| {
-            json.number(count);
+            json.value(count);
         });
     }
 }
@@ -121,29 +121,29 @@ impl Tally {
     /// Writes the totals as members of the object being written.
     pub fn write(&mut self, json: &mut Json) {
         let [p50, p95, p99] = percentiles(&mut self.durations, [50.0, 95.0, 99.0]);
-        json.key("count").number(self.count);
-        json.key("totalMs").number(self.total_ms);
-        json.key("minMs").number(self.min_ms);
-        json.key("p50Ms").number(p50);
-        json.key("p95Ms").number(p95);
-        json.key("p99Ms").number(p99);
-        json.key("maxMs").number(self.max_ms);
-        json.key("docs").number(self.docs);
-        json.key("keysRead").number(self.keys);
-        json.key("returned").number(self.returned);
-        json.key("responseBytes").number(self.response_bytes);
-        json.key("planningMs").number(self.planning_ms);
-        json.key("readMs").number(self.read_ms);
-        json.key("readKb").number(self.read_kb);
-        json.key("cpuMs").number(self.cpu_ms);
-        json.key("collscans").number(self.collscans);
-        json.key("sorts").number(self.sorts);
-        json.key("slowPlans").number(self.slow_plans);
-        json.key("disk").number(self.disk);
-        json.key("replanned").number(self.replanned);
-        json.key("failed").number(self.failed);
-        json.key("firstAt").number(self.first_at);
-        json.key("lastAt").number(self.last_at);
+        json.key("count").value(self.count);
+        json.key("totalMs").value(self.total_ms);
+        json.key("minMs").value(self.min_ms);
+        json.key("p50Ms").value(p50);
+        json.key("p95Ms").value(p95);
+        json.key("p99Ms").value(p99);
+        json.key("maxMs").value(self.max_ms);
+        json.key("docs").value(self.docs);
+        json.key("keysRead").value(self.keys);
+        json.key("returned").value(self.returned);
+        json.key("responseBytes").value(self.response_bytes);
+        json.key("planningMs").value(self.planning_ms);
+        json.key("readMs").value(self.read_ms);
+        json.key("readKb").value(self.read_kb);
+        json.key("cpuMs").value(self.cpu_ms);
+        json.key("collscans").value(self.collscans);
+        json.key("sorts").value(self.sorts);
+        json.key("slowPlans").value(self.slow_plans);
+        json.key("disk").value(self.disk);
+        json.key("replanned").value(self.replanned);
+        json.key("failed").value(self.failed);
+        json.key("firstAt").value(self.first_at);
+        json.key("lastAt").value(self.last_at);
     }
 }
 
@@ -159,13 +159,13 @@ impl Bucket {
         let count = self.durations.len();
         let [p50, p95, max] = percentiles(&mut self.durations, [50.0, 95.0, 100.0]);
         json.object(|json| {
-            json.key("t").number(start_ms);
-            json.key("count").number(count);
-            json.key("collscans").number(self.collscans);
-            json.key("totalMs").number(self.total_ms);
-            json.key("p50Ms").number(p50);
-            json.key("p95Ms").number(p95);
-            json.key("maxMs").number(max);
+            json.key("t").value(start_ms);
+            json.key("count").value(count);
+            json.key("collscans").value(self.collscans);
+            json.key("totalMs").value(self.total_ms);
+            json.key("p50Ms").value(p50);
+            json.key("p95Ms").value(p95);
+            json.key("maxMs").value(max);
         });
     }
 }
@@ -206,4 +206,24 @@ impl Timeline {
             });
         }
     }
+}
+
+/// Nearest-rank percentiles in ascending order of `percents`, without a full sort.
+fn percentiles<const N: usize>(values: &mut [u32], percents: [f64; N]) -> [u32; N] {
+    let mut result = [0; N];
+    if values.is_empty() {
+        return result;
+    }
+    let ranks = percents
+        .map(|percent| ((values.len() as f64 * percent / 100.0).ceil() as usize).saturating_sub(1));
+    let mut end = values.len();
+    for index in (0..N).rev() {
+        if index + 1 < N && ranks[index] == ranks[index + 1] {
+            result[index] = result[index + 1];
+            continue;
+        }
+        result[index] = *values[..end].select_nth_unstable(ranks[index]).1;
+        end = ranks[index];
+    }
+    result
 }

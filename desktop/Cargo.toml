@@ -13,47 +13,16 @@ rust-version = "1.93"
 [lib]
 name = "app_lib"
 
-[build-dependencies]
-cc = "1"
-libdeflater = "1.27.1"
-
 [dependencies]
-serde_json = "1.0"
-serde = { version = "1.0", features = ["derive"] }
-webview2-com = "0.39.1"
-windows = { version = "0.62", features = [
-  "Win32_Graphics_Dwm",
-  "Win32_Graphics_Gdi",
-  "Win32_System_Com",
-  "Win32_System_LibraryLoader",
-  "Win32_System_Registry",
-  "Win32_UI_HiDpi",
-  "Win32_UI_Shell_Common",
-  "Win32_UI_WindowsAndMessaging",
-] }
 pm2-core = { path = "../wasm/pm2-core" }
 mongo-core = { path = "../wasm/mongo-core" }
 nginx-core = { path = "../wasm/nginx-core" }
+archive-core = { path = "../wasm/archive-core" }
 inflate-core = { path = "../wasm/inflate-core" }
-memmap2 = "0.9"
-rayon = "1.12"
-hashbrown = { version = "0.17", default-features = false, features = [
-  "default-hasher",
-  "inline-more",
-] }
-memchr = "2.8"
-libdeflater = "1.27.1"
-crc32fast = "1.5"
-sevenz-rust2 = { version = "0.28.0", default-features = false, features = [
-  "bzip2",
-  "ppmd",
-  "deflate",
-] }
+json-core = { path = "../wasm/json-core" }
+pool-core = { path = "../wasm/pool-core" }
+simd-core = { path = "../wasm/simd-core" }
 unrar-rs = { path = "../wasm/vendor/unrar-rs" }
-tar = { version = "0.4.46", default-features = false }
-pbz2 = { version = "0.2.0", default-features = false, features = ["simd"] }
-liblzma = { version = "0.4.9", default-features = false, features = ["static", "parallel"] }
-flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 
 [profile.release]
 opt-level = 3

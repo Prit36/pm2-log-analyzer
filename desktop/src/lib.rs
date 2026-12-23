@@ -1,25 +1,28 @@
 mod archive;
+mod blocks;
 mod chunk_logs;
 mod cron;
 mod classifier;
 mod content;
 mod extended_archive;
 mod archive_stream;
+mod file_map;
 mod finalize;
 mod payload;
 mod par_inflate;
 mod nginx;
 mod raw_log;
 mod shell;
+mod win32;
 
 use classifier::LogCategory;
 use content::{ArchiveFile, Checksum, ContentClaims, FileStamp, LoadedContent, LogContent};
-use hashbrown::HashSet;
-use memmap2::MmapOptions;
+use file_map::FileMap;
+use json_core::{from_json, to_json};
 use raw_log::{LogBytes, RawLog};
-use rayon::prelude::*;
 use shell::AppHandle;
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -33,7 +36,7 @@ const MAX_ARCHIVE_DEPTH: usize = 8;
 /// bounded chunk parsers, so several big entries never sit fully inflated at once.
 const STREAM_ENTRY_MIN_BYTES: usize = 32 * 1024 * 1024;
 
-#[derive(serde::Serialize, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub struct ProgressPayload {
     pub stage: String,
     pub processed: usize,
@@ -41,33 +44,34 @@ pub struct ProgressPayload {
     pub percent: u32,
 }
 
-#[derive(serde::Deserialize, Clone, Debug, Default)]
+to_json!(snake_case ProgressPayload { stage, processed, total, percent });
+
+#[derive(Clone, Debug, Default)]
 pub struct Pm2ParseOptions {
-    #[serde(rename = "normalizeMode")]
     pub normalize_mode: Option<String>,
-    #[serde(rename = "statusFamily")]
     pub status_family: Option<String>,
-    #[serde(rename = "minMs")]
     pub min_ms: Option<f32>,
-    #[serde(rename = "dateFilter")]
     pub date_filter: Option<String>,
-    #[serde(rename = "cronQuery")]
     pub cron_query: Option<String>,
-    #[serde(rename = "cronMinMs")]
     pub cron_min_ms: Option<f32>,
-    #[serde(rename = "cronShowFailedOnly")]
     pub cron_show_failed_only: Option<bool>,
 }
 
+from_json!(Pm2ParseOptions {
+    normalize_mode, status_family, min_ms, date_filter, cron_query, cron_min_ms,
+    cron_show_failed_only,
+});
+
 /// A large result payload the webview fetches over the loopback server.
-#[derive(serde::Serialize, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub struct PayloadRef {
     pub url: String,
     pub bytes: usize,
     /// Not part of the IPC payload; lets tests read the bytes back.
-    #[serde(skip)]
     pub id: u64,
 }
+
+to_json!(snake_case PayloadRef { url, bytes } skipped { id });
 
 /// The loopback payload server, started once when the app boots.
 static PAYLOAD_SERVER: std::sync::OnceLock<std::sync::Arc<payload::PayloadServer>> =
@@ -85,7 +89,7 @@ fn ensure_payload_server() -> &'static std::sync::Arc<payload::PayloadServer> {
     PAYLOAD_SERVER.get_or_init(payload::PayloadServer::start)
 }
 
-#[derive(serde::Serialize, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub struct Pm2ParseResult {
     /// Loopback URL the webview fetches the ready-to-render JSON from
     pub payload: Option<PayloadRef>,
@@ -96,23 +100,30 @@ pub struct Pm2ParseResult {
     pub parse_wall_ms: u64,
 }
 
-#[derive(serde::Serialize, Clone, Debug)]
+to_json!(snake_case Pm2ParseResult {
+    payload, hit_count, unmatched_count, methods_mask, shard_count, parse_wall_ms,
+});
+
+#[derive(Clone, Debug)]
 pub struct Pm2ReaggResult {
     pub payload: Option<PayloadRef>,
     pub reagg_wall_ms: u64,
 }
 
-#[derive(serde::Serialize, Clone, Debug)]
+to_json!(snake_case Pm2ReaggResult { payload, reagg_wall_ms });
+
+#[derive(Clone, Debug)]
 pub struct MongoReaggResult {
     pub payload: Option<PayloadRef>,
     pub reagg_wall_ms: u64,
 }
 
-#[derive(serde::Deserialize, Clone, Debug, Default)]
+to_json!(snake_case MongoReaggResult { payload, reagg_wall_ms });
+
+#[derive(Clone, Debug, Default)]
 pub struct MongoFilterOptions {
     pub operation: String,
     pub issue: String,
-    #[serde(rename = "minDurationMs")]
     pub min_duration_ms: u32,
     pub collection: String,
     pub search: String,
@@ -122,9 +133,12 @@ pub struct MongoFilterOptions {
     pub order: String,
 }
 
+from_json!(MongoFilterOptions {
+    operation, issue, min_duration_ms, collection, search, user, client, date, order,
+});
+
 /// Which page of a user's activity to list.
-#[derive(serde::Deserialize, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug)]
 struct MongoLogQuery {
     name: String,
     kind: String,
@@ -133,7 +147,9 @@ struct MongoLogQuery {
     limit: u32,
 }
 
-#[derive(serde::Serialize, Clone, Debug)]
+from_json!(MongoLogQuery { name, kind, oldest_first, offset, limit });
+
+#[derive(Clone, Debug)]
 pub struct MongoParseResult {
     pub payload: Option<PayloadRef>,
     pub parse_wall_ms: u64,
@@ -141,7 +157,9 @@ pub struct MongoParseResult {
     pub total_lines: u32,
 }
 
-#[derive(serde::Serialize, Clone, Debug)]
+to_json!(snake_case MongoParseResult { payload, parse_wall_ms, slow_query_count, total_lines });
+
+#[derive(Clone, Debug)]
 pub struct NativeFileInfo {
     pub name: String,
     pub path: String,
@@ -149,7 +167,9 @@ pub struct NativeFileInfo {
     pub category: String,
 }
 
-#[derive(serde::Serialize, Clone, Debug)]
+to_json!(snake_case NativeFileInfo { name, path, size, category });
+
+#[derive(Clone, Debug)]
 pub struct NativeIngestResult {
     pub pm2: Option<Pm2ParseResult>,
     pub mongo: Option<MongoParseResult>,
@@ -160,6 +180,10 @@ pub struct NativeIngestResult {
     pub total_bytes: u64,
     pub parse_wall_ms: u64,
 }
+
+to_json!(snake_case NativeIngestResult {
+    pm2, mongo, nginx, files, unread, total_bytes, parse_wall_ms,
+});
 
 /// Engine data with the identity of every log in it, so an append skips their copies.
 #[derive(Default)]
@@ -455,18 +479,13 @@ fn expand_log_sources(
     let total_paths = file_paths.len();
     let progress_count = AtomicUsize::new(0);
 
-    let candidate_items: Vec<Vec<LogSourceItem>> = file_paths
-        .into_par_iter()
-        .map(|path| {
-            let items = open_candidate(&path).map(expand_candidate).unwrap_or_default();
-            let done = progress_count.fetch_add(1, Ordering::Relaxed) + 1;
-            report_read_progress(app_handle, done, total_paths);
-            items
-        })
-        .collect();
-
-    let items: Vec<LogSourceItem> = candidate_items.into_iter().flatten().collect();
-    Ok(items)
+    let items = pool_core::map(file_paths, |path| {
+        let items = open_candidate(&path).map(expand_candidate).unwrap_or_default();
+        let done = progress_count.fetch_add(1, Ordering::Relaxed) + 1;
+        report_read_progress(app_handle, done, total_paths);
+        items
+    });
+    Ok(items.into_iter().flatten().collect())
 }
 
 /// Every existing path under `paths`, with directories walked recursively.
@@ -496,7 +515,7 @@ fn report_read_progress(app_handle: Option<&AppHandle>, done: usize, total: usiz
 struct CandidateFile {
     path: String,
     name: String,
-    mmap: memmap2::Mmap,
+    mmap: FileMap,
     stamp: FileStamp,
     size: u64,
     category: LogCategory,
@@ -515,7 +534,7 @@ fn open_candidate(path: &Path) -> Option<CandidateFile> {
     if metadata.len() == 0 {
         return None;
     }
-    let mmap = unsafe { MmapOptions::new().map(&file) }.ok()?;
+    let mmap = FileMap::new(&file).ok()?;
     let category = classifier::classify_file_or_entry(&name, &mmap);
     if category == LogCategory::Skip {
         return None;
@@ -649,10 +668,9 @@ fn expand_zip_bytes(data: &[u8], archive_path: &str, depth: usize) -> Vec<LogSou
     let mut valid_entries: Vec<_> = entries.into_iter().filter(is_extractable_entry).collect();
     valid_entries.sort_by_key(|entry| std::cmp::Reverse(entry.compressed_size));
 
-    valid_entries
-        .into_par_iter()
-        .flat_map_iter(|entry| extract_zip_item(data, archive_path, entry, depth + 1))
-        .collect()
+    let items =
+        pool_core::map(valid_entries, |entry| extract_zip_item(data, archive_path, entry, depth + 1));
+    items.into_iter().flatten().collect()
 }
 
 /// A ZIP directory row worth decompressing.
@@ -695,7 +713,7 @@ pub fn parse_pm2_files_internal(
         let file_path = Path::new(path);
         if file_path.is_file() {
             let file = File::open(file_path).map_err(|e| format!("Failed to open '{path}': {e}"))?;
-            let mmap = unsafe { MmapOptions::new().map(&file) }
+            let mmap = FileMap::new(&file)
                 .map_err(|e| format!("Failed to memory-map '{path}': {e}"))?;
             if !is_compressed_or_archive(path, &mmap) {
                 return parse_pm2_raw(RawLog::new(mmap, path), options, app_handle);
@@ -727,7 +745,7 @@ fn parse_pm2_raw(
     let progress = SharedProgress::new(app_handle, total_bytes as u64);
     let shard_options = Pm2ShardOptions::new(options);
     let (mut shards, partials) =
-        parse_pm2_logs(&[log.bytes()], &shard_options, &progress, available_parallelism());
+        parse_pm2_logs(&[log.bytes()], &shard_options, &progress, pool_core::threads());
     drop_in_background(log);
     emit_progress(app_handle, "complete", total_bytes, total_bytes, 100);
 
@@ -750,30 +768,21 @@ fn parse_pm2_logs(
             ranges.into_iter().map(move |range| (log, range))
         })
         .collect();
-    shards
-        .into_par_iter()
-        .map(|(log, range)| {
-            let mut engine = pm2_core::Pm2Engine::new();
-            let len = range.len() as f64;
-            engine.begin_shard(0.0, len, len);
-            let mut offset = 0;
-            log.read(range, |bytes| {
-                engine.feed_slice(bytes, offset);
-                offset += bytes.len() as u64;
-                progress.add(bytes.len() as u64);
-            });
-            engine.end_shard();
-            let partial = options.reaggregate(&mut engine);
-            (engine, partial)
-        })
-        .unzip()
-}
-
-/// The parallelism every shard plan is sized to.
-fn available_parallelism() -> usize {
-    std::thread::available_parallelism()
-        .map(|count| count.get())
-        .unwrap_or(4)
+    let engines = pool_core::map(shards, |(log, range)| {
+        let mut engine = pm2_core::Pm2Engine::new();
+        let len = range.len() as f64;
+        engine.begin_shard(0.0, len, len);
+        let mut offset = 0;
+        log.read(range, |bytes| {
+            engine.feed_slice(bytes, offset);
+            offset += bytes.len() as u64;
+            progress.add(bytes.len() as u64);
+        });
+        engine.end_shard();
+        let partial = options.reaggregate(&mut engine);
+        (engine, partial)
+    });
+    engines.into_iter().unzip()
 }
 
 /// Unmapping multi-GB views blocks the caller for a while on Windows, so hand
@@ -917,8 +926,8 @@ fn parse_mongo_logs(
         .collect();
     let records = (shards.len() > 1).then(Arc::<mongo_core::Records>::default);
     let merge = Mutex::new(chunk_logs::MongoMerge::default());
-    // `par_bridge` hands the shards out in order, so that merging keeps up.
-    shards.into_iter().enumerate().par_bridge().for_each(|(index, (log, range))| {
+    // The shards are handed out in order, so merging keeps up.
+    pool_core::map(shards.into_iter().enumerate(), |(index, (log, range))| {
         let mut engine = mongo_core::MongoEngine::for_shard(records.clone());
         log.read(range, |bytes| {
             engine.feed_slice(bytes);
@@ -958,7 +967,7 @@ fn parse_pm2_items(
     let t_shards = Instant::now();
     let logs: Vec<_> = items.iter().map(|item| item.data.bytes()).collect();
     let (mut shards, partials) =
-        parse_pm2_logs(&logs, &shard_options, &progress, available_parallelism());
+        parse_pm2_logs(&logs, &shard_options, &progress, pool_core::threads());
     let shards_ms = t_shards.elapsed().as_millis();
     drop_in_background(items);
     emit_progress(
@@ -992,7 +1001,7 @@ pub fn parse_mongo_files_internal(
         let file_path = Path::new(path);
         if file_path.is_file() {
             let file = File::open(file_path).map_err(|e| format!("Failed to open '{path}': {e}"))?;
-            let mmap = unsafe { MmapOptions::new().map(&file) }
+            let mmap = FileMap::new(&file)
                 .map_err(|e| format!("Failed to memory-map '{path}': {e}"))?;
             if !is_compressed_or_archive(path, &mmap) {
                 return parse_mongo_raw(RawLog::new(mmap, path), options, app_handle, None);
@@ -1042,7 +1051,7 @@ fn parse_mongo_items(
 )]
 fn ingest_single_zip(
     zip_path: &str,
-    mmap: &memmap2::Mmap,
+    mmap: &FileMap,
     pm2_options: &Pm2ParseOptions,
     mongo_options: &MongoFilterOptions,
     upload_mode: Option<&str>,
@@ -1078,7 +1087,7 @@ fn ingest_single_zip(
     progress.nginx = Some(nginx_context);
     progress.unread = Mutex::new(unread);
 
-    let ((pm2_outcome, mongo_outcome), nginx_outcome) = rayon::join(|| rayon::join(
+    let ((pm2_outcome, mongo_outcome), nginx_outcome) = pool_core::join(|| pool_core::join(
         || {
             ingest_zip_pm2(mmap, zip_path, pm2, pm2_options, &progress)
         },
@@ -1098,11 +1107,10 @@ fn ingest_single_zip(
             return Err("Nginx import cancelled".to_string());
         }
         let options = Pm2ShardOptions::new(pm2_options);
-        nginx
-            .into_par_iter()
-            .map(|log| parse_zip_log(mmap, zip_path, log, LogCategory::Nginx, &options, &progress))
-            .collect::<Result<Vec<_>, _>>()
-            .map(join_logs)
+        let logs = pool_core::map(nginx, |log| {
+            parse_zip_log(mmap, zip_path, log, LogCategory::Nginx, &options, &progress)
+        });
+        logs.into_iter().collect::<Result<Vec<_>, _>>().map(join_logs)
     });
 
     let (nginx_shards, mut nginx_files, nginx_logs) = nginx_outcome?;
@@ -1183,7 +1191,7 @@ struct ZipEntryGroups {
 /// dropping the copies. `None` when an entry is an archive itself: the general
 /// pipeline identifies the logs inside it.
 fn classify_zip_entries(
-    mmap: &memmap2::Mmap,
+    mmap: &FileMap,
     entries: Vec<archive::ZipEntryMeta>,
     claims: &ContentClaims,
 ) -> Option<ZipEntryGroups> {
@@ -1225,7 +1233,7 @@ fn classify_zip_entries(
 
 /// Parse one ZIP entry, while it decompresses if it is large.
 fn parse_zip_log(
-    mmap: &memmap2::Mmap,
+    mmap: &FileMap,
     zip_path: &str,
     (entry, content): ZipLog,
     category: LogCategory,
@@ -1236,7 +1244,7 @@ fn parse_zip_log(
         Some(shards) => shards,
         None => {
             let data = archive::extract_zip_entry(mmap, &entry)?;
-            parse_log(data[..].into(), category, options, progress, available_parallelism())
+            parse_log(data[..].into(), category, options, progress, pool_core::threads())
         }
     };
     let file = NativeFileInfo {
@@ -1265,23 +1273,20 @@ fn parse_deflated_entry(
 
 /// Parse one category's entries in parallel, noting the ones that cannot be read.
 fn parse_zip_logs(
-    mmap: &memmap2::Mmap,
+    mmap: &FileMap,
     zip_path: &str,
     entries: Vec<ZipLog>,
     category: LogCategory,
     options: &Pm2ShardOptions,
     progress: &SharedProgress<'_>,
 ) -> (LogShards, Vec<NativeFileInfo>, Vec<Arc<LogContent>>) {
-    let logs = entries
-        .into_par_iter()
-        .filter_map(|log| {
-            let name = file_name_of(&log.0.name);
-            parse_zip_log(mmap, zip_path, log, category, options, progress)
-                .inspect_err(|_| progress.unread.lock().unwrap().push(name))
-                .ok()
-        })
-        .collect();
-    join_logs(logs)
+    let logs = pool_core::map(entries, |log| {
+        let name = file_name_of(&log.0.name);
+        parse_zip_log(mmap, zip_path, log, category, options, progress)
+            .inspect_err(|_| progress.unread.lock().unwrap().push(name))
+            .ok()
+    });
+    join_logs(logs.into_iter().flatten().collect())
 }
 
 /// The shards, file rows and identities of `logs`, in order.
@@ -1314,7 +1319,7 @@ struct ZipMongoOutcome {
 
 /// Parse the PM2 entries of a ZIP archive.
 fn ingest_zip_pm2(
-    mmap: &memmap2::Mmap,
+    mmap: &FileMap,
     zip_path: &str,
     entries: Vec<ZipLog>,
     options: &Pm2ParseOptions,
@@ -1344,7 +1349,7 @@ fn ingest_zip_pm2(
     reason = "the ZIP branches thread the archive, its options, and the progress ticker"
 )]
 fn ingest_zip_mongo(
-    mmap: &memmap2::Mmap,
+    mmap: &FileMap,
     zip_path: &str,
     entries: Vec<ZipLog>,
     options: &MongoFilterOptions,
@@ -1632,7 +1637,7 @@ fn pipeline_extended_archive(
         };
         let content = progress.entry_content(file.as_ref(), order, &entry);
         if content.needs_checksum() {
-            content.set_crc32(libdeflater::crc32(bytes));
+            content.set_crc32(simd_core::crc32(bytes, 0));
         }
         if progress.claim(&content) {
             let entry_path = format!("{path}/{}", entry.name);
@@ -1689,9 +1694,7 @@ fn pipeline_zip_logs(
 ) -> IngestPipelineOutcome {
     logs.sort_by_key(|(entry, _)| std::cmp::Reverse(entry.compressed_size));
 
-    let outcomes: Vec<IngestPipelineOutcome> = logs
-        .into_par_iter()
-        .map(|(entry, content)| {
+    let outcomes = pool_core::map(logs, |(entry, content)| {
             let name = entry.name.rsplit('/').next().unwrap_or(&entry.name);
             let path = format!("{archive_path}/{}", entry.name);
             let chunks = par_inflate::is_large(entry.compressed_size).then(|| {
@@ -1726,8 +1729,7 @@ fn pipeline_zip_logs(
                 },
             };
             pipeline_archive_bytes(name, &path, data, &content, depth + 1, shard_options, progress, cpus)
-        })
-        .collect();
+        });
 
     let mut merged = IngestPipelineOutcome::default();
     for outcome in outcomes {
@@ -1793,12 +1795,12 @@ fn pipeline_paths(
     if file_paths.is_empty() {
         return Err("No valid log or archive files found".into());
     }
-    let cpus = available_parallelism();
+    let cpus = pool_core::threads();
     let mut broken = HashSet::new();
     let mut archive_errors = Vec::new();
     loop {
-        let files: Vec<CandidateFile> =
-            file_paths.par_iter().filter_map(|path| open_chosen(path, paths)).collect();
+        let files = pool_core::map(&file_paths, |path| open_chosen(path, paths));
+        let files: Vec<CandidateFile> = files.into_iter().flatten().collect();
         if files.is_empty() {
             return Err("No valid log files found in provided sources".into());
         }
@@ -1812,10 +1814,8 @@ fn pipeline_paths(
         progress.archive_count =
             sources.iter().filter(|source| source.file.category == LogCategory::Archive).count().max(1);
 
-        let outcomes: Vec<IngestPipelineOutcome> = sources
-            .into_par_iter()
-            .map(|source| pipeline_source(source, shard_options, &progress, cpus))
-            .collect();
+        let outcomes =
+            pool_core::map(sources, |source| pipeline_source(source, shard_options, &progress, cpus));
         let mut outcome = IngestPipelineOutcome::default();
         for parsed in outcomes {
             outcome.merge(parsed);
@@ -1961,7 +1961,7 @@ pub fn ingest_native_internal(
     }
 
     let t_final = Instant::now();
-    let (pm2_outcome, mongo_outcome) = rayon::join(
+    let (pm2_outcome, mongo_outcome) = pool_core::join(
         || -> Result<Option<(Vec<pm2_core::Pm2Engine>, Pm2ParseResult)>, String> {
             if pm2_shards.is_empty() {
                 return Ok(None);
@@ -2093,7 +2093,7 @@ fn ingest_single_file(
     }
     let file =
         File::open(file_path).map_err(|error| format!("Failed to open '{path}': {error}"))?;
-    let mmap = unsafe { MmapOptions::new().map(&file) }
+    let mmap = FileMap::new(&file)
         .map_err(|error| format!("Failed to memory-map '{path}': {error}"))?;
 
     if mmap.len() >= 4 && &mmap[..4] == b"PK\x03\x04" {
@@ -2136,7 +2136,7 @@ fn ingest_single_file(
 }
 
 /// Whether the general expansion, rather than the raw-file fast path, owns this file.
-fn is_compressed_or_archive(path: &str, mmap: &memmap2::Mmap) -> bool {
+fn is_compressed_or_archive(path: &str, mmap: &FileMap) -> bool {
     let lower = path.to_ascii_lowercase();
     lower.ends_with(".zip")
         || lower.ends_with(".gz")
@@ -2154,7 +2154,7 @@ fn is_compressed_or_archive(path: &str, mmap: &memmap2::Mmap) -> bool {
 fn ingest_raw_file(
     path: &str,
     file_path: &Path,
-    mmap: memmap2::Mmap,
+    mmap: FileMap,
     content: Arc<LogContent>,
     pm2_options: &Pm2ParseOptions,
     mongo_options: &MongoFilterOptions,
@@ -2175,7 +2175,7 @@ fn ingest_raw_file(
         LogCategory::Nginx => {
             let mut progress = SharedProgress::new(app_handle, size);
             progress.nginx = Some(nginx_context);
-            let shards = nginx::parse_log(LogBytes::of_file(&mmap, file_path), &progress, available_parallelism());
+            let shards = nginx::parse_log(LogBytes::of_file(&mmap, file_path), &progress, pool_core::threads());
             drop_in_background(mmap);
             let nginx = nginx_context.finish(shards, vec![content], t0)?;
             Ok(Some(NativeIngestResult {
@@ -2227,7 +2227,7 @@ fn ingest_single_mongo_file(
     path: String,
     file_name: String,
     size: u64,
-    mmap: memmap2::Mmap,
+    mmap: FileMap,
     content: Arc<LogContent>,
     options: &MongoFilterOptions,
     upload_mode: Option<&str>,
@@ -2265,7 +2265,7 @@ fn ingest_single_pm2_file(
     path: String,
     file_name: String,
     size: u64,
-    mmap: memmap2::Mmap,
+    mmap: FileMap,
     content: Arc<LogContent>,
     options: &Pm2ParseOptions,
     upload_mode: Option<&str>,
@@ -2338,19 +2338,6 @@ fn clear_engine(app: AppHandle) -> Result<(), String> {
     *state.pm2.lock().unwrap() = Loaded::default();
     *state.mongo.lock().unwrap() = Loaded::default();
     Ok(())
-}
-
-/// Worker stacks must survive rayon's nested-wait execution: a worker that
-/// waits on a job runs other jobs on the same stack, so deep pipelines
-/// (`rayon::join` into `scope`/`par_iter` pipelines) can outgrow the 2MB
-/// default. Reserve address space, not committed memory.
-const RAYON_STACK_BYTES: usize = 16 * 1024 * 1024;
-
-fn configure_rayon_pool() {
-    let _ = rayon::ThreadPoolBuilder::new()
-        .thread_name(|index| format!("log-analyzer-{index}"))
-        .stack_size(RAYON_STACK_BYTES)
-        .build_global();
 }
 
 fn parse_pm2_files(
@@ -2517,7 +2504,6 @@ fn ingest_native_files(
 }
 
 pub fn run() {
-    configure_rayon_pool();
     ensure_payload_server();
     shell::run(AppState {
         pm2: Mutex::default(),

@@ -2,31 +2,22 @@
 //! commands on Rust threads and sends progress events back to the page.
 
 use std::cell::RefCell;
-use std::ffi::c_void;
+use std::io::{Error, Result as IoResult};
+use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
-use std::sync::{mpsc, Arc};
+use std::ptr::{null, null_mut};
+use std::sync::Arc;
 
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
-use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{E_POINTER, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
-use windows::Win32::System::Com::*;
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
-use windows::Win32::UI::HiDpi::*;
-use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-use windows::Win32::UI::Shell::*;
-use windows::Win32::UI::WindowsAndMessaging::*;
+use inflate_core::{inflate, Inflater};
+use json_core::{camel_case, Json, Object, ToJson};
 
+use crate::win32::{self, *};
 use crate::AppState;
-use std::result::Result;
 
 // `ASSETS`: (path, unpacked size, deflated bytes) of every file in `dist`.
 include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 
-const TITLE: PCWSTR = w!("PM2 & MongoDB Log Analyzer");
-const CLASS: PCWSTR = w!("LogAnalyzer");
+const TITLE: &str = "PM2 & MongoDB Log Analyzer";
 /// WebView2 keeps saved filters and the theme per origin and profile folder.
 /// Both are the ones the earlier Tauri builds used, so users keep their settings.
 const EMBEDDED_ORIGIN: &str = "http://tauri.localhost";
@@ -51,80 +42,60 @@ struct Inner {
 pub struct AppHandle(Arc<Inner>);
 
 /// Sent by `src/services/desktop.ts`.
-#[derive(Deserialize)]
 struct Request {
     id: u64,
     cmd: String,
-    args: serde_json::Value,
+    args: Object,
 }
-
-#[derive(Serialize)]
-struct Reply<T> {
-    id: u64,
-    ok: bool,
-    value: T,
-}
-
-#[derive(Serialize)]
-struct Event<'a, T> {
-    event: &'a str,
-    payload: T,
-}
+json_core::from_json!(Request { id, cmd, args });
 
 impl AppHandle {
     pub fn state(&self) -> &AppState {
         &self.0.state
     }
 
-    pub fn emit(&self, event: &str, payload: impl Serialize) {
-        self.post(&Event { event, payload });
+    pub fn emit(&self, event: &str, payload: impl ToJson) {
+        self.post(|json| {
+            json.key("event").value(event);
+            json.key("payload").value(payload);
+        });
     }
 
-    fn reply<T: Serialize>(&self, id: u64, result: Result<T, String>) {
-        match result {
-            Ok(value) => self.post(&Reply {
-                id,
-                ok: true,
-                value,
-            }),
-            Err(value) => self.post(&Reply {
-                id,
-                ok: false,
-                value,
-            }),
-        }
+    fn reply(&self, id: u64, result: Result<impl ToJson, String>) {
+        self.post(|json| {
+            json.key("id").value(id);
+            json.key("ok").value(result.is_ok()).key("value");
+            match &result {
+                Ok(value) => json.value(value),
+                Err(error) => json.value(error),
+            };
+        });
     }
 
     /// WebView2 is single-threaded, so the window's thread delivers the message.
-    fn post(&self, message: &impl Serialize) {
-        let json = serde_json::to_string(message).expect("serialize page message");
-        let json = Box::into_raw(Box::new(HSTRING::from(json)));
+    fn post(&self, message: impl FnOnce(&mut Json)) {
+        let mut json = Json::default();
+        json.object(message);
+        let json = Box::into_raw(Box::new(wide(&json.finish())));
+        // SAFETY: `window_proc` frees the text, or this does if the window is gone.
         unsafe {
-            let window = HWND(self.0.window as _);
-            if PostMessageW(Some(window), WM_POST_JSON, WPARAM(0), LPARAM(json as isize)).is_err() {
+            if PostMessageW(self.0.window as Raw, WM_POST_JSON, 0, json as isize) == 0 {
                 drop(Box::from_raw(json));
             }
         }
     }
 }
 
-fn parse_args<T: DeserializeOwned>(args: serde_json::Value) -> Result<T, String> {
-    serde_json::from_value(args).map_err(|error| error.to_string())
-}
-
 /// Calls the function a request names, passing its JSON arguments by (camelCase) name.
 macro_rules! commands {
     ($app:ident, $request:ident; $($name:literal => $command:path { $($arg:ident: $ty:ty),* })*) => {
+        let mut args = $request.args;
         match $request.cmd.as_str() {
             $($name => {
-                #[derive(Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct Args { $($arg: $ty),* }
-                let result = parse_args::<Args>($request.args)
-                    .and_then(|_args| $command($(_args.$arg,)* $app.clone()));
-                $app.reply($request.id, result)
+                let run = |_args: &mut Object| $command($(_args.take::<$ty>(camel_case!($arg))?,)* $app.clone());
+                $app.reply($request.id, run(&mut args))
             })*
-            other => $app.reply::<()>($request.id, Err(format!("unknown command: {other}"))),
+            other => $app.reply($request.id, Err::<(), _>(format!("unknown command: {other}"))),
         }
     };
 }
@@ -168,60 +139,31 @@ fn pick_paths(
         .iter()
         .map(|extension| format!("*.{extension}"))
         .collect();
-    let patterns = HSTRING::from(patterns.join(";"));
+    let (name, pattern) = (wide("Logs & Archives"), wide(&patterns.join(";")));
     let pick = || unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-        let dialog: IFileOpenDialog =
-            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-        let options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM;
+        check(CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED))?;
+        let dialog = FileDialog::new()?;
+        let options = dialog.options()? | FOS_FORCEFILESYSTEM;
         if directory {
-            dialog.SetOptions(options | FOS_PICKFOLDERS)?;
+            dialog.set_options(options | FOS_PICKFOLDERS)?;
         } else {
-            dialog.SetOptions(options | FOS_ALLOWMULTISELECT)?;
-            dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
-                pszName: w!("Logs & Archives"),
-                pszSpec: PCWSTR(patterns.as_ptr()),
-            }])?;
+            dialog.set_options(options | FOS_ALLOWMULTISELECT)?;
+            let types = FileType {
+                name: name.as_ptr(),
+                pattern: pattern.as_ptr(),
+            };
+            dialog.set_types(1, &types)?;
         }
-        if dialog.Show(Some(HWND(app.0.window as _))).is_err() {
+        if dialog.show(app.0.window as Raw).is_err() {
             return Ok(None);
         }
-        let items = dialog.GetResults()?;
-        (0..items.GetCount()?)
-            .map(|index| {
-                Ok(take(
-                    items.GetItemAt(index)?.GetDisplayName(SIGDN_FILESYSPATH)?,
-                ))
-            })
-            .collect::<windows::core::Result<Vec<_>>>()
+        let items = dialog.results()?;
+        (0..items.count()?)
+            .map(|index| items.at(index)?.name(SIGDN_FILESYSPATH))
+            .collect::<IoResult<Vec<_>>>()
             .map(Some)
     };
-    pick().map_err(|error: windows::core::Error| error.to_string())
-}
-
-/// Disk paths of the `File` objects the page posted with its message.
-unsafe fn posted_paths(
-    args: &ICoreWebView2WebMessageReceivedEventArgs,
-) -> windows::core::Result<Vec<String>> {
-    let files = args
-        .cast::<ICoreWebView2WebMessageReceivedEventArgs2>()?
-        .AdditionalObjects()?;
-    let mut count = 0;
-    files.Count(&mut count)?;
-    (0..count)
-        .map(|index| {
-            let mut path = PWSTR::null();
-            files
-                .GetValueAtIndex(index)?
-                .cast::<ICoreWebView2File>()?
-                .Path(&mut path)?;
-            Ok(take(path))
-        })
-        .collect()
-}
-
-fn take(text: PWSTR) -> String {
-    CoTaskMemPWSTR::from(text).to_string()
+    pick().map_err(|error| error.to_string())
 }
 
 fn mime(path: &str) -> &'static str {
@@ -230,6 +172,7 @@ fn mime(path: &str) -> &'static str {
         "js" => "text/javascript",
         "css" => "text/css",
         "svg" => "image/svg+xml",
+        "webp" => "image/webp",
         "woff2" => "font/woff2",
         "wasm" => "application/wasm",
         _ => "text/plain",
@@ -239,305 +182,283 @@ fn mime(path: &str) -> &'static str {
 fn asset(path: &str) -> Option<Vec<u8>> {
     let (_, size, packed) = ASSETS.iter().find(|(name, ..)| *name == path)?;
     let mut bytes = vec![0; *size];
-    libdeflater::Decompressor::new()
-        .deflate_decompress(packed, &mut bytes)
-        .ok()?;
+    inflate(&mut Inflater::new(), packed, &mut bytes)?;
     Some(bytes)
 }
 
-struct Page {
-    controller: ICoreWebView2Controller,
-    webview: ICoreWebView2,
-}
-
 thread_local! {
-    static PAGE: RefCell<Option<Page>> = const { RefCell::new(None) };
+    static PAGE: RefCell<Option<(Controller, Page)>> = const { RefCell::new(None) };
 }
 
-fn with_page(action: impl FnOnce(&Page) -> windows::core::Result<()>) {
+fn with_page(action: impl FnOnce(&Controller, &Page) -> IoResult<()>) {
     PAGE.with_borrow(|page| {
-        if let Some(page) = page {
-            let _ = action(page);
+        if let Some((controller, page)) = page {
+            let _ = action(controller, page);
         }
     });
 }
 
 /// The title bar follows the Windows app theme.
-unsafe fn apply_system_theme(window: HWND) {
+unsafe fn apply_system_theme(window: Raw) {
+    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let name = wide("AppsUseLightTheme");
     let (mut light, mut size) = (1u32, size_of::<u32>() as u32);
-    let _ = RegGetValueW(
+    RegGetValueW(
         HKEY_CURRENT_USER,
-        w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
-        w!("AppsUseLightTheme"),
+        key.as_ptr(),
+        name.as_ptr(),
         RRF_RT_REG_DWORD,
-        None,
-        Some(&raw mut light as *mut c_void),
-        Some(&mut size),
+        null_mut(),
+        (&raw mut light).cast(),
+        &mut size,
     );
-    let dark = BOOL::from(light == 0);
-    let _ = DwmSetWindowAttribute(
+    let dark = i32::from(light == 0);
+    let size = size_of::<i32>() as u32;
+    DwmSetWindowAttribute(
         window,
         DWMWA_USE_IMMERSIVE_DARK_MODE,
-        &raw const dark as *const c_void,
-        size_of::<BOOL>() as u32,
+        (&raw const dark).cast(),
+        size,
     );
 }
 
 unsafe extern "system" fn window_proc(
-    window: HWND,
+    window: Raw,
     message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+    wparam: usize,
+    lparam: isize,
+) -> isize {
     match message {
         WM_POST_JSON => {
-            let json = Box::from_raw(lparam.0 as *mut HSTRING);
-            with_page(|page| page.webview.PostWebMessageAsJson(&*json));
+            let json = Box::from_raw(lparam as *mut Vec<u16>);
+            with_page(|_, page| page.post_json(json.as_ptr()));
         }
-        WM_SIZE => with_page(|page| {
-            let mut bounds = RECT::default();
+        WM_SIZE => with_page(|controller, _| {
             // A page that is not marked visible stops painting.
-            page.controller
-                .SetIsVisible(wparam.0 as u32 != SIZE_MINIMIZED)?;
-            GetClientRect(window, &mut bounds)?;
-            page.controller.SetBounds(bounds)
+            controller.set_visible(i32::from(wparam != SIZE_MINIMIZED))?;
+            let mut bounds = Rect::default();
+            GetClientRect(window, &mut bounds);
+            controller.set_bounds(bounds)
         }),
-        WM_SETFOCUS => with_page(|page| {
-            page.controller
-                .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
-        }),
-        WM_MOVE => with_page(|page| page.controller.NotifyParentWindowPositionChanged()),
+        WM_SETFOCUS => with_page(|controller, _| controller.move_focus(0)),
+        WM_MOVE => with_page(|controller, _| controller.window_moved()),
         WM_SETTINGCHANGE => apply_system_theme(window),
         WM_DPICHANGED => {
-            let area = &*(lparam.0 as *const RECT);
+            let area = &*(lparam as *const Rect);
             let (width, height) = (area.right - area.left, area.bottom - area.top);
-            let _ = SetWindowPos(
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+            SetWindowPos(
                 window,
-                None,
+                null_mut(),
                 area.left,
                 area.top,
                 width,
                 height,
-                SWP_NOZORDER | SWP_NOACTIVATE,
+                flags,
             );
         }
         WM_GETMINMAXINFO => {
             let (width, height) = frame_size(MIN_SIZE, GetDpiForWindow(window));
-            let info = &mut *(lparam.0 as *mut MINMAXINFO);
-            info.ptMinTrackSize.x = width;
-            info.ptMinTrackSize.y = height;
+            (*(lparam as *mut SizeLimits)).min_track_size = [width, height];
         }
         WM_DESTROY => PostQuitMessage(0),
         _ => return DefWindowProcW(window, message, wparam, lparam),
     }
-    LRESULT(0)
+    0
 }
 
 /// Outer window size whose page area is `size` CSS pixels.
 fn frame_size(size: (i32, i32), dpi: u32) -> (i32, i32) {
     let dpi = if dpi == 0 { 96 } else { dpi };
-    let mut area = RECT {
+    let mut area = Rect {
         left: 0,
         top: 0,
         right: size.0 * dpi as i32 / 96,
         bottom: size.1 * dpi as i32 / 96,
     };
-    let _ = unsafe {
-        AdjustWindowRectExForDpi(
-            &mut area,
-            WS_OVERLAPPEDWINDOW,
-            false,
-            WINDOW_EX_STYLE(0),
-            dpi,
-        )
-    };
+    // SAFETY: the function only changes `area`.
+    unsafe { AdjustWindowRectExForDpi(&mut area, WS_OVERLAPPEDWINDOW, 0, 0, dpi) };
     (area.right - area.left, area.bottom - area.top)
 }
 
-unsafe fn create_window() -> windows::core::Result<HWND> {
-    let instance = GetModuleHandleW(None)?.into();
-    RegisterClassW(&WNDCLASSW {
-        lpfnWndProc: Some(window_proc),
-        hInstance: instance,
-        // Resource 1 of `app.rc`.
-        hIcon: LoadIconW(Some(instance), PCWSTR(1 as _))?,
-        hCursor: LoadCursorW(None, IDC_ARROW)?,
-        lpszClassName: CLASS,
-        ..Default::default()
+unsafe fn create_window() -> IoResult<Raw> {
+    let instance = GetModuleHandleW(null());
+    let class = wide("LogAnalyzer");
+    RegisterClassW(&WindowClass {
+        style: 0,
+        proc: window_proc,
+        class_extra: 0,
+        window_extra: 0,
+        instance,
+        // The icon group of `build.rs`.
+        icon: found(LoadIconW(instance, 1 as _))?,
+        cursor: found(LoadCursorW(null_mut(), IDC_ARROW))?,
+        background: null_mut(),
+        menu: null(),
+        name: class.as_ptr(),
     });
     let (width, height) = frame_size(SIZE, GetDpiForSystem());
-    let window = CreateWindowExW(
-        WINDOW_EX_STYLE(0),
-        CLASS,
-        TITLE,
+    let window = found(CreateWindowExW(
+        0,
+        class.as_ptr(),
+        wide(TITLE).as_ptr(),
         WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
         width,
         height,
-        None,
-        None,
-        Some(instance),
-        None,
-    )?;
+        null_mut(),
+        null_mut(),
+        instance,
+        null_mut(),
+    ))?;
     apply_system_theme(window);
     Ok(window)
 }
 
-fn create_page(window: HWND) -> Result<(ICoreWebView2Environment, Page), Error> {
-    let data = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    let profile = HSTRING::from(data.join(PROFILE).as_path());
-    let (tx, rx) = mpsc::channel();
-    CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
-        Box::new(move |handler| unsafe {
-            CreateCoreWebView2EnvironmentWithOptions(None, &profile, None, &handler)
-                .map_err(Error::WindowsError)
-        }),
-        Box::new(move |code, environment| {
-            code?;
-            let _ = tx.send(environment);
-            Ok(())
-        }),
-    )?;
-    let environment = rx
-        .recv()
-        .ok()
-        .flatten()
-        .ok_or(windows::core::Error::from(E_POINTER))?;
-    let (tx, rx) = mpsc::channel();
-    let host = environment.clone();
-    CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
-        Box::new(move |handler| unsafe {
-            host.CreateCoreWebView2Controller(window, &handler)
-                .map_err(Error::WindowsError)
-        }),
-        Box::new(move |code, controller| {
-            code?;
-            let _ = tx.send(controller);
-            Ok(())
-        }),
-    )?;
-    let controller = rx
-        .recv()
-        .ok()
-        .flatten()
-        .ok_or(windows::core::Error::from(E_POINTER))?;
-    let webview = unsafe { controller.CoreWebView2()? };
-    Ok((
-        environment,
-        Page {
-            controller,
-            webview,
-        },
-    ))
+/// Starts WebView2, which calls back from the message loop, and then shows the page.
+unsafe fn open_page(app: AppHandle) -> IoResult<()> {
+    // Benchmarks keep their data apart with the variable that WebView2 documents for it.
+    let folder = std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").map(PathBuf::from);
+    let folder = folder.unwrap_or_else(|| {
+        let data = std::env::var_os("LOCALAPPDATA").unwrap_or_default();
+        PathBuf::from(data).join(PROFILE)
+    });
+    let mut profile: Vec<_> = folder.as_os_str().encode_wide().collect();
+    profile.push(0);
+    let created = when_ready(ENVIRONMENT_CREATED, move |environment: Environment| {
+        let (app, window) = (app.clone(), app.0.window as Raw);
+        let host = environment.clone();
+        let created = when_ready(CONTROLLER_CREATED, move |controller| {
+            show_page(app.clone(), &environment, controller)
+        });
+        host.create_controller(window, created.raw())
+    });
+    create_environment(profile.as_ptr(), &created)
+}
+
+/// Without the object that a step of the start waits for, there is nothing to show.
+fn when_ready<T: Output<Raw = Raw> + Clone>(
+    interface: Guid,
+    step: impl Fn(T) -> IoResult<()> + 'static,
+) -> win32::Object {
+    handler(interface, move |code, object| {
+        // SAFETY: WebView2 passes a result code and the object it created.
+        let ready = check(code as i32).and_then(|()| step(unsafe { borrow(object) }?));
+        ready.inspect_err(|error| {
+            show_error(error);
+            // SAFETY: this ends the message loop of this thread.
+            unsafe { PostQuitMessage(1) };
+        })
+    })
+}
+
+unsafe fn show_page(
+    app: AppHandle,
+    environment: &Environment,
+    controller: Controller,
+) -> IoResult<()> {
+    let window = app.0.window as Raw;
+    let page = controller.page()?;
+    let settings = page.settings()?;
+    settings.allow_dev_tools(cfg!(debug_assertions).into())?;
+    settings.allow_status_bar(0)?;
+    settings.allow_zoom(0)?;
+    serve_assets(&page, environment.clone())?;
+    handle_commands(&page, app)?;
+
+    PAGE.set(Some((controller, page.clone())));
+    ShowWindow(window, SW_SHOWDEFAULT);
+    SendMessageW(window, WM_SIZE, 0, 0);
+    page.navigate(wide(&format!("{ORIGIN}/")).as_ptr())
 }
 
 /// Answer requests for the embedded frontend from `ASSETS`.
-unsafe fn serve_assets(
-    webview: &ICoreWebView2,
-    environment: ICoreWebView2Environment,
-) -> windows::core::Result<()> {
-    let filter = HSTRING::from(format!("{EMBEDDED_ORIGIN}/*"));
-    webview.AddWebResourceRequestedFilter(&filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
-    let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
-        let args = args.ok_or(E_POINTER)?;
-        let mut uri = PWSTR::null();
-        args.Request()?.Uri(&mut uri)?;
-        let uri = take(uri);
-        let path = uri[EMBEDDED_ORIGIN.len()..]
+unsafe fn serve_assets(page: &Page, environment: Environment) -> IoResult<()> {
+    let filter = wide(&format!("{EMBEDDED_ORIGIN}/*"));
+    page.filter_requests(filter.as_ptr(), 0)?;
+    let respond = handler(RESOURCE_REQUESTED, move |_, request| {
+        let request: PageRequest = borrow(request)?;
+        let address = request.request()?.address()?;
+        let path = address[EMBEDDED_ORIGIN.len()..]
             .split(['?', '#'])
             .next()
             .unwrap_or("/");
         let path = if path == "/" { "/index.html" } else { path };
         let response = match asset(path) {
-            Some(bytes) => environment.CreateWebResourceResponse(
-                SHCreateMemStream(Some(&bytes)).as_ref(),
+            Some(bytes) => environment.create_response(
+                stream(&bytes)?.raw(),
                 200,
-                w!("OK"),
-                &HSTRING::from(format!("Content-Type: {}", mime(path))),
+                wide("OK").as_ptr(),
+                wide(&format!("Content-Type: {}", mime(path))).as_ptr(),
             )?,
-            None => environment.CreateWebResourceResponse(None, 404, w!("Not Found"), w!(""))?,
+            None => environment.create_response(
+                null_mut(),
+                404,
+                wide("Not Found").as_ptr(),
+                wide("").as_ptr(),
+            )?,
         };
-        args.SetResponse(&response)
-    }));
-    webview.add_WebResourceRequested(&handler, &mut 0)
+        request.respond(response.raw())
+    });
+    page.on_request(respond.raw(), &mut 0)
 }
 
 /// Run each command the page posts on its own thread: they parse whole files,
 /// and the window must keep repainting and delivering progress meanwhile.
-unsafe fn handle_commands(webview: &ICoreWebView2, app: AppHandle) -> windows::core::Result<()> {
-    let handler = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
-        let args = args.ok_or(E_POINTER)?;
-        let (mut source, mut json) = (PWSTR::null(), PWSTR::null());
-        args.Source(&mut source)?;
-        args.WebMessageAsJson(&mut json)?;
-        let (source, json) = (take(source), take(json));
+unsafe fn handle_commands(page: &Page, app: AppHandle) -> IoResult<()> {
+    let run = handler(MESSAGE_RECEIVED, move |_, message| {
+        let message: PageMessage = borrow(message)?;
         // Commands read local files, so only the app's own page may call them.
-        if !source
+        if !message
+            .source()?
             .strip_prefix(ORIGIN)
             .is_some_and(|path| path.starts_with('/'))
         {
             return Ok(());
         }
-        let Ok(request) = serde_json::from_str::<Request>(&json) else {
+        let Ok(request) = json_core::parse::<Request>(&message.json()?) else {
             return Ok(());
         };
         if request.cmd == "dropped_paths" {
-            app.reply(
-                request.id,
-                posted_paths(&args).map_err(|error| error.to_string()),
-            );
+            let paths = message.paths().map_err(|error| error.to_string());
+            app.reply(request.id, paths);
             return Ok(());
         }
         let app = app.clone();
         std::thread::spawn(move || dispatch(app, request));
         Ok(())
-    }));
-    webview.add_WebMessageReceived(&handler, &mut 0)
+    });
+    page.on_message(run.raw(), &mut 0)
 }
 
-unsafe fn run_window(state: AppState) -> Result<(), Error> {
-    CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-    let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    let window = create_window()?;
-    let (environment, page) = create_page(window)?;
-    let webview = page.webview.clone();
+unsafe fn run_window(state: AppState) -> IoResult<()> {
+    check(CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED))?;
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    let window = create_window()? as isize;
+    open_page(AppHandle(Arc::new(Inner { window, state })))?;
 
-    let settings = webview.Settings()?;
-    settings.SetAreDevToolsEnabled(cfg!(debug_assertions))?;
-    settings.SetIsStatusBarEnabled(false)?;
-    settings.SetIsZoomControlEnabled(false)?;
-    serve_assets(&webview, environment)?;
-    handle_commands(
-        &webview,
-        AppHandle(Arc::new(Inner {
-            window: window.0 as isize,
-            state,
-        })),
-    )?;
-
-    PAGE.set(Some(page));
-    let _ = ShowWindow(window, SW_SHOWDEFAULT);
-    SendMessageW(window, WM_SIZE, None, None);
-    webview.Navigate(&HSTRING::from(format!("{ORIGIN}/")))?;
-
-    let mut message = MSG::default();
-    while GetMessageW(&mut message, None, 0, 0).0 > 0 {
-        let _ = TranslateMessage(&message);
+    let mut message = std::mem::zeroed();
+    while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
+        TranslateMessage(&message);
         DispatchMessageW(&message);
     }
     PAGE.take();
     Ok(())
 }
 
+fn show_error(error: &Error) {
+    let text = format!(
+        "The app could not start. It needs the Microsoft Edge WebView2 Runtime.\n\n{error}"
+    );
+    let (text, title) = (wide(&text), wide(TITLE));
+    // SAFETY: both texts outlive the call.
+    unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), MB_ICONERROR) };
+}
+
 /// Show the window and block until it closes.
 pub fn run(state: AppState) {
     if let Err(error) = unsafe { run_window(state) } {
-        let text = format!(
-            "The app could not start. It needs the Microsoft Edge WebView2 Runtime.\n\n{error:?}"
-        );
-        unsafe { MessageBoxW(None, &HSTRING::from(text), TITLE, MB_ICONERROR) };
+        show_error(&error);
     }
 }

@@ -8,17 +8,21 @@ use std::ops::Range;
 use std::os::windows::fs::FileExt;
 use std::path::{Path, PathBuf};
 
+use simd_core::find_byte;
+
+use crate::file_map::FileMap;
+
 /// Bytes read at once.
 const WINDOW: usize = 256 * 1024;
 
 /// A mapped log file.
 pub struct RawLog {
-    map: memmap2::Mmap,
+    map: FileMap,
     path: PathBuf,
 }
 
 impl RawLog {
-    pub fn new(map: memmap2::Mmap, path: impl Into<PathBuf>) -> Self {
+    pub fn new(map: FileMap, path: impl Into<PathBuf>) -> Self {
         Self { map, path: path.into() }
     }
 
@@ -57,7 +61,7 @@ impl<'a> LogBytes<'a> {
             .filter_map(|(_, end)| {
                 // The byte before `end` tells whether a line starts exactly there.
                 let from = end.saturating_sub(1).max(start);
-                let end = memchr::memchr(b'\n', &self.data[from..]).map_or(self.data.len(), |at| from + at + 1);
+                let end = find_byte(&self.data[from..], b'\n').map_or(self.data.len(), |at| from + at + 1);
                 let range = start..end;
                 start = end;
                 (!range.is_empty()).then_some(range)

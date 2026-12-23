@@ -2,7 +2,7 @@
 
 use crate::fingerprint::{MongoOp, Shape};
 use crate::parse::{ActionKind, Address, flag};
-use hashbrown::HashMap;
+use simd_core::HashMap;
 
 mod ingest;
 mod merge;

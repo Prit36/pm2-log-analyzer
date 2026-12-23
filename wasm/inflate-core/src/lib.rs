@@ -1,14 +1,22 @@
-//! Decoding one chunk out of the middle of a raw deflate stream (the rapidgzip technique).
+//! Deflate decoding: a stream from its start on, in pieces of any size ([`Inflater`]), or
+//! one chunk out of its middle (the rapidgzip technique).
 //!
-//! A worker finds the first dynamic Huffman block that starts in its chunk and decodes
+//! For the latter, a worker finds the first dynamic Huffman block that starts in its chunk and decodes
 //! from there to the next chunk's start. The 32 KiB window before a chunk is unknown
 //! while it decodes, so back-references into it are written as 16-bit markers
 //! (`256 + window index`) until the last 32 KiB of output holds no markers; from then on
 //! the chunk decodes into plain bytes. The markers are replaced once the window is known.
 //!
-//! The desktop app runs the chunks on rayon threads (`par_inflate.rs`), the browser on
+//! The desktop app runs the chunks on threads (`par_inflate.rs`), the browser on
 //! Web Workers (`ChunkInflater` in `zip-core`).
 
+mod gzip;
+mod stream;
+
+pub use gzip::{Gunzip, gunzip, header_length};
+pub use stream::{Inflater, Status, inflate};
+
+use simd_core::{COPY_SLACK, copy_match};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -270,9 +278,7 @@ impl Sym for u16 {
 
 /// Free slots past the output while a block decodes: the longest match, what its copy
 /// writes past it, and three literals.
-const SLACK: usize = 258 + COPY / 2 + 3;
-/// Bytes of a match that are copied without looking at its length.
-const COPY: usize = 64;
+const SLACK: usize = 258 + COPY_SLACK + 3;
 
 /// At least 57 bits from bit `pos`; zeros past the end of `data`.
 #[inline(always)]
@@ -292,53 +298,18 @@ fn load(data: &[u8], pos: usize) -> u64 {
     word >> (pos & 7)
 }
 
-/// Copy `len` symbols from `dist` back to `dst`. May write up to `COPY` bytes past
-/// the copy's end.
-#[inline(always)]
-unsafe fn copy_match<T: Sym>(dst: *mut T, dist: usize, len: usize) {
-    // SAFETY: the caller leaves room for the copy plus `COPY` bytes, and `dist` symbols
-    // precede `dst`. Each load reads only symbols written before it.
-    unsafe {
-        let wide = 32 / size_of::<T>();
-        if dist >= wide {
-            let src = dst.sub(dist);
-            let copy = |at: usize| {
-                let bytes = (src.add(at) as *const [u8; 32]).read_unaligned();
-                (dst.add(at) as *mut [u8; 32]).write_unaligned(bytes);
-            };
-            copy(0);
-            copy(wide);
-            let mut at = 2 * wide;
-            while at < len {
-                copy(at);
-                at += wide;
-            }
-            return;
-        }
-        let step = 16 / size_of::<T>();
-        let mut at = 0;
-        let mut dist = dist;
-        if dist < step {
-            // Write one run of `step` symbols, after which the output repeats with a
-            // period that is a multiple of `dist` and at least `step`.
-            while at < step {
-                *dst.add(at) = *dst.add(at).sub(dist);
-                at += 1;
-            }
-            dist *= step.div_ceil(dist);
-        }
-        while at < len {
-            (dst.add(at) as *mut u128)
-                .write_unaligned((dst.add(at).sub(dist) as *const u128).read_unaligned());
-            at += step;
-        }
-    }
-}
-
 /// The low `count` bits of `bits`.
 #[inline(always)]
 fn low(bits: u64, count: u32) -> u64 {
-    bits & ((1 << (count & 63)) - 1)
+    #[cfg(all(target_arch = "x86_64", target_feature = "bmi2"))]
+    // SAFETY: the build targets the instruction.
+    unsafe {
+        std::arch::x86_64::_bzhi_u64(bits, count)
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "bmi2")))]
+    {
+        bits & ((1 << (count & 63)) - 1)
+    }
 }
 
 /// Decode one Huffman block body. `Err` on any invalid code or distance.
@@ -360,8 +331,14 @@ fn body<T: Sym>(
         if out.capacity() - out.len() < 2 * SLACK {
             out.reserve(out.len().max(1 << 20));
         }
-        let done = if br.pos / 8 + 64 < data.len() {
-            fast(br, lit, dist, out)
+        let done = if br.pos / 8 + FAST_INPUT < data.len() {
+            let (room, mut n) = (out.capacity(), out.len());
+            // SAFETY: the vector has this room, and every slot below n was written.
+            unsafe {
+                let done = fast(br, lit, dist, out.as_mut_ptr(), &mut n, room);
+                out.set_len(n);
+                done
+            }
         } else {
             careful(br, lit, dist, out)
         }?;
@@ -371,26 +348,40 @@ fn body<T: Sym>(
     }
 }
 
-/// Decode until the block ends (`true`), or the input or the room in `out` is nearly used
-/// up. There must be 64 bytes of input left and `SLACK` free slots.
+/// Input that must be left for `fast`.
+const FAST_INPUT: usize = 64;
+
+/// Decode until the block ends (`true`), or the input or the room at `base` is nearly used
+/// up. `written` is how many symbols are there already.
+///
+/// # Safety
+/// `base` must be valid for writing `room` symbols, and at least `SLACK` of them must be
+/// free. There must be `FAST_INPUT` bytes of input left.
 #[inline(always)]
-fn fast<T: Sym>(br: &mut Bits, lit: &[u32], dist: &[u32], out: &mut Vec<T>) -> Result<bool, ()> {
+unsafe fn fast<T: Sym>(
+    br: &mut Bits,
+    lit: &[u32],
+    dist: &[u32],
+    base: *mut T,
+    written: &mut usize,
+    room: usize,
+) -> Result<bool, ()> {
     let data = br.data;
-    let base = out.as_mut_ptr();
-    let input_end = data.len() - 32;
-    let room = out.capacity() - SLACK;
-    let mut n = out.len();
-    let mut at = br.pos >> 3;
+    // SAFETY: the caller's promises keep these in bounds.
+    let (input_end, room) = unsafe { (data.as_ptr().add(data.len() - 32), base.add(room - SLACK)) };
+    // Pointers rather than indexes, since x86 has few registers for all the state.
+    let mut from = data.as_ptr().wrapping_add(br.pos >> 3);
+    let mut to = base.wrapping_add(*written);
     let mut bits: u64 = 0;
     // Only the low byte counts: subtracting whole entries leaves garbage above it.
     let mut left: u32 = 0;
     macro_rules! refill {
         () => {
-            // SAFETY: `at` advances at most 8 bytes a refill and at most 3 refills pass
+            // SAFETY: `from` advances at most 8 bytes a refill and at most 3 refills pass
             // between two checks against `input_end`, which leaves 32 bytes.
-            let word = unsafe { (data.as_ptr().add(at) as *const u64).read_unaligned() };
+            let word = unsafe { from.cast::<u64>().read_unaligned() };
             bits |= u64::from_le(word) << (left & 63);
-            at += 7 - ((left >> 3) & 7) as usize;
+            from = from.wrapping_add(7 - ((left >> 3) & 7) as usize);
             left |= 56;
         };
     }
@@ -415,11 +406,18 @@ fn fast<T: Sym>(br: &mut Bits, lit: &[u32], dist: &[u32], out: &mut Vec<T>) -> R
             }
         };
     }
+    // The base of an entry plus its extra bits, which follow the code in `$bits`.
+    macro_rules! value {
+        ($entry:expr, $bits:expr) => {
+            // Bit 13 is not set in these entries, and a mask of 6 bits comes for free.
+            ($entry >> 16) as usize + (low($bits, $entry & 0xFF) >> (($entry >> 8) & 63)) as usize
+        };
+    }
     macro_rules! push {
         ($entry:expr) => {
-            // SAFETY: `n < room` at the last check, and an iteration writes less than `SLACK`.
-            unsafe { *base.add(n) = T::lit(($entry >> 16) & 0xFF) };
-            n += 1;
+            // SAFETY: `to < room` at the last check, and an iteration writes less than `SLACK`.
+            unsafe { *to = T::lit(($entry >> 16) & 0xFF) };
+            to = to.wrapping_add(1);
         };
     }
     refill!();
@@ -429,11 +427,12 @@ fn fast<T: Sym>(br: &mut Bits, lit: &[u32], dist: &[u32], out: &mut Vec<T>) -> R
     refill!();
     let mut entry = root!(lit, LIT_ROOT);
     let result = loop {
-        if at >= input_end || n >= room {
+        if from >= input_end || to >= room {
             break Ok(false);
         }
-        // At least 56 bits: three literals from the root table, or one before a length
-        // with its extra bits (20).
+        // At least 56 bits: three literals from the root table, or two before a length with
+        // its extra bits (20). What is left holds the next root lookup, which is made before
+        // each refill, as waiting for the refill's load would double its latency.
         let mut saved = bits;
         consume!(entry);
         if entry & LITERAL != 0 {
@@ -448,8 +447,8 @@ fn fast<T: Sym>(br: &mut Bits, lit: &[u32], dist: &[u32], out: &mut Vec<T>) -> R
                 consume!(entry);
                 if entry & LITERAL != 0 {
                     push!(entry);
-                    refill!();
                     entry = root!(lit, LIT_ROOT);
+                    refill!();
                     continue;
                 }
             }
@@ -463,46 +462,51 @@ fn fast<T: Sym>(br: &mut Bits, lit: &[u32], dist: &[u32], out: &mut Vec<T>) -> R
             consume!(entry);
             if entry & LITERAL != 0 {
                 push!(entry);
-                refill!();
                 entry = root!(lit, LIT_ROOT);
+                refill!();
                 continue;
             }
             if entry & SPECIAL != 0 {
                 break if entry & END != 0 { Ok(true) } else { Err(()) };
             }
         }
-        let length =
-            (entry >> 16) as usize + (low(saved, entry & 0xFF) >> ((entry >> 8) & 31)) as usize;
+        let length = value!(entry, saved);
 
-        // A distance takes up to 28 bits.
-        refill!();
         entry = root!(dist, DIST_ROOT);
         if entry & SPECIAL != 0 {
             if entry & SUBTABLE == 0 {
                 break Err(());
             }
+            refill!();
             consume!(entry);
             entry = sub!(dist, entry);
             if entry & SPECIAL != 0 {
                 break Err(());
             }
+        } else if left & 0xFF < DIST_ROOT + 13 + LIT_ROOT {
+            // Rare, and a predicted branch does not hold up what follows like a refill does.
+            refill!();
         }
-        let distance =
-            (entry >> 16) as usize + (low(bits, entry & 0xFF) >> ((entry >> 8) & 31)) as usize;
+        let distance = value!(entry, bits);
         consume!(entry);
-        if distance > n {
+        // SAFETY: both point into the output.
+        let before = unsafe { to.offset_from_unsigned(base) };
+        if distance > before {
             break Err(());
         }
         // Looking the next symbol up before the copy lets both run side by side.
-        refill!();
         entry = root!(lit, LIT_ROOT);
-        // SAFETY: distance <= n, and the match and what its copy writes past it fit in SLACK.
-        unsafe { copy_match(base.add(n), distance, length) };
-        n += length;
+        refill!();
+        // SAFETY: `distance` was checked, and the match and what its copy writes past it fit
+        // in SLACK.
+        unsafe { copy_match(to, before, distance, length) };
+        to = to.wrapping_add(length);
     };
-    // SAFETY: every slot below n was written.
-    unsafe { out.set_len(n) };
-    br.pos = at * 8 - (left & 0xFF) as usize;
+    // SAFETY: the pointers never left the buffers.
+    unsafe {
+        *written = to.offset_from_unsigned(base);
+        br.pos = from.offset_from_unsigned(data.as_ptr()) * 8 - (left & 0xFF) as usize;
+    }
     result
 }
 
@@ -533,7 +537,7 @@ fn careful<T: Sym>(br: &mut Bits, lit: &[u32], dist: &[u32], out: &mut Vec<T>) -
         }
         // SAFETY: distance <= n, and the match and what its copy writes past it fit in SLACK.
         unsafe {
-            copy_match(out.as_mut_ptr().add(n), distance, length);
+            copy_match(out.as_mut_ptr().add(n), n, distance, length);
             out.set_len(n + length);
         }
     }
@@ -772,8 +776,10 @@ impl Symbols {
         unsafe {
             let [low, high] = std::mem::transmute::<[u16; 16], [__m128i; 2]>(symbols);
             let lookup = |symbols| {
-                let words =
-                    _mm256_i32gather_epi32::<1>(self.0.as_ptr().cast(), _mm256_cvtepu16_epi32(symbols));
+                let words = _mm256_i32gather_epi32::<1>(
+                    self.0.as_ptr().cast(),
+                    _mm256_cvtepu16_epi32(symbols),
+                );
                 _mm256_and_si256(words, _mm256_set1_epi32(0xFF))
             };
             // Packing works per 128-bit half, so the quarters have to be put in order.

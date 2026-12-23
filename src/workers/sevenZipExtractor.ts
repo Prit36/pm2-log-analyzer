@@ -1,12 +1,10 @@
-import { compileZipCoreModule } from "../wasm/loadZipCore";
-import { inspect_sevenz, sevenz_crc_combine } from "../wasm/pkg_zip/zip_core.js";
+import { type ZipCore, zipCore } from "../wasm/zipCore";
 import type { SevenZipDecoded, SevenZipJob } from "./sevenZipDecodeWorker";
 
 type SevenBlock = {
   start: number;
   size: number;
   unpacked: number;
-  dictionary: number;
   crc: number | null;
 };
 type SevenFile = {
@@ -17,7 +15,7 @@ type SevenFile = {
   directory: boolean;
 };
 type SevenIndex = { blocks: SevenBlock[]; files: SevenFile[] };
-type Segment = { start: number; end: number; offset: number; size: number; dictionary: number };
+type Segment = { start: number; end: number; offset: number; size: number };
 type PlannedFile = SevenFile & { offset: number; skip: boolean; checksum: number };
 type DecodeOutcome = { ok: true; value: SevenZipDecoded } | { ok: false; error: Error };
 
@@ -34,20 +32,12 @@ async function scanSegments(file: File, block: SevenBlock): Promise<Segment[] | 
   let offset = 0;
   let size = 0;
   let groupSize = 0;
-  let largestGroup = 0;
   const flush = () => {
     if (!size) return;
-    segments.push({
-      start,
-      end: position,
-      offset,
-      size,
-      dictionary: Math.min(block.dictionary, Math.max(4096, largestGroup, groupSize)),
-    });
+    segments.push({ start, end: position, offset, size });
     offset += size;
     start = position;
     size = 0;
-    largestGroup = 0;
     groupSize = 0;
   };
   while (position < end) {
@@ -66,7 +56,6 @@ async function scanSegments(file: File, block: SevenBlock): Promise<Segment[] | 
     const reset = control >= 0xe0 || control === 1;
     if (position === block.start && !reset) return;
     if (reset) {
-      largestGroup = Math.max(largestGroup, groupSize);
       groupSize = 0;
       if (size >= WINDOW) flush();
     }
@@ -100,6 +89,7 @@ function decode(worker: Worker, job: SevenZipJob): Promise<SevenZipDecoded> {
 /** Parallelize only independently decodable LZMA2 ranges; retain the general decoder fallback. */
 export async function extractSevenZip(
   file: File,
+  zip: ZipCore,
   onEntry: (path: string, bytes: Uint8Array, crc32: number | null) => void,
   onSkipped: (path: string) => void,
   shouldSkip: (path: string) => boolean,
@@ -111,7 +101,7 @@ export async function extractSevenZip(
     file.slice(0, 32).arrayBuffer(),
     file.slice(tailStart).arrayBuffer(),
   ]);
-  const json = inspect_sevenz(
+  const json = zip.inspect_sevenz(
     new Uint8Array(signature),
     new Uint8Array(tail),
     tailStart,
@@ -146,16 +136,13 @@ export async function extractSevenZip(
     if (!segments) return;
     plans.push({ files, segments });
   }
-  const module = await compileZipCoreModule();
+  const module = await zipCore.compile();
   let workerBytes = WINDOW;
   let jobs = 0;
   for (const plan of plans) {
     jobs += plan.segments.length;
     for (const segment of plan.segments)
-      workerBytes = Math.max(
-        workerBytes,
-        segment.dictionary + 2 * segment.size + 2 * (segment.end - segment.start),
-      );
+      workerBytes = Math.max(workerBytes, 2 * segment.size + 2 * (segment.end - segment.start));
   }
   const count = Math.min(
     workerCap,
@@ -197,7 +184,6 @@ export async function extractSevenZip(
         // Handle every rejection immediately, even while an earlier range is awaited.
         return decode(workers[index % count]!, {
           input: file.slice(segment.start, segment.end),
-          dictionary: segment.dictionary,
           size: segment.size,
           parts,
         }).then<DecodeOutcome, DecodeOutcome>(
@@ -222,7 +208,7 @@ export async function extractSevenZip(
           const end = Math.min(entry.offset + entry.size, segment.offset + segment.size);
           if (begin >= end) continue;
           if (entry.crc !== null)
-            entry.checksum = sevenz_crc_combine(
+            entry.checksum = zip.sevenz_crc_combine(
               entry.checksum,
               result.checksums[checksumIndex++]!,
               end - begin,

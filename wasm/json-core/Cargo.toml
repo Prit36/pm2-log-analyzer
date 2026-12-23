@@ -1,0 +1,9 @@
+[package]
+name = "json-core"
+version = "0.1.0"
+edition = "2024"
+description = "JSON writing and reading, and number formatting, shared by all cores"
+license = "MIT"
+
+[dependencies]
+simd-core = { path = "../simd-core" }

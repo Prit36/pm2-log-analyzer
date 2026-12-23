@@ -1,5 +1,4 @@
-import init, { NginxAggregator } from "../wasm/pkg_nginx/nginx_core.js";
-import { compileNginxCoreModule } from "../wasm/loadNginxCore";
+import { nginxCore } from "../wasm/nginxCore";
 import type { NginxFilters, NginxQuery, NginxResult } from "../nginx/types";
 import type { ParseProgress } from "../store/analysisStore";
 import { LineCutter, type LinePiece } from "../utils/lineCutter";
@@ -43,11 +42,7 @@ const requests = new Map<
   number,
   { resolve: (response: NginxShardResponse) => void; reject: (error: Error) => void }
 >();
-const compile = compileNginxCoreModule();
-const initialized = compile.then(async (module) => {
-  await init({ module_or_path: module });
-  return module;
-});
+const opened = nginxCore.open();
 let rpcId = 0;
 let epoch = 0;
 let queue = Promise.resolve();
@@ -70,7 +65,7 @@ function request(
 }
 
 async function ensurePool(count: number): Promise<void> {
-  const module = await initialized;
+  const module = await nginxCore.compile();
   const ready: Promise<NginxShardResponse>[] = [];
   while (pool.length < count) {
     const worker = new NginxShardWorker();
@@ -193,6 +188,7 @@ async function aggregate(
   token: number,
 ): Promise<NginxResult> {
   const json = JSON.stringify(filters);
+  const { NginxAggregator } = await opened;
   const partials = await Promise.all(
     pool.map((worker) =>
       request(worker, { type: "PARTIAL", id: ++rpcId, filters: json, pending: includePending }),
@@ -247,7 +243,7 @@ async function processMessage(message: NginxWorkerMessage, token: number): Promi
     return;
   }
   try {
-    await initialized;
+    await opened;
     checkEpoch(token);
     if (message.type === "CLEAR") {
       await Promise.all(pool.map((worker) => request(worker, { type: "CLEAR", id: ++rpcId })));
@@ -346,4 +342,4 @@ self.onmessage = ({ data }) => {
   queue = queue.then(() => processMessage(data, token));
 };
 
-void initialized.then(() => self.postMessage({ type: "READY" })).catch(() => {});
+void opened.then(() => self.postMessage({ type: "READY" })).catch(() => {});

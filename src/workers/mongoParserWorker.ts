@@ -1,7 +1,6 @@
 import { LineCutter, type LinePiece } from "../utils/lineCutter";
 import { FEED_BYTES, freeChunk } from "../utils/wasmFeed";
-import { compileMongoCoreModule } from "../wasm/loadMongoCore";
-import init, { MongoEngine } from "../wasm/pkg_mongo/mongo_core.js";
+import { mongoCore, type MongoCore, type MongoEngine } from "../wasm/mongoCore";
 import {
   DEFAULT_MONGO_FILTERS,
   mongoResult,
@@ -69,9 +68,9 @@ export type MongoWorkerResponse =
 
 let isCancelled = false;
 let engine: MongoEngine | null = null;
-let wasmMemory: WebAssembly.Memory | null = null;
+/** Set by `ensureEngine`, which every import waits for. */
+let mongo: MongoCore;
 let wasmModule: WebAssembly.Module | null = null;
-let isReady = false;
 let currentFilters: MongoFilters = { ...DEFAULT_MONGO_FILTERS };
 
 let shardPool: Worker[] = [];
@@ -93,7 +92,7 @@ const SMALL_LOG_BYTES = 8 * 1024 * 1024;
 
 /** Starts shard workers until there are `count`. They queue what they get while they start. */
 async function growShardPool(count: number): Promise<void> {
-  wasmModule ??= await compileMongoCoreModule();
+  wasmModule ??= await mongoCore.compile();
   while (shardPool.length < count) {
     const worker = new MongoShardWorkerCtor();
     worker.postMessage({ type: "INIT", module: wasmModule } satisfies MongoShardRequest);
@@ -127,19 +126,14 @@ function runShardParsed(
 }
 
 async function ensureEngine(): Promise<MongoEngine> {
-  if (isReady && engine) return engine;
-  const module = await compileMongoCoreModule();
-  const exports = await init({ module_or_path: module });
-  wasmMemory = exports.memory;
-  engine = new MongoEngine();
-  isReady = true;
-  return engine;
+  mongo = await mongoCore.open();
+  return (engine ??= new mongo.MongoEngine());
 }
 
 /** Imports fill an engine of their own, so a failed or cancelled one keeps the loaded data. */
 async function newEngine(): Promise<MongoEngine> {
   await ensureEngine();
-  return new MongoEngine();
+  return new mongo.MongoEngine();
 }
 
 function commitEngine(next: MongoEngine) {
@@ -147,16 +141,11 @@ function commitEngine(next: MongoEngine) {
   engine = next;
 }
 
-let cachedWasmU8: Uint8Array | null = null;
-
 function feed(eng: MongoEngine, bytes: Uint8Array) {
   for (let offset = 0; offset < bytes.length; offset += FEED_BYTES) {
     const part = bytes.subarray(offset, offset + FEED_BYTES);
     const ptr = eng.ingest_ptr(part.length);
-    if (!cachedWasmU8 || cachedWasmU8.buffer !== wasmMemory!.buffer) {
-      cachedWasmU8 = new Uint8Array(wasmMemory!.buffer);
-    }
-    cachedWasmU8.set(part, ptr);
+    new Uint8Array(mongo.memory.buffer).set(part, ptr);
     eng.feed(part.length, 0);
   }
 }
@@ -297,7 +286,7 @@ async function parseFileSharded(
   };
 
   const workerRun = async (worker: Worker) => {
-    for (let running = parseNext(worker); running; ) {
+    for (let running = parseNext(worker); running;) {
       const { shardIndex, wire } = await running;
       if (isCancelled || ep !== epoch) return;
       // The worker goes on with its next range while this one is merged.
@@ -370,7 +359,7 @@ function openShard(session: StreamSession, source: StreamSource) {
   source.shards++;
   source.merged = Promise.all([result.promise, source.merged]).then(([wire]) => {
     if (session !== streamSession) return;
-    source.engine ??= new MongoEngine();
+    source.engine ??= new mongo.MongoEngine();
     const bytes = new Uint8Array(wire);
     source.engine.merge_shard_bytes(bytes);
     freeChunk(bytes);

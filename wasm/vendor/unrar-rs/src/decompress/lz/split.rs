@@ -6,7 +6,7 @@
 //! whole blocks that starts with tables into an operation tape, while one
 //! [`SplitMember`] applies the tapes in order to the dictionary, the only part
 //! that depends on all earlier output. The browser has no threads to run the
-//! rayon decoder, so its workers decode a member this way.
+//! parallel decoder, so its workers decode a member this way.
 
 use std::io::Write;
 

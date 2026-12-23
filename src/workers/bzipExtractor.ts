@@ -1,5 +1,4 @@
-import { BzipScanner, TarStream } from "../wasm/pkg_zip/zip_core.js";
-import { compileZipCoreModule } from "../wasm/loadZipCore";
+import { type ZipCore, zipCore } from "../wasm/zipCore";
 import type { BzipDecoded, BzipJob } from "./bzipDecodeWorker";
 
 type Marker = { bit: number; end: boolean };
@@ -27,12 +26,12 @@ function bits(bytes: Uint8Array, start: number, length: number): number {
 /** Decode independent Bzip2 blocks in a bounded pool, then feed TAR in stream order. */
 export async function extractBzipTar(
   file: File,
-  memory: WebAssembly.Memory,
+  zip: ZipCore,
   onEntry: (path: string, data: Uint8Array) => void,
   onSkipped: (path: string) => void,
   workerCap: number,
 ): Promise<number> {
-  const scanner = new BzipScanner();
+  const scanner = new zip.BzipScanner();
   let markers: Marker[];
   try {
     for (let offset = 0; offset < file.size; offset += 8 * 1024 * 1024) {
@@ -54,20 +53,20 @@ export async function extractBzipTar(
     navigator.hardwareConcurrency || 4,
     Math.max(1, blocks.length),
   );
-  const module = await compileZipCoreModule();
+  const module = await zipCore.compile();
   const workers: Worker[] = [];
   let output = new Uint8Array();
   let path = "";
   let written = 0;
-  const tar = new TarStream(
-    (name: string, size: number) => {
+  const tar = new zip.TarStream(
+    (name, size) => {
       path = name;
       output = new Uint8Array(size);
       written = 0;
     },
-    (pointer: number, length: number) => {
-      output.set(new Uint8Array(memory.buffer, pointer, length), written);
-      written += length;
+    (bytes) => {
+      output.set(bytes, written);
+      written += bytes.length;
     },
     () => {
       onEntry(path, output);

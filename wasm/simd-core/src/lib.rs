@@ -1,4 +1,15 @@
-//! Byte scanning shared by the log cores: AVX2 or SSE2 natively, SIMD128 in Wasm.
+//! Byte scanning, hashing and checksums shared by all cores: AVX2 or SSE2 natively, SIMD128
+//! in Wasm.
+
+mod copy;
+mod crc;
+mod hash;
+mod search;
+
+pub use copy::{COPY_SLACK, copy_match, shuffle};
+pub use crc::{crc32, crc32_combine, crc64};
+pub use hash::{HashMap, HashSet, hash_bytes};
+pub use search::{Needle, find, find_byte, rfind_byte};
 
 // SAFETY for this module: SSE2 is part of x86-64, and the load stays inside its array and
 // needs no alignment.
@@ -42,6 +53,17 @@ mod lanes {
             _mm_movemask_epi8(found) as u16
         }
     }
+
+    /// Whether any of 128 bytes equals `wanted`.
+    #[cfg(not(target_feature = "avx2"))]
+    #[inline(always)]
+    pub fn has_byte(bytes: &[u8; 128], wanted: u8) -> bool {
+        let parts = bytes.as_chunks().0.iter();
+        let found = parts.fold(splat(0), |found, part| unsafe {
+            _mm_or_si128(found, _mm_cmpeq_epi8(load(part), splat(wanted)))
+        });
+        unsafe { _mm_movemask_epi8(found) != 0 }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -79,6 +101,16 @@ mod lanes {
             v128_or(found, u8x16_eq(bytes, splat(byte)))
         });
         i8x16_bitmask(found)
+    }
+
+    /// Whether any of 128 bytes equals `wanted`.
+    #[inline(always)]
+    pub fn has_byte(bytes: &[u8; 128], wanted: u8) -> bool {
+        let parts = bytes.as_chunks().0.iter();
+        let found = parts.fold(splat(0), |found, part| {
+            v128_or(found, u8x16_eq(load(part), splat(wanted)))
+        });
+        v128_any_true(found)
     }
 }
 
@@ -121,6 +153,7 @@ pub fn leading_digits(bytes: &[u8; 16]) -> usize {
 /// One bit per byte of a 64-byte block, the first byte lowest.
 #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
 mod blocks {
+    pub use super::lanes::has_byte;
     use super::lanes::{Half, equal, equal_any, load, splat, within};
 
     #[inline(always)]
@@ -135,6 +168,12 @@ mod blocks {
     #[inline(always)]
     pub fn equal_mask(block: &[u8; 64], wanted: u8) -> u64 {
         bits(block, |bytes| equal(bytes, splat(wanted)))
+    }
+
+    /// Which of 64 places hold `first` in the one block and `second` in the other.
+    #[inline(always)]
+    pub fn pair_mask(a: &[u8; 64], first: u8, b: &[u8; 64], second: u8) -> u64 {
+        equal_mask(a, first) & equal_mask(b, second)
     }
 
     /// Which of 64 bytes are one of `wanted`.
@@ -178,6 +217,34 @@ mod blocks {
         bits(block, |bytes| unsafe {
             _mm256_cmpeq_epi8(bytes, _mm256_set1_epi8(wanted as i8))
         })
+    }
+
+    /// Whether any of 128 bytes equals `wanted`.
+    #[inline(always)]
+    pub fn has_byte(bytes: &[u8; 128], wanted: u8) -> bool {
+        let found = bytes.as_chunks::<32>().0.iter().map(|bytes| unsafe {
+            let bytes = _mm256_loadu_si256(bytes.as_ptr().cast());
+            _mm256_cmpeq_epi8(bytes, _mm256_set1_epi8(wanted as i8))
+        });
+        let found = found.reduce(|a, b| unsafe { _mm256_or_si256(a, b) });
+        found.is_some_and(|found| unsafe { _mm256_movemask_epi8(found) != 0 })
+    }
+
+    /// Which of 64 places hold `first` in the one block and `second` in the other.
+    #[inline(always)]
+    pub fn pair_mask(a: &[u8; 64], first: u8, b: &[u8; 64], second: u8) -> u64 {
+        #[inline(always)]
+        fn equal(half: &[u8; 32], wanted: u8) -> __m256i {
+            unsafe {
+                let bytes = _mm256_loadu_si256(half.as_ptr().cast());
+                _mm256_cmpeq_epi8(bytes, _mm256_set1_epi8(wanted as i8))
+            }
+        }
+        let (a, b) = (a.as_chunks().0, b.as_chunks().0);
+        let low = unsafe { _mm256_and_si256(equal(&a[0], first), equal(&b[0], second)) };
+        let high = unsafe { _mm256_and_si256(equal(&a[1], first), equal(&b[1], second)) };
+        let [low, high] = [low, high].map(|found| unsafe { _mm256_movemask_epi8(found) } as u32);
+        u64::from(low) | u64::from(high) << 32
     }
 
     /// Which of 64 bytes are one of `wanted`, which are ASCII and differ in their low four
@@ -263,6 +330,37 @@ pub fn find_at_most(bytes: &[u8], mut from: usize, limit: u8) -> usize {
         from += 64;
     }
     bytes.len()
+}
+
+/// Index of the first four equal bytes in a row at or after `from`.
+#[inline]
+pub fn find_four_equal(bytes: &[u8], mut from: usize) -> Option<usize> {
+    while let Some(part) = bytes.get(from..).and_then(<[u8]>::first_chunk::<19>) {
+        let [a, b, c, d] = [0, 1, 2, 3].map(|at| load(part[at..].first_chunk().unwrap()));
+        let mask = equal(a, b) & equal(b, c) & equal(c, d);
+        if mask != 0 {
+            return Some(from + mask.trailing_zeros() as usize);
+        }
+        from += 16;
+    }
+    let mut rest = bytes.get(from..)?.windows(4);
+    Some(from + rest.position(|four| four.iter().all(|byte| *byte == four[0]))?)
+}
+
+/// How many bytes from the start of `bytes` a JSON string can hold as they are: those before
+/// the first control character, quote or backslash.
+#[inline]
+pub fn json_plain(bytes: &[u8]) -> usize {
+    let (parts, rest) = bytes.as_chunks();
+    for (index, part) in parts.iter().enumerate() {
+        let part = load(part);
+        let special = equal_any(part, [b'"', b'\\']) | within(part, splat(0), splat(0x1F));
+        if special != 0 {
+            return index * 16 + special.trailing_zeros() as usize;
+        }
+    }
+    let special = |&byte: &u8| byte < b' ' || byte == b'"' || byte == b'\\';
+    bytes.len() - rest.len() + rest.iter().position(special).unwrap_or(rest.len())
 }
 
 /// Index of the first of the `wanted` bytes at or after `from`. Meant for short distances,
@@ -420,63 +518,34 @@ impl Iterator for Positions<'_> {
     }
 }
 
-/// CRC-32 of `bytes`, continuing from the CRC-32 of the bytes before them (0 at the start).
-#[cfg(not(target_arch = "wasm32"))]
-pub fn crc32(bytes: &[u8], previous: u32) -> u32 {
-    let mut hasher = crc32fast::Hasher::new_with_initial(previous);
-    hasher.update(bytes);
-    hasher.finalize()
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// CRC-32 of `bytes`, continuing from the CRC-32 of the bytes before them (0 at the start).
-///
-/// Wasm has no carry-less multiply, which leaves `crc32fast` with table lookups. This one
-/// only needs XOR: modulo the CRC-32 polynomial `x^300 = x^155 + x^117 + x^89 + 1`, and
-/// squaring that seven times gives the same relation between 16-byte blocks. So each block
-/// can be added to the ones 145, 183, 211 and 300 places later, until only the last 300
-/// are left for the tables. About 5x faster.
-#[cfg(target_arch = "wasm32")]
-pub fn crc32(bytes: &[u8], previous: u32) -> u32 {
-    use core::arch::wasm32::*;
-    const LAG: usize = 300;
-    const STEP: usize = 1024;
-
-    let (blocks, _) = bytes.as_chunks::<16>();
-    let folded = blocks.len().saturating_sub(LAG) / STEP * STEP;
-    if folded == 0 {
-        let mut hasher = crc32fast::Hasher::new_with_initial(previous);
-        hasher.update(bytes);
-        return hasher.finalize();
-    }
-    // SAFETY: a block is 16 readable bytes, and unaligned loads are allowed.
-    let load = |block: &[u8; 16]| unsafe { v128_load(block.as_ptr().cast()) };
-    // The last `LAG` folded blocks, then the ones being folded.
-    let mut lane = [u64x2_splat(0); LAG + STEP];
-    let mut state = u32x4(!previous, 0, 0, 0);
-    for group in blocks[..folded].as_chunks::<STEP>().0 {
-        for i in 0..STEP {
-            let near = v128_xor(lane[i + 117], lane[i + 155]);
-            let far = v128_xor(lane[i], lane[i + 89]);
-            let data = v128_xor(load(&group[i]), state);
-            lane[i + LAG] = v128_xor(data, v128_xor(near, far));
-            state = u64x2_splat(0);
-        }
-        lane.copy_within(STEP.., 0);
-    }
-    let mut tail = [0u8; LAG * 16];
-    for (i, out) in tail.as_chunks_mut::<16>().0.iter_mut().enumerate() {
-        let mut block = load(&blocks[folded + i]);
-        for back in [0, 89, 117, 155] {
-            if i + back < LAG {
-                block = v128_xor(block, lane[i + back]);
+    #[test]
+    fn searches_agree_with_plain_loops() {
+        let mut state = 7u32;
+        for length in 0..600 {
+            let bytes: Vec<u8> = (0..length)
+                .map(|_| {
+                    state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    b"aab\"\\\n"[(state >> 16) as usize % if length % 2 == 0 { 3 } else { 6 }]
+                })
+                .collect();
+            for from in [0, 1, length / 2, length, length + 1] {
+                let rest = bytes.get(from..).unwrap_or_default();
+                let four = rest
+                    .windows(4)
+                    .position(|four| four.iter().all(|byte| *byte == four[0]));
+                assert_eq!(find_four_equal(&bytes, from), four.map(|at| from + at));
+                let any = rest.iter().position(|byte| b"\"\n".contains(byte));
+                assert_eq!(find_any(&bytes, from, *b"\"\n"), any.map(|at| from + at));
+                let special = |byte: &u8| b"\"\\\n".contains(byte);
+                assert_eq!(
+                    json_plain(rest),
+                    rest.iter().position(special).unwrap_or(rest.len())
+                );
             }
         }
-        // SAFETY: `out` is 16 writable bytes.
-        unsafe { v128_store(out.as_mut_ptr().cast(), block) };
     }
-    // The register is already folded in, so the tables start from an empty one.
-    let mut hasher = crc32fast::Hasher::new_with_initial(!0);
-    hasher.update(&tail);
-    hasher.update(&bytes[(folded + LAG) * 16..]);
-    hasher.finalize()
 }

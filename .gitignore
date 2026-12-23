@@ -45,13 +45,7 @@ coverage/
 .vite/
 
 # Rust / Wasm build intermediates (committed artifact lives in src/wasm/)
-wasm/pm2-core/target/
-wasm/mongo-core/target/
-wasm/nginx-core/target/
-wasm/simd-core/target/
-wasm/zip-core/target/
-wasm/rar-core/target/
-wasm/xlsx-core/target/
+wasm/*/target/
 desktop/target/
 
 # Package manager (optional - lock files are often committed)

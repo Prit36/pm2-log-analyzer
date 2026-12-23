@@ -1,7 +1,6 @@
 import { createMemo, createRoot, createSignal, For, Show } from "solid-js";
 import { Dynamic, type JSX } from "@solidjs/web";
-import ArrowDown from "@lucide/solid/icons/arrow-down";
-import ArrowUpDown from "@lucide/solid/icons/arrow-up-down";
+import { ArrowDown, ArrowUpDown } from "./icons";
 import type { AppMode } from "../../store/appModeStore";
 import { ariaBool } from "../../utils/aria";
 import { cn } from "../../utils/cn";

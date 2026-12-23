@@ -98,7 +98,6 @@ impl RarArchive {
                 Some(Checksum::Crc32(crc)) => Some(crc),
                 _ => None,
             },
-            mtime: member.mtime,
             compression: member.compression,
             is_encrypted: member.is_encrypted,
             is_symlink: member.is_symlink,

@@ -4,9 +4,8 @@ mod filter;
 mod report;
 mod tally;
 mod users;
-mod write;
 
-use hashbrown::HashMap;
+use simd_core::HashMap;
 use std::hash::Hash;
 
 use crate::fingerprint::{pattern_fields, plan_indexes};
@@ -91,7 +90,7 @@ struct Context<'a> {
 
 impl<'a> Context<'a> {
     fn new(engine: &'a Engine) -> Self {
-        let mut first: HashMap<&str, u32> = HashMap::new();
+        let mut first: HashMap<&str, u32> = HashMap::default();
         let groups = engine
             .shapes
             .iter()
@@ -199,7 +198,7 @@ impl Groups {
 
     /// Totals per `key`.
     fn by<K: Eq + Hash>(&self, key: impl Fn(&Cell) -> K) -> HashMap<K, Tally> {
-        let mut totals: HashMap<K, Tally> = HashMap::new();
+        let mut totals: HashMap<K, Tally> = HashMap::default();
         for (cell, tally) in &self.cells {
             totals.entry(key(cell)).or_default().merge(tally);
         }
@@ -208,7 +207,7 @@ impl Groups {
 
     /// Totals per namespace and index.
     fn indexes(&self, context: &Context) -> HashMap<(u32, u32), Tally> {
-        let mut totals: HashMap<(u32, u32), Tally> = HashMap::new();
+        let mut totals: HashMap<(u32, u32), Tally> = HashMap::default();
         for (cell, tally) in &self.cells {
             for &index in &context.plan_indexes[cell.plan as usize] {
                 let total = totals.entry((cell.namespace, index)).or_default();
@@ -220,7 +219,7 @@ impl Groups {
 
     /// Every shape, most time first.
     fn shapes(&self) -> Vec<ShapeTally> {
-        let mut shapes: HashMap<(u32, u8, u32), ShapeTally> = HashMap::new();
+        let mut shapes: HashMap<(u32, u8, u32), ShapeTally> = HashMap::default();
         for (cell, tally) in &self.cells {
             let shape = shapes
                 .entry((cell.namespace, cell.op, cell.group))
@@ -451,10 +450,10 @@ pub fn log_line(engine: &Engine, kind: &str, index: u32) -> String {
     let Some((exact, line)) = line else {
         return "null".into();
     };
-    let mut json = write::Json::with_capacity(line.len() + 64);
+    let mut json = json_core::Json::with_capacity(line.len() + 64);
     json.object(|json| {
-        json.key("exact").number(exact);
-        json.key("line").string(&String::from_utf8_lossy(line));
+        json.key("exact").value(exact);
+        json.key("line").value(&*String::from_utf8_lossy(line));
     });
     json.finish()
 }

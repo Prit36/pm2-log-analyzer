@@ -1,24 +1,15 @@
-use std::fmt::Write as _;
+use js_core::Function;
+use json_core::to_json;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
-use std::time::UNIX_EPOCH;
 use unrar_rs::{
     CompressionMethod, DecodeMode, MemberInfo, RarArchive, SEGMENT_PADDING, SegmentDecoder,
     SplitMember,
 };
-use wasm_bindgen::prelude::*;
 
 struct BlobReader {
-    read: js_sys::Function,
+    read: Function,
     position: u64,
     length: u64,
-}
-
-fn callback_error(value: JsValue) -> io::Error {
-    io::Error::other(
-        value
-            .as_string()
-            .unwrap_or_else(|| "RAR I/O callback failed".into()),
-    )
 }
 
 impl Read for BlobReader {
@@ -30,14 +21,7 @@ impl Read for BlobReader {
         if count == 0 {
             return Ok(0);
         }
-        self.read
-            .call3(
-                &JsValue::NULL,
-                &JsValue::from_f64(self.position as f64),
-                &JsValue::from_f64(output.as_mut_ptr() as usize as f64),
-                &JsValue::from_f64(count as f64),
-            )
-            .map_err(callback_error)?;
+        self.read.read(self.position, &mut output[..count])?;
         self.position += count as u64;
         Ok(count)
     }
@@ -79,39 +63,31 @@ fn open(
     Ok((archive, entries))
 }
 
-/// Appends `text` as a JSON string.
-fn push_json_string(json: &mut String, text: &str) {
-    json.push('"');
-    for character in text.chars() {
-        match character {
-            '"' | '\\' => json.extend(['\\', character]),
-            '\0'..='\x1f' => {
-                let _ = write!(json, "\\u{:04x}", character as u32);
-            }
-            _ => json.push(character),
-        }
-    }
-    json.push('"');
+struct Entry {
+    name: String,
+    size: u64,
+    packed: u64,
+    /// Method 0, whose data is only copied.
+    stored: bool,
+    directory: bool,
+    /// Of the unpacked bytes. Archives made with BLAKE2 checksums have none.
+    crc32: Option<u32>,
 }
 
-struct Output<'a> {
-    callback: &'a js_sys::Function,
+to_json!(snake_case Entry { name, size, packed, stored, directory, crc32 });
+
+struct Output {
+    callback: Function,
     written: u64,
     size: u64,
 }
 
-impl Write for Output<'_> {
+impl Write for Output {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if bytes.len() as u64 > self.size - self.written {
             return Err(io::Error::other("RAR entry exceeds its declared size"));
         }
-        self.callback
-            .call2(
-                &JsValue::NULL,
-                &JsValue::from_f64(bytes.as_ptr() as usize as f64),
-                &JsValue::from_f64(bytes.len() as f64),
-            )
-            .map_err(callback_error)?;
+        self.callback.bytes(bytes)?;
         self.written += bytes.len() as u64;
         Ok(bytes.len())
     }
@@ -120,7 +96,6 @@ impl Write for Output<'_> {
     }
 }
 
-#[wasm_bindgen]
 pub struct RarExtractor {
     archive: RarArchive,
     entries: Vec<MemberInfo>,
@@ -128,226 +103,202 @@ pub struct RarExtractor {
     split: Option<(SplitMember, u64, u64)>,
 }
 
-fn rar_error(error: unrar_rs::RarError) -> JsValue {
-    JsValue::from_str(&error.to_string())
-}
-
-#[wasm_bindgen]
-impl RarExtractor {
-    #[wasm_bindgen(constructor)]
-    pub fn new(length: f64, read: js_sys::Function) -> Result<RarExtractor, JsValue> {
-        // Members decode from their own 4 MiB stage, which larger reads fill directly, so
-        // this buffer only serves the headers.
-        let source = BufReader::with_capacity(
-            256 * 1024,
-            BlobReader {
-                read,
-                position: 0,
-                length: length as u64,
-            },
-        );
-        let (archive, entries) = open(source).map_err(|error| JsValue::from_str(&error))?;
-        Ok(Self {
-            archive,
-            entries,
-            split: None,
-        })
-    }
-
-    /// JSON list of the members, the `RarManifestEntry[]` of `archiveExtractWorker.ts`.
-    /// `packed` and `stored` (method 0, only copied) balance decoders; `crc32` is of the
-    /// unpacked bytes, and archives made with BLAKE2 checksums have none.
-    pub fn manifest(&self) -> String {
-        let mut json = String::from("[");
-        for entry in &self.entries {
-            if json.len() > 1 {
-                json.push(',');
-            }
-            json.push_str("{\"name\":");
-            push_json_string(&mut json, &entry.name);
-            let directory = entry.is_directory
-                || entry.is_symlink
-                || entry.is_hardlink
-                || entry.is_file_copy;
-            let _ = write!(
-                json,
-                ",\"size\":{},\"packed\":{},\"stored\":{},\"directory\":{directory},\"crc32\":{},\"modifiedMs\":{}}}",
-                entry.unpacked_size.unwrap(),
-                entry.compressed_size,
-                entry.compression.method == CompressionMethod::Store,
-                entry.crc32.map_or("null".into(), |crc| crc.to_string()),
-                entry
-                    .mtime
-                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                    .map_or("null".into(), |time| time.as_millis().to_string()),
+js_core::export! {
+    impl RarExtractor {
+        pub fn new(length: f64, read: Function) -> Result<RarExtractor, String> {
+            // Members decode from their own 4 MiB stage, which larger reads fill directly, so
+            // this buffer only serves the headers.
+            let source = BufReader::with_capacity(
+                256 * 1024,
+                BlobReader {
+                    read,
+                    position: 0,
+                    length: length as u64,
+                },
             );
-        }
-        json.push(']');
-        json
-    }
-
-    /// Whether members continue an earlier member's dictionary and must decode in order.
-    pub fn solid(&self) -> bool {
-        self.archive.is_solid() || self.entries.iter().any(|entry| entry.compression.solid)
-    }
-
-    pub fn skip(&mut self, index: usize) -> Result<(), JsValue> {
-        self.archive
-            .by_index(index)
-            .and_then(|entry| entry.skip())
-            .map(|_| ())
-            .map_err(|error| JsValue::from_str(&error.to_string()))
-    }
-
-    pub fn extract(&mut self, index: usize, callback: &js_sys::Function) -> Result<f64, JsValue> {
-        let info = self
-            .entries
-            .get(index)
-            .ok_or_else(|| JsValue::from_str("Invalid RAR entry index"))?;
-        let size = info.unpacked_size.unwrap();
-        if size > 0x7fffffff {
-            return Err(JsValue::from_str(
-                "RAR entry exceeds the browser size limit",
-            ));
-        }
-        let mut output = Output {
-            callback,
-            written: 0,
-            size,
-        };
-        self.archive
-            .by_index(index)
-            .and_then(|entry| entry.copy_to(&mut output))
-            .map_err(|error| JsValue::from_str(&error.to_string()))?;
-        if output.written != size {
-            return Err(JsValue::from_str("Incomplete RAR entry"));
-        }
-        Ok(size as f64)
-    }
-
-    /// `[offset, length, version]` of a member's packed data when other workers can
-    /// decode its blocks (`RarSegmentDecoder`), else nothing.
-    pub fn split_range(&self, index: usize) -> Vec<f64> {
-        self.archive
-            .split_range(index)
-            .map_or_else(Vec::new, |range| {
-                vec![range.offset as f64, range.len as f64, range.version.into()]
+            let (archive, entries) = open(source)?;
+            Ok(Self {
+                archive,
+                entries,
+                split: None,
             })
-    }
-
-    /// Starts a member from `split_range`: its segments follow in order through
-    /// `split_apply` or `split_decode`, then `split_end`.
-    pub fn split_begin(&mut self, index: usize) -> Result<(), JsValue> {
-        let size = self
-            .entries
-            .get(index)
-            .and_then(|info| info.unpacked_size)
-            .ok_or_else(|| JsValue::from_str("Invalid RAR entry index"))?;
-        if size > 0x7fffffff {
-            return Err(JsValue::from_str(
-                "RAR entry exceeds the browser size limit",
-            ));
         }
-        let member = self.archive.split_member(index).map_err(rar_error)?;
-        self.split = Some((member, 0, size));
-        Ok(())
-    }
 
-    /// Applies the next segment's tape from `RarSegmentDecoder`.
-    pub fn split_apply(
-        &mut self,
-        words: &[u32],
-        literals: &[u8],
-        callback: &js_sys::Function,
-    ) -> Result<(), JsValue> {
-        let (member, written, size) = self.split.as_mut().ok_or("No RAR member in segments")?;
-        let mut output = Output {
-            callback,
-            written: *written,
-            size: *size,
-        };
-        let result = member.apply(words, literals, &mut output);
-        *written = output.written;
-        result.map_err(rar_error)
-    }
-
-    /// Decodes the next segment here: whole blocks `input[..length]`, then padding.
-    pub fn split_decode(
-        &mut self,
-        input: &[u8],
-        length: usize,
-        callback: &js_sys::Function,
-    ) -> Result<(), JsValue> {
-        let (member, written, size) = self.split.as_mut().ok_or("No RAR member in segments")?;
-        let mut output = Output {
-            callback,
-            written: *written,
-            size: *size,
-        };
-        let result = member.decode(input, length, &mut output);
-        *written = output.written;
-        result.map_err(rar_error)
-    }
-
-    /// Writes the rest of the member and checks its size and checksum.
-    pub fn split_end(&mut self, callback: &js_sys::Function) -> Result<f64, JsValue> {
-        let (member, written, size) = self.split.take().ok_or("No RAR member in segments")?;
-        let mut output = Output {
-            callback,
-            written,
-            size,
-        };
-        self.archive
-            .finish_split(member, &mut output)
-            .map_err(rar_error)?;
-        if output.written != size {
-            return Err(JsValue::from_str("Incomplete RAR entry"));
+        /// JSON list of the members, the `RarManifestEntry[]` of `archiveExtractWorker.ts`.
+        pub fn manifest(&self) -> String {
+            let entry = |entry: &MemberInfo| Entry {
+                name: entry.name.clone(),
+                size: entry.unpacked_size.unwrap(),
+                packed: entry.compressed_size,
+                stored: entry.compression.method == CompressionMethod::Store,
+                directory: entry.is_directory
+                    || entry.is_symlink
+                    || entry.is_hardlink
+                    || entry.is_file_copy,
+                crc32: entry.crc32,
+            };
+            json_core::to_string(&self.entries.iter().map(entry).collect::<Vec<_>>())
         }
-        Ok(size as f64)
+
+        /// Whether members continue an earlier member's dictionary and must decode in order.
+        pub fn solid(&self) -> bool {
+            self.archive.is_solid() || self.entries.iter().any(|entry| entry.compression.solid)
+        }
+
+        pub fn skip(&mut self, index: usize) -> Result<(), String> {
+            self.archive
+                .by_index(index)
+                .and_then(|entry| entry.skip())
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        }
+
+        pub fn extract(&mut self, index: usize, callback: Function) -> Result<f64, String> {
+            let info = self
+                .entries
+                .get(index)
+                .ok_or("Invalid RAR entry index")?;
+            let size = info.unpacked_size.unwrap();
+            if size > 0x7fffffff {
+                return Err("RAR entry exceeds the browser size limit".into());
+            }
+            let mut output = Output {
+                callback,
+                written: 0,
+                size,
+            };
+            self.archive
+                .by_index(index)
+                .and_then(|entry| entry.copy_to(&mut output))
+                .map_err(|error| error.to_string())?;
+            if output.written != size {
+                return Err("Incomplete RAR entry".into());
+            }
+            Ok(size as f64)
+        }
+
+        /// `[offset, length, version]` of a member's packed data when other workers can
+        /// decode its blocks (`RarSegmentDecoder`), else nothing.
+        pub fn split_range(&self, index: usize) -> Vec<f64> {
+            self.archive
+                .split_range(index)
+                .map_or_else(Vec::new, |range| {
+                    vec![range.offset as f64, range.len as f64, range.version.into()]
+                })
+        }
+
+        /// Starts a member from `split_range`: its segments follow in order through
+        /// `split_apply` or `split_decode`, then `split_end`.
+        pub fn split_begin(&mut self, index: usize) -> Result<(), String> {
+            let size = self
+                .entries
+                .get(index)
+                .and_then(|info| info.unpacked_size)
+                .ok_or("Invalid RAR entry index")?;
+            if size > 0x7fffffff {
+                return Err("RAR entry exceeds the browser size limit".into());
+            }
+            let member = self.archive.split_member(index).map_err(|error| error.to_string())?;
+            self.split = Some((member, 0, size));
+            Ok(())
+        }
+
+        /// Applies the next segment's tape from `RarSegmentDecoder`.
+        pub fn split_apply(
+            &mut self,
+            words: &[u32],
+            literals: &[u8],
+            callback: Function,
+        ) -> Result<(), String> {
+            let (member, written, size) = self.split.as_mut().ok_or("No RAR member in segments")?;
+            let mut output = Output {
+                callback,
+                written: *written,
+                size: *size,
+            };
+            let result = member.apply(words, literals, &mut output);
+            *written = output.written;
+            result.map_err(|error| error.to_string())
+        }
+
+        /// Decodes the next segment here: whole blocks `input[..length]`, then padding.
+        pub fn split_decode(
+            &mut self,
+            input: &[u8],
+            length: usize,
+            callback: Function,
+        ) -> Result<(), String> {
+            let (member, written, size) = self.split.as_mut().ok_or("No RAR member in segments")?;
+            let mut output = Output {
+                callback,
+                written: *written,
+                size: *size,
+            };
+            let result = member.decode(input, length, &mut output);
+            *written = output.written;
+            result.map_err(|error| error.to_string())
+        }
+
+        /// Writes the rest of the member and checks its size and checksum.
+        pub fn split_end(&mut self, callback: Function) -> Result<f64, String> {
+            let (member, written, size) = self.split.take().ok_or("No RAR member in segments")?;
+            let mut output = Output {
+                callback,
+                written,
+                size,
+            };
+            self.archive
+                .finish_split(member, &mut output)
+                .map_err(|error| error.to_string())?;
+            if output.written != size {
+                return Err("Incomplete RAR entry".into());
+            }
+            Ok(size as f64)
+        }
     }
 }
 
-/// Bytes of any value that follow a segment's blocks in its buffer.
-#[wasm_bindgen]
-pub fn rar_segment_padding() -> usize {
-    SEGMENT_PADDING
+js_core::export! {
+    /// Bytes of any value that follow a segment's blocks in its buffer.
+    pub fn rar_segment_padding() -> usize {
+        SEGMENT_PADDING
+    }
 }
 
 /// Turns segments of a member into tapes for `RarExtractor.split_apply`.
-#[wasm_bindgen]
 #[derive(Default)]
 pub struct RarSegmentDecoder {
     decoder: SegmentDecoder,
 }
 
-#[wasm_bindgen]
-impl RarSegmentDecoder {
-    #[wasm_bindgen(constructor)]
-    pub fn new() -> Self {
-        Self::default()
-    }
+js_core::export! {
+    impl RarSegmentDecoder {
+        pub fn new() -> RarSegmentDecoder {
+            Self::default()
+        }
 
-    /// Decodes whole blocks `input[..length]`, then padding; `version` is from `split_range`.
-    /// The tape stays readable at `words_ptr` and `literals_ptr` until the next call.
-    pub fn decode(&mut self, input: &[u8], length: usize, version: u8) -> Result<(), JsValue> {
-        self.decoder
-            .decode(input, length, version)
-            .map_err(rar_error)
-    }
+        /// Decodes whole blocks `input[..length]`, then padding; `version` is from `split_range`.
+        /// The tape stays readable at `words_ptr` and `literals_ptr` until the next call.
+        pub fn decode(&mut self, input: &[u8], length: usize, version: u8) -> Result<(), String> {
+            self.decoder
+                .decode(input, length, version)
+                .map_err(|error| error.to_string())
+        }
 
-    pub fn words_ptr(&self) -> usize {
-        self.decoder.words().as_ptr() as usize
-    }
+        pub fn words_ptr(&self) -> usize {
+            self.decoder.words().as_ptr() as usize
+        }
 
-    pub fn words_len(&self) -> usize {
-        self.decoder.words().len()
-    }
+        pub fn words_len(&self) -> usize {
+            self.decoder.words().len()
+        }
 
-    pub fn literals_ptr(&self) -> usize {
-        self.decoder.literals().as_ptr() as usize
-    }
+        pub fn literals_ptr(&self) -> usize {
+            self.decoder.literals().as_ptr() as usize
+        }
 
-    pub fn literals_len(&self) -> usize {
-        self.decoder.literals().len()
+        pub fn literals_len(&self) -> usize {
+            self.decoder.literals().len()
+        }
     }
 }

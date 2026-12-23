@@ -1,5 +1,5 @@
 import { freeChunk } from "../utils/wasmFeed";
-import type { ChunkInflater } from "../wasm/pkg_zip/zip_core.js";
+import type { ChunkInflater } from "../wasm/zipCore";
 
 /** Compressed bytes per chunk. Smaller chunks spend more time on handing over windows. */
 export const CHUNK_BYTES = 512 * 1024;

@@ -1,5 +1,5 @@
 import { For, Show } from "solid-js";
-import ChevronDown from "@lucide/solid/icons/chevron-down";
+import { ChevronDown } from "./ui/icons";
 import { EMPTY_SAMPLES, analysisState } from "../store/analysisStore";
 import { formatNum } from "../utils/format";
 

@@ -1,9 +1,10 @@
 //! Filtered endpoint aggregation shared by the wire and decoded reaggregate paths.
 
 use super::decoded::DecodedEndpoint;
-use super::{hash_bytes, Engine, PackedEntry, INVALID_RELHIST_KEY};
+use super::{Engine, INVALID_RELHIST_KEY, PackedEntry};
 use crate::normalize::NormalizeMode;
 use crate::relhist::{relhist_key, EndpointHist};
+use simd_core::hash_bytes;
 
 /// Per-endpoint accumulators for one filtered aggregation pass: one cache line each.
 pub(super) struct EndpointAcc {

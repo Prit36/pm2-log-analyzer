@@ -4,10 +4,9 @@
 //! cron aggregation, dates, unmatched sample) is computed here. JS only parses this
 //! JSON and hands it to the store.
 
-use hashbrown::{HashMap, HashSet};
-
+use json_core::to_json;
 use pm2_core::{CronEv, DailyAcc, EndpointHist, HourlyAcc, Pm2Engine};
-use rayon::prelude::*;
+use simd_core::{HashMap, HashSet};
 
 use crate::cron::{aggregate_cron, build_cron_summary, CronRow, CronSummary};
 use crate::{mode_code, status_code, Pm2ParseOptions};
@@ -15,8 +14,6 @@ use crate::{mode_code, status_code, Pm2ParseOptions};
 const METHODS: [&str; 6] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"];
 const UNMATCHED_SAMPLE_CAP: usize = 40;
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
 struct ApiRow {
     method: &'static str,
     path: String,
@@ -34,8 +31,11 @@ struct ApiRow {
     latency_bins: Vec<u32>,
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+to_json!(ApiRow {
+    method, path, count, avg_ms, p50_ms, p90_ms, p95_ms, p99_ms, max_ms, min_ms, error_count,
+    latency_bins,
+});
+
 struct LogSummary {
     matched: u32,
     unmatched: u32,
@@ -46,8 +46,9 @@ struct LogSummary {
     slow: u32,
 }
 
-#[derive(Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+to_json!(LogSummary { matched, unmatched, max, avg, p95_ms, errors, slow });
+
+#[derive(Clone)]
 struct HourlyBucket {
     hour: u8,
     label: String,
@@ -59,8 +60,8 @@ struct HourlyBucket {
     max_ms: i64,
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+to_json!(HourlyBucket { hour, label, count, error_count, avg_ms, p95_ms, p99_ms, max_ms });
+
 struct DaySummary {
     date: String,
     count: u32,
@@ -73,9 +74,11 @@ struct DaySummary {
     hourly_stats: Vec<HourlyBucket>,
 }
 
+to_json!(DaySummary {
+    date, count, error_count, avg_ms, p95_ms, p99_ms, max_ms, slow_count, hourly_stats,
+});
+
 /// The UI's result without its `api` rows, which the merge buckets write themselves.
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
 struct AggregatedResult {
     cron: Vec<CronRow>,
     summary: LogSummary,
@@ -88,8 +91,13 @@ struct AggregatedResult {
     daily_stats: Vec<DaySummary>,
 }
 
-/// Endpoint merge partitions. Sized well above the worker count so a rayon
-/// scheduler with a long tail still packs the work evenly.
+to_json!(AggregatedResult {
+    cron, summary, cron_summary, hourly_stats, methods, unmatched_sample, unmatched_count, dates,
+    daily_stats,
+});
+
+/// Endpoint merge partitions. Sized well above the thread count so that one large bucket
+/// does not keep the others waiting.
 const NUM_MERGE_BUCKETS: usize = 64;
 
 struct MergedEndpoint {
@@ -125,10 +133,9 @@ pub fn finalize_pm2(shards: &mut [Pm2Engine], options: &Pm2ParseOptions) -> Resu
     let min_ms = options.min_ms.unwrap_or(0.0);
     let date_filter = options.date_filter.clone().unwrap_or_default();
 
-    let partials: Vec<pm2_core::DecodedPartial> = shards
-        .par_iter_mut()
-        .map(|e| e.reaggregate_decoded(mode, status, min_ms, date_filter.as_bytes(), true))
-        .collect();
+    let partials = pool_core::map(shards.iter_mut(), |e| {
+        e.reaggregate_decoded(mode, status, min_ms, date_filter.as_bytes(), true)
+    });
 
     finalize_pm2_with_partials(shards, options, partials)
 }
@@ -145,11 +152,10 @@ pub fn finalize_pm2_with_partials(
     let t_part = t0.elapsed().as_millis();
 
     let t1 = std::time::Instant::now();
-    let (api, diagnostics) = rayon::join(
+    let (api, diagnostics) = pool_core::join(
         || merge_api_endpoints(partitioned),
         || collect_shard_diagnostics(shards, &date_filter, options),
     );
-    let api = api.map_err(|error| format!("failed to serialize PM2 endpoints: {error}"))?;
     let t_join = t1.elapsed().as_millis();
 
     let t2 = std::time::Instant::now();
@@ -169,12 +175,10 @@ pub fn finalize_pm2_with_partials(
         daily_stats: diagnostics.daily,
     };
 
-    let json = serde_json::to_string(&result)
-        .map(|rest| with_api_rows(&api, &rest))
-        .map_err(|error| format!("failed to serialize PM2 result: {error}"));
+    let json = with_api_rows(&api, &json_core::to_string(&result));
     let t_json = t2.elapsed().as_millis();
     eprintln!("[finalize-pm2] partition: {t_part}ms, join: {t_join}ms, json: {t_json}ms");
-    json
+    Ok(json)
 }
 
 /// The result JSON object `rest` with the buckets' rows as its `api` array.
@@ -289,14 +293,12 @@ fn merge_partials(partials: Vec<pm2_core::DecodedPartial>) -> MergedPartials {
 /// Merge the partitioned endpoints into one row per `(method, path)`, as JSON per bucket.
 fn merge_api_endpoints(
     partitioned: [Vec<pm2_core::DecodedEndpoint>; NUM_MERGE_BUCKETS],
-) -> Result<Vec<String>, serde_json::Error> {
-    partitioned.into_par_iter().map(merge_api_bucket).collect()
+) -> Vec<String> {
+    pool_core::map(partitioned, merge_api_bucket)
 }
 
 /// One hash bucket's rows as comma-separated JSON objects.
-fn merge_api_bucket(
-    bucket_endpoints: Vec<pm2_core::DecodedEndpoint>,
-) -> Result<String, serde_json::Error> {
+fn merge_api_bucket(bucket_endpoints: Vec<pm2_core::DecodedEndpoint>) -> String {
     let mut maps: ApiMethodMaps = ApiMethodMaps::new();
     for endpoint in bucket_endpoints {
         maps.absorb(endpoint);
@@ -313,12 +315,12 @@ impl ApiMethodMaps {
     fn new() -> Self {
         Self {
             maps: [
-                HashMap::with_capacity(256),
-                HashMap::with_capacity(64),
-                HashMap::with_capacity(32),
-                HashMap::with_capacity(16),
-                HashMap::with_capacity(16),
-                HashMap::with_capacity(16),
+                HashMap::with_capacity_and_hasher(256, Default::default()),
+                HashMap::with_capacity_and_hasher(64, Default::default()),
+                HashMap::with_capacity_and_hasher(32, Default::default()),
+                HashMap::with_capacity_and_hasher(16, Default::default()),
+                HashMap::with_capacity_and_hasher(16, Default::default()),
+                HashMap::with_capacity_and_hasher(16, Default::default()),
             ],
         }
     }
@@ -354,7 +356,7 @@ impl ApiMethodMaps {
         }
     }
 
-    fn into_json(self) -> Result<String, serde_json::Error> {
+    fn into_json(self) -> String {
         let mut rows = String::new();
         for (index, map) in self.maps.into_iter().enumerate() {
             let method = METHODS[index % METHODS.len()];
@@ -362,10 +364,10 @@ impl ApiMethodMaps {
                 if !rows.is_empty() {
                     rows.push(',');
                 }
-                rows.push_str(&serde_json::to_string(&api_row(method, path, &merged))?);
+                rows.push_str(&json_core::to_string(&api_row(method, path, &merged)));
             }
         }
-        Ok(rows)
+        rows
     }
 }
 
@@ -459,7 +461,7 @@ fn collect_shard_diagnostics(
 /// The 24 hour-of-day buckets and the days in date order, merged across shards.
 fn merge_hours(shards: &[Pm2Engine]) -> ([HourlyAcc; 24], Vec<DailyAcc>) {
     let mut hourly: [HourlyAcc; 24] = std::array::from_fn(|_| HourlyAcc::new());
-    let mut days: HashMap<[u8; 10], DailyAcc> = HashMap::with_capacity(32);
+    let mut days: HashMap<[u8; 10], DailyAcc> = HashMap::with_capacity_and_hasher(32, Default::default());
     for engine in shards.iter().map(Pm2Engine::inner) {
         for cell in engine.hours() {
             if let Some(hour) = hourly.get_mut(cell.hour as usize) {
@@ -479,12 +481,12 @@ fn merge_hours(shards: &[Pm2Engine]) -> ([HourlyAcc; 24], Vec<DailyAcc>) {
 }
 
 /// One endpoint's filtered hits over time, in the dashboard's day / hour shapes.
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct EndpointTimeline {
     daily_stats: Vec<DaySummary>,
     hourly_stats: Vec<HourlyBucket>,
 }
+
+to_json!(EndpointTimeline { daily_stats, hourly_stats });
 
 /// [`pm2_core::Engine::endpoint_timeline`] on every shard, merged. Buckets are folded in
 /// (date, hour) order, so only one day, one hour and the 24-hour profile are open at once.
@@ -495,9 +497,7 @@ pub fn endpoint_timeline(
     path: &str,
 ) -> Result<EndpointTimeline, String> {
     let (method, mode, status, min_ms, date_filter) = endpoint_query(options, method)?;
-    let parts: Vec<Vec<pm2_core::TimelineBucket>> = shards
-        .par_iter_mut()
-        .map(|e| {
+    let parts = pool_core::map(shards.iter_mut(), |e| {
             e.endpoint_timeline_buckets(
                 mode,
                 status,
@@ -506,8 +506,7 @@ pub fn endpoint_timeline(
                 method,
                 path.as_bytes(),
             )
-        })
-        .collect();
+        });
     Ok(merge_timeline(&parts))
 }
 
@@ -531,15 +530,13 @@ fn endpoint_query(
 
 /// One endpoint's requests by status code and exact path: `EndpointDetail` in
 /// `src/parser/types.ts`.
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
 struct EndpointDetail {
     statuses: Vec<EndpointStatus>,
     paths: EndpointPaths,
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+to_json!(EndpointDetail { statuses, paths });
+
 struct EndpointStatus {
     status: u16,
     count: u32,
@@ -551,9 +548,10 @@ struct EndpointStatus {
     max_ms: f64,
 }
 
+to_json!(EndpointStatus { status, count, avg_ms, min_ms, p50_ms, p95_ms, p99_ms, max_ms });
+
 /// One entry per exact path in each column, busiest first.
-#[derive(serde::Serialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default)]
 struct EndpointPaths {
     path: Vec<String>,
     count: Vec<u32>,
@@ -566,6 +564,10 @@ struct EndpointPaths {
     last_seen: Vec<u32>,
 }
 
+to_json!(EndpointPaths {
+    path, count, client_errors, server_errors, avg_ms, min_ms, max_ms, first_seen, last_seen,
+});
+
 /// [`pm2_core::Engine::endpoint_detail`] on every shard, merged into [`EndpointDetail`] JSON.
 pub fn endpoint_detail(
     shards: &mut [Pm2Engine],
@@ -574,9 +576,7 @@ pub fn endpoint_detail(
     path: &str,
 ) -> Result<String, String> {
     let (method, mode, status, min_ms, date_filter) = endpoint_query(options, method)?;
-    let mut parts: Vec<pm2_core::EndpointDetail> = shards
-        .par_iter_mut()
-        .map(|e| {
+    let mut parts = pool_core::map(shards.iter_mut(), |e| {
             e.endpoint_detail_parts(
                 mode,
                 status,
@@ -585,13 +585,12 @@ pub fn endpoint_detail(
                 method,
                 path.as_bytes(),
             )
-        })
-        .collect();
+        });
     let detail = EndpointDetail {
         statuses: merge_statuses(&mut parts),
         paths: merge_paths(&parts),
     };
-    serde_json::to_string(&detail).map_err(|e| e.to_string())
+    Ok(json_core::to_string(&detail))
 }
 
 fn merge_statuses(parts: &mut [pm2_core::EndpointDetail]) -> Vec<EndpointStatus> {
@@ -640,7 +639,7 @@ struct PathTotals<'a> {
 }
 
 fn merge_paths(parts: &[pm2_core::EndpointDetail]) -> EndpointPaths {
-    let mut index: HashMap<&[u8], usize> = HashMap::new();
+    let mut index: HashMap<&[u8], usize> = HashMap::default();
     let mut merged: Vec<PathTotals> = Vec::new();
     for part in parts {
         for stat in &part.paths {
@@ -765,7 +764,7 @@ fn absorb_bucket(acc: &mut HourlyAcc, bucket: &pm2_core::TimelineBucket) {
 
 /// Every distinct date any shard saw, sorted.
 fn collect_dates(shards: &[Pm2Engine]) -> Vec<[u8; 10]> {
-    let mut dates: HashSet<[u8; 10]> = HashSet::with_capacity(32);
+    let mut dates: HashSet<[u8; 10]> = HashSet::with_capacity_and_hasher(32, Default::default());
     for shard in shards {
         for &date in shard.inner().dates() {
             dates.insert(date);

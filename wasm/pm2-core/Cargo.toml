@@ -10,37 +10,14 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["wasm-bindings"]
-wasm-bindings = []
+wasm-bindings = ["dep:js-core"]
 
 [dependencies]
-# SwissTable + foldhash default (RelHist i32 buckets). Byte-key maps use rapidhash below.
-hashbrown = { version = "0.17", default-features = false, features = [
-  "default-hasher",
-  "inline-more",
-] }
-# Faster than foldhash on byte/string keys (path intern).
-rapidhash = "4"
-memchr = "2.8"
+js-core = { path = "../js-core", optional = true }
 simd-core = { path = "../simd-core" }
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-# CLI must match crate version exactly (`cargo install -f wasm-bindgen-cli --version 0.2.130`).
-wasm-bindgen = "=0.2.130"
 
 [profile.release]
 opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"
-
-[package.metadata.wasm-pack.profile.release]
-wasm-opt = [
-  "-O3",
-  "--enable-bulk-memory",
-  "--enable-simd",
-  "--enable-relaxed-simd",
-  "--enable-tail-call",
-  "--enable-extended-const",
-  "--enable-mutable-globals",
-  "--enable-sign-ext",
-]

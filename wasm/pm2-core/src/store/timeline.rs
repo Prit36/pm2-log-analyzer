@@ -6,10 +6,10 @@
 //! range. Day totals and the hour-of-day profile are merges of these buckets, made by the
 //! caller after merging shards.
 
-use hashbrown::HashMap;
+use simd_core::HashMap;
 
 use super::aggregate::{status_bounds, SummaryRecord};
-use super::{hash_bytes, path_head16, Engine, HOURS_PER_DATE, INVALID_RELHIST_KEY};
+use super::{Engine, HOURS_PER_DATE, INVALID_RELHIST_KEY, PathSlot};
 use crate::normalize::NormalizeMode;
 use crate::relhist::{EndpointHist, RelHist};
 
@@ -310,7 +310,7 @@ impl Engine {
         // Status (10 bits in an entry) → index + 1 into `statuses`.
         let mut status_index = vec![0u16; 1 << 10];
         let mut paths: Vec<PathStat> = Vec::new();
-        let mut path_index: HashMap<u32, u32> = HashMap::new();
+        let mut path_index: HashMap<u32, u32> = HashMap::default();
         // Date id → `YYYYMMDD`, so first and last seen compare across shards.
         let days: Vec<u32> = std::iter::once(0)
             .chain(self.dates.iter().map(day_number))
@@ -435,26 +435,17 @@ impl Engine {
         if path.is_empty() || path.len() > u16::MAX as usize {
             return None;
         }
-        let hash = hash_bytes(path);
-        if mode == NormalizeMode::Exact as usize {
-            let (length, head) = (path.len() as u16, path_head16(path));
-            return self
-                .path_table
-                .find(hash, |slot| {
-                    slot.hash == hash
-                        && slot.len == length
-                        && slot.head == head
-                        && self.path_slice(slot.id as usize) == path
-                })
-                .map(|slot| slot.id);
-        }
-        let (bytes, off, len) = (&self.norm_bytes[mode], &self.norm_off[mode], &self.norm_len[mode]);
-        self.norm_table[mode]
-            .find(hash, |&id| {
-                let start = off[id as usize] as usize;
-                &bytes[start..start + len[id as usize] as usize] == path
-            })
-            .copied()
+        let slot = PathSlot::new(path, 0);
+        let exact = mode == NormalizeMode::Exact as usize;
+        let table = if exact { &self.path_table } else { &self.norm_table[mode] };
+        let id = table.get(&slot)?.id;
+        let known = if exact {
+            self.path_slice(id as usize)
+        } else {
+            let start = self.norm_off[mode][id as usize] as usize;
+            &self.norm_bytes[mode][start..start + path.len()]
+        };
+        (known == path).then_some(id)
     }
 }
 

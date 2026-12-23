@@ -1,7 +1,7 @@
 //! Block-level parallel Huffman decode for RAR5 LZ decompression.
 //!
 //! Scans block headers sequentially to resolve Huffman table dependencies,
-//! dispatches per-block symbol decoding to rayon worker threads, then applies
+//! dispatches per-block symbol decoding to pool-core threads, then applies
 //! decoded items to the window serially.
 //!
 //! The parallelism is in the Huffman decode phase only — window writes,
@@ -16,9 +16,9 @@
 //! dispatch — see [`LzDecoder::run_block_controller`] for the full argument.
 
 #[cfg(target_family = "wasm")]
-use super::no_threads::{Scope, ThreadPool};
+use super::no_threads::{Scope, scope, threads};
 #[cfg(not(target_family = "wasm"))]
-use rayon::{Scope, ThreadPool};
+use pool_core::{Scope, scope, threads};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -282,8 +282,7 @@ struct WorkerOptions {
 pub(super) fn parallel_enabled() -> bool {
     // `!cfg!(target_family = "wasm")` const-folds to `true` on native (the
     // native branch below is preserved verbatim) and to `false` on wasm, so
-    // every LZ decode takes the single-thread path there and the rayon
-    // `rar_decode_pool` is never built (wasip1 has no thread spawn).
+    // every LZ decode takes the single-thread path there.
     !crate::decompress::policy::serial()
         && !cfg!(target_family = "wasm")
         && parallel_enabled_from_disable_env(
@@ -1435,7 +1434,7 @@ fn next_controller_batch_end(
 ///
 /// A span in which every block is independent — all table-present, or all
 /// table-less and therefore all inheriting the same already-installed set — is
-/// spawned one job per block, so rayon can steal the tail of the round onto
+/// spawned one job per block, so the pool can take the tail of the round onto
 /// whichever core finishes first. Mixed spans keep their grouped assignments:
 /// a table-less block has to decode in the same assignment, after its table
 /// root, because that root is what produces the tables it reads.
@@ -1660,7 +1659,7 @@ impl BatchDiagnostics {
 /// Validate one batch and fill `scratch` with its assignments and result slots.
 ///
 /// Split out of [`parallel_decode_static`] so the pipelined controller can run
-/// every fallible planning step *before* it opens the rayon scope in which the
+/// every fallible planning step *before* it opens the scope in which the
 /// previous batch's apply runs — a planning error there must still let that
 /// apply happen first, in batch order.
 fn plan_batch_dispatch(
@@ -1689,7 +1688,7 @@ fn plan_batch_dispatch(
     Ok(())
 }
 
-/// Spawn one batch's worker assignments into an already-open rayon scope.
+/// Spawn one batch's worker assignments into an already-open scope.
 ///
 /// A round spawns at most one job per worker, each covering a contiguous
 /// ≤2-block run. Chunked runs keep per-worker table scratch warm and staged
@@ -1801,10 +1800,7 @@ fn parallel_decode_static(
     items: &mut [DecodedItems],
     scratch: &mut BatchScratch,
 ) -> RarResult<ParallelDecodeOutcome> {
-    let pool = rar_decode_pool().ok_or_else(|| RarError::CorruptArchive {
-        detail: "RAR5 parallel controller has no worker pool".into(),
-    })?;
-    let worker_count = pool.current_num_threads().min(MAX_PARALLEL_THREADS);
+    let worker_count = rar_decode_worker_count();
     plan_batch_dispatch(blocks, range, items.len(), worker_count, scratch)?;
     let mut diagnostics = BatchDiagnostics::start(scratch.assignments.len(), worker_count);
     let worker_options = WorkerOptions {
@@ -1816,10 +1812,7 @@ fn parallel_decode_static(
         results,
     } = &mut *scratch;
 
-    // `in_place_scope` drives the batch from the calling thread instead of
-    // injecting the scope itself into the pool and parking here, which removes
-    // one wake/park round-trip per batch.
-    pool.in_place_scope(|scope| {
+    scope(|scope| {
         let dispatch_nanos = spawn_batch_assignments(
             scope,
             input,
@@ -1843,7 +1836,7 @@ fn parallel_decode_static(
 
 // ─── Phase 4: Parallel dispatch ──────────────────────────────────────────────
 
-/// Decode a batch of (non-large) blocks in parallel using rayon.
+/// Decode a batch of (non-large) blocks in parallel.
 fn decoded_item_buffers(buffers: &mut Vec<DecodedItems>, active_len: usize) -> &mut [DecodedItems] {
     if buffers.len() < active_len {
         buffers.resize_with(active_len, || {
@@ -1858,40 +1851,11 @@ fn decoded_item_buffers(buffers: &mut Vec<DecodedItems>, active_len: usize) -> &
     &mut buffers[..active_len]
 }
 
-#[cfg(target_family = "wasm")]
-fn rar_decode_pool() -> Option<&'static ThreadPool> {
-    None
-}
-
-/// Dedicated bounded pool for RAR block decode. Keeps decode fan-out off the
-/// shared global pool and bounds wake/park churn.
-#[cfg(not(target_family = "wasm"))]
-fn rar_decode_pool() -> Option<&'static ThreadPool> {
-    use std::sync::OnceLock;
-
-    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
-    POOL.get_or_init(|| {
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-            .min(MAX_PARALLEL_THREADS);
-        if threads <= 1 {
-            return None;
-        }
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .thread_name(|i| format!("unrar-rs-dec-{i}"))
-            .build()
-            .ok()
-    })
-    .as_ref()
-}
-
 fn rar_decode_worker_count() -> usize {
-    rar_decode_pool()
-        .map(ThreadPool::current_num_threads)
-        .unwrap_or(0)
-        .min(MAX_PARALLEL_THREADS)
+    match threads() {
+        1 => 0,
+        threads => threads.min(MAX_PARALLEL_THREADS),
+    }
 }
 
 // ─── Public entry point ──────────────────────────────────────────────────────
@@ -1998,7 +1962,7 @@ impl LzDecoder {
     /// # Round pipelining
     ///
     /// With `pipelined` set, batch K+1's workers are dispatched *while* batch
-    /// K's decoded items are applied on this thread, inside a single rayon
+    /// K's decoded items are applied on this thread, inside a single
     /// scope. That is sound because the only cross-batch dependency in the
     /// decode direction is Huffman-table state: a worker either reads the
     /// tables its own block carries or inherits the set the previous batch's
@@ -2271,7 +2235,7 @@ impl LzDecoder {
 
     /// Dispatch `range`'s workers and apply the pending batch on this thread.
     ///
-    /// One `in_place_scope`: the assignments go to the pool, then the calling
+    /// One scope: the assignments go to the pool, then the calling
     /// thread — this one — runs the serial apply of the batch decoded last
     /// step. The scope only returns once every spawned assignment has joined,
     /// so the collected outcome is complete.
@@ -2303,28 +2267,20 @@ impl LzDecoder {
         // Everything fallible that has to happen before the scope opens. A
         // rejected successor must not cost the pending batch its place in apply
         // order, so the pending apply still runs before the error escapes.
-        let planned = (|| -> RarResult<&'static ThreadPool> {
-            let pool = rar_decode_pool().ok_or_else(|| RarError::CorruptArchive {
-                detail: "RAR5 parallel controller has no worker pool".into(),
-            })?;
-            let worker_count = pool.current_num_threads().min(MAX_PARALLEL_THREADS);
+        let worker_count = rar_decode_worker_count();
+        let planned = (|| -> RarResult<()> {
             if worker_count <= 1 || batch_len > batch_plan::capacity(worker_count) {
                 return Err(RarError::CorruptArchive {
                     detail: "RAR5 parallel controller received an invalid dispatch".into(),
                 });
             }
-            plan_batch_dispatch(blocks, range.clone(), batch_len, worker_count, next_scratch)?;
-            Ok(pool)
+            plan_batch_dispatch(blocks, range.clone(), batch_len, worker_count, next_scratch)
         })();
-        let pool = match planned {
-            Ok(pool) => pool,
-            Err(error) => {
-                let mut pending = Some(pending);
-                self.drain_pending_batch(&mut pending, pending_items, output_size, writer)?;
-                return Err(error);
-            }
-        };
-        let worker_count = pool.current_num_threads().min(MAX_PARALLEL_THREADS);
+        if let Err(error) = planned {
+            let mut pending = Some(pending);
+            self.drain_pending_batch(&mut pending, pending_items, output_size, writer)?;
+            return Err(error);
+        }
         let active_next = decoded_item_buffers(next_items, batch_len);
 
         // Snapshot after the previous batch's tables are installed: this is the
@@ -2344,7 +2300,7 @@ impl LzDecoder {
             results,
         } = &mut *next_scratch;
         let scope_timer = phase_diagnostics::Timer::new(Phase::WorkerDecode);
-        pool.in_place_scope(|scope| {
+        scope(|scope| {
             let dispatch_nanos = spawn_batch_assignments(
                 scope,
                 input,

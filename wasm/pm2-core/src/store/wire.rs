@@ -3,6 +3,8 @@
 use super::aggregate::Slots;
 use super::{CronEv, DailyAcc, DecodedSummary, HourlyAcc};
 use crate::relhist::{LATENCY_BINS, RelHist, latency_bin_of_key};
+use simd_core::HashMap;
+use std::collections::hash_map::Entry;
 
 pub(super) const PARTIAL_MAGIC: u32 = 0x504D3250;
 const HOURLY_MAGIC: u32 = 0x504D3248;
@@ -246,7 +248,7 @@ struct MergedPartials {
     errors: u32,
     slow: u32,
     sketch: RelHist,
-    endpoints: hashbrown::HashMap<(u8, Vec<u8>), MergedEndpoint>,
+    endpoints: HashMap<(u8, Vec<u8>), MergedEndpoint>,
 }
 
 impl MergedPartials {
@@ -261,7 +263,7 @@ impl MergedPartials {
             errors: 0,
             slow: 0,
             sketch: RelHist::new(),
-            endpoints: hashbrown::HashMap::with_capacity(512),
+            endpoints: HashMap::with_capacity_and_hasher(512, Default::default()),
         }
     }
 
@@ -314,10 +316,10 @@ impl MergedPartials {
 
     fn merge_endpoint(&mut self, (method, path, endpoint): (u8, Vec<u8>, MergedEndpoint)) {
         match self.endpoints.entry((method, path)) {
-            hashbrown::hash_map::Entry::Vacant(slot) => {
+            Entry::Vacant(slot) => {
                 slot.insert(endpoint);
             }
-            hashbrown::hash_map::Entry::Occupied(mut slot) => slot.get_mut().merge(endpoint),
+            Entry::Occupied(mut slot) => slot.get_mut().merge(endpoint),
         }
     }
 
@@ -486,10 +488,8 @@ pub fn merge_pm2_columns(
 ) -> Option<Vec<u8>> {
     let mut rows: Vec<ColumnRow> = Vec::new();
     let mut paths: Vec<std::borrow::Cow<'_, str>> = Vec::new();
-    let mut by_path: Vec<hashbrown::HashMap<std::borrow::Cow<'_, str>, u32>> = (0..=method_count
-        .max(get_index))
-        .map(|_| hashbrown::HashMap::new())
-        .collect();
+    let mut by_path: Vec<HashMap<std::borrow::Cow<'_, str>, u32>> =
+        vec![HashMap::default(); usize::from(method_count.max(get_index)) + 1];
     let mut start = 0usize;
     for &length in lengths {
         let end = start.checked_add(length as usize)?;

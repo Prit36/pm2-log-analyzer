@@ -1,7 +1,5 @@
 import { createMemo, Match, Show, Switch } from "solid-js";
-import House from "@lucide/solid/icons/house";
-import Loader from "@lucide/solid/icons/loader-circle";
-import RotateCcw from "@lucide/solid/icons/rotate-ccw";
+import { House, Loader, RotateCcw } from "../ui/icons";
 import { ipInfoState, retryIpLookup } from "../../nginx/ipLookup";
 import type { NginxResult } from "../../nginx/types";
 import { preferencesState } from "../../store/preferencesStore";
@@ -11,39 +9,37 @@ import { openPreferences } from "../shell/Preferences";
 import { MODE_THEME } from "../ui/theme";
 import { SourceName } from "./NginxTags";
 import { groupMeta, SOURCE_GRID, SOURCE_SIDE, SourceTable } from "./NginxViews";
+import flagSheet from "./flags.webp";
 import { clientRows, countryCode, coverage, sourceColumns, type ClientRow } from "./tables";
 
-// Windows does not render emoji flags, so the flag-icons SVGs come with this lazy view.
-const flagUrls = import.meta.glob<string>("/node_modules/flag-icons/flags/4x3/*.svg", {
-  query: "?url",
-  import: "default",
-  eager: true,
-});
-const flags = new Map(
-  Object.entries(flagUrls).map(([path, url]) => [
-    path.slice(path.lastIndexOf("/") + 1, -4).toUpperCase(),
-    url,
-  ]),
-);
+// Windows does not render emoji flags, so this lazy view brings pictures of them: a sheet with
+// 16 in a row, each 48 by 36 and in the order of these codes. They are drawn from the SVGs of
+// flag-icons 7.8.0, whose licence is in `public/licenses.txt`.
+const FLAG_CODES =
+  "ADAEAFAGAIALAMAOAQARASATAUAWAXAZBABBBDBEBFBGBHBIBJBLBMBNBOBQBRBSBTBVBWBYBZCACCCDCFCGCHCICKCLCMCNCOCPCRCUCVCWCXCYCZDEDGDJDKDMDODZECEEEGEHERESETEUFIFJFKFMFOFRGAGBGDGEGFGGGHGIGLGMGNGPGQGRGSGTGUGWGYHKHMHNHRHTHUICIDIEILIMINIOIQIRISITJEJMJOJPKEKGKHKIKMKNKPKRKWKYKZLALBLCLILKLRLSLTLULVLYMAMCMDMEMFMGMHMKMLMMMNMOMPMQMRMSMTMUMVMWMXMYMZNANCNENFNGNINLNONPNRNUNZOMPAPCPEPFPGPHPKPLPMPNPRPSPTPWPYQARERORSRURWSASBSCSDSESGSHSISJSKSLSMSNSOSRSSSTSVSXSYSZTCTDTFTGTHTJTKTLTMTNTOTRTTTVTWTZUAUGUMUNUSUYUZVAVCVEVGVIVNVUWFWSXKXXYEYTZAZMZW";
+const flags = new Map(FLAG_CODES.match(/../g)?.map((code, index) => [code, index]));
+const LAST_ROW = Math.floor((flags.size - 1) / 16);
+/** Percentages of a background count from the first flag of a row or column to the last. */
+const flagPosition = (index: number) =>
+  `${((index % 16) / 15) * 100}% ${(Math.floor(index / 16) / LAST_ROW) * 100}%`;
 
 const firstAddress = (row: ClientRow) => row.selection.focus?.values[0] ?? "";
 
 function Flag(props: { row: ClientRow }) {
   const kind = () => ipInfoState.infos[firstAddress(props.row)]?.kind;
+  const country = () => countryCode(firstAddress(props.row)) ?? "";
   return (
     <Switch
       fallback={<span class="h-3 w-4 shrink-0 rounded-[2px] bg-slate-200 dark:bg-slate-700" />}
     >
-      <Match when={flags.get(countryCode(firstAddress(props.row)) ?? "")}>
-        {(url) => (
-          <img
-            src={url()}
-            alt=""
-            width={16}
-            height={12}
-            class="h-3 w-4 shrink-0 rounded-[2px] object-cover ring-1 ring-black/10 dark:ring-white/10"
-          />
-        )}
+      <Match when={flags.has(country())}>
+        <span
+          class="h-3 w-4 shrink-0 rounded-[2px] bg-size-[1600%_auto] ring-1 ring-black/10 dark:ring-white/10"
+          style={{
+            "background-image": `url(${flagSheet})`,
+            "background-position": flagPosition(flags.get(country()) ?? 0),
+          }}
+        />
       </Match>
       <Match when={kind() === "private"}>
         <House class="size-3.5 w-4 shrink-0 text-slate-400" aria-hidden="true" />

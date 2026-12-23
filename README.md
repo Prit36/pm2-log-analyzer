@@ -17,8 +17,8 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
    - Cross-Origin Isolation (COOP/COEP) enabled.
 2. **Native Desktop Application (Windows, Rust + WebView2)**:
    - One executable: a Win32 window (`desktop/src/shell.rs`) that shows the UI in the system WebView2 runtime and runs the native Rust cores. No app framework.
-   - Rayon multi-threading over line-aligned ranges of a raw log (up to 16 CPU shards). Each range is read through its own file handle, 256 KB at a time (`raw_log.rs`); archives are memory-mapped.
-   - High-throughput entry decompression: large GZIP members and ZIP entries inflate on all cores (`par_inflate.rs`, rapidgzip-style block search with 32 KiB window markers, CRC-32 verified, libdeflate fallback) and are parsed on the same threads as they decode (`chunk_logs.rs`), so a decoded log is never whole in memory; smaller ones go through `libdeflater`, plus streaming raw-deflate iterators.
+   - Multi-threading (`wasm/pool-core`) over line-aligned ranges of a raw log (up to 16 CPU shards). Each range is read through its own file handle, 256 KB at a time (`raw_log.rs`); archives are memory-mapped.
+   - High-throughput entry decompression: large GZIP members and ZIP entries inflate on all cores (`par_inflate.rs`, rapidgzip-style block search with 32 KiB window markers, CRC-32 verified) and are parsed on the same threads as they decode (`chunk_logs.rs`), so a decoded log is never whole in memory; smaller ones are decoded on one thread each.
    - Ephemeral loopback HTTP payload server (`PayloadServer` on `127.0.0.1` at 300+ MB/s) to eliminate IPC serialization bottlenecks.
    - Detached-thread unmapping to avoid Windows `UnmapViewOfFile` stalls.
 
@@ -33,7 +33,7 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
 - **Browser Archive Decoders**: Rust Wasm replaces `libarchive-wasm` and `node-unrar-js`, with no npm decoder fallback. ZIP/Gzip workers are prewarmed, and so is one general archive worker. A deflated PM2 or Nginx log of 4 MB or more (ZIP entry or `.gz`) is decoded by up to eight workers at once: each finds a block start in its 512 KB chunks and leaves markers where it needs the 32 KiB before them, which the previous chunk then supplies (`wasm/inflate-core`, shared with the desktop app). Imports with a MongoDB log keep one decoder per entry, because they wait for its parsers. Plain TAR validates metadata in Rust and reads entry Blob slices directly. Gzip streams into final transferable buffers; Bzip2 and independent XZ blocks use up to four workers. Independent 7z LZMA2 reset ranges decode in parallel; other layouts use the Rust sequential decoder.
 - **Browser RAR**: A separate Rust Wasm asset loads once the page is idle, and its worker decodes a small generated archive, so the first RAR already runs optimized code. The decoder reads headers through a 256 KiB buffer and RAR5 members through a 4 MiB stage, and streams decoded logs to the parsers in 8 MiB chunks, preserving solid archive dictionaries. The members of a non-solid archive are split over up to four decoder workers (largest-first grouping by packed size, nested archives first in each group); a solid archive decodes in one worker. When a decoder worker is left over and the archive holds no nested archives, a RAR5 member of 32 MiB or more in a non-solid archive gets one helper worker (`src/workers/rarSegments.ts`): RAR5 blocks start at byte boundaries and every block with Huffman tables can be read on its own, so the archive worker cuts the packed data at block headers into 256 KB segments, the helper turns them into compact operation tapes, and the archive worker applies the tapes in order to the dictionary and checks the member's CRC-32 or BLAKE2sp. A segment the helper has not taken yet, or one with a block over 128 KiB, is decoded in the archive worker itself, so nothing waits for the helper to start. The vendored `unrar-rs` is a reduced copy shared with the desktop app: it only opens, lists and streams single-volume archives; [patch provenance](wasm/vendor/unrar-rs/PATCH.md) records what was removed and changed.
 - **Native Archive Decoders**: Native builds require Rust 1.93 or newer. Native imports stream logs through three recycled 16 MiB buffers while parsing concurrently; Bzip2, XZ, and supported 7z layouts use bounded decoder parallelism.
-- **Archive Limits & Licenses**: Nested archives are materialized for recursive extraction (native GZIP members of 32 MiB or more stream instead). Encrypted and split-volume archives are unsupported; files that cannot be read are named in a message while the rest is imported; browser emitted entries are limited to 2 GiB. Decoder license notices ship in `public/archive-licenses.txt`, `desktop/UNRAR-LICENSE.txt`, and `desktop/NATIVE-DECODER-LICENSES.txt`.
+- **Archive Limits & Licenses**: Nested archives are materialized for recursive extraction (native GZIP members of 32 MiB or more stream instead). Encrypted and split-volume archives are unsupported; files that cannot be read are named in a message while the rest is imported; browser emitted entries are limited to 2 GiB. 7z entries and XZ files packed with filters for executables are not opened. The licenses of the RAR decoder, the icon shapes and the flag pictures ship in `public/licenses.txt` and `desktop/UNRAR-LICENSE.txt`.
 - **Archive Performance**: See the [browser optimization measurements](docs/browser-archive-optimization.md), [subsequent Rust RAR migration](docs/browser-rar-rust-migration.md), and [earlier browser/desktop comparisons](docs/archive-performance.md). Reports include raw results, memory measurements, corpus limits, and reproduction commands.
 - **Session Control**: Append additional logs to an active session or replace existing analysis.
 - **Privacy First**: All parsing and aggregation executes locally. No log data or telemetry is ever transmitted over the network.
@@ -55,7 +55,7 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
 - **Timing Accuracy**: Seconds become milliseconds. Missing or invalid timings remain unavailable; valid zero timings count in averages and percentiles. Upstream values sum recorded numeric attempts. Measurement coverage is shown alongside latency.
 - **Filtering**: Path search, method, status family or code, endpoint, client, referrer or user agent, logged date, normalization, timing metric, minimum duration, sort order, and Top N. Days and hours use log-local time rather than the computer timezone.
 - **Bounded Reports**: Endpoint results respect Top N; client/referrer/user-agent tables show the exact top 100 with distinct totals. Excel exports the current report with filter metadata and unavailable timings as blank cells.
-- **Shared Rust Core**: Compact retained rows, interned strings, sparse quantile buckets, and binary partial merging. Browser parsing uses up to four persistent shard workers that stream their part of a file (`src/utils/readRange.ts`) into Wasm; native parsing uses Rayon shards. Append parses incoming sources only and commits after successful aggregation.
+- **Shared Rust Core**: Compact retained rows, interned strings, sparse quantile buckets, and binary partial merging. Browser parsing uses up to four persistent shard workers that stream their part of a file (`src/utils/readRange.ts`) into Wasm; native parsing uses one shard per thread. Append parses incoming sources only and commits after successful aggregation.
 - See [Nginx formats, architecture, and benchmarks](docs/nginx-analysis.md) for examples and reproduction commands.
 
 ### MongoDB Slow Query & Performance Diagnostics
@@ -81,15 +81,31 @@ The analyzer supports two first-class runtime targets sharing a unified SolidJS 
 |---|---|---|
 | **UI** | SolidJS 2, Tailwind CSS 4, small vanilla stores, hand-written SVG charts | Fine-grained signals (no virtual DOM), dark/light theme, virtualized data tables, worker bundles loaded as separate files; first load runs only the shell (each mode's dashboard, the upload pipeline and exports are lazy chunks, and parser workers start at idle, never at launch in the desktop app); self-hosted IBM Plex fonts; visited modes stay mounted, so switching back is instant |
 | **App Shell** | TypeScript 7 (strict), Vite 8 | Fast build, scoped Tailwind styles, zero network dependencies |
-| **Desktop Shell** | WebView2 (`webview2-com`, `windows`), Rayon | Win32 window, embedded compressed frontend, native file dialogs and drops, background progress streaming, loopback payload server |
-| **Tooling** | oxlint, oxfmt, Playwright | High-speed linting, formatting, and automated browser/CDP benchmarks |
-| **PM2 Engine** | Rust → Wasm / Native (`wasm/pm2-core`) | 16-byte `PackedEntry` columnar vectors, SIMD line templates (`wasm/simd-core`), cache-line endpoint accumulators whose inline histogram buckets grow into a dense `RelHist` when needed, `rapidhash` |
+| **Desktop Shell** | Rust, WebView2 | Win32 window and WebView2 calls without wrapper crates (`desktop/src/win32.rs`), embedded compressed frontend, native file dialogs and drops, background progress streaming, loopback payload server |
+| **Tooling** | oxlint, oxfmt | High-speed linting, formatting, and browser benchmarks over the DevTools protocol (`scripts/bench/browser.mjs`) |
+| **PM2 Engine** | Rust → Wasm / Native (`wasm/pm2-core`) | 16-byte `PackedEntry` columnar vectors, SIMD line templates (`wasm/simd-core`), cache-line endpoint accumulators whose inline histogram buckets grow into a dense `RelHist` when needed |
 | **MongoDB Engine** | Rust → Wasm / Native (`wasm/mongo-core`) | SIMD JSON scanner that skips 64 bytes at a time, one forward walk per command, cascading forward metric cursors, string intern arenas, query shape normalizer |
 | **Nginx Engine** | Rust → Wasm / Native (`wasm/nginx-core`) | SIMD index of every quote and newline that leads straight to a line's fields, interned fields, 16-byte retained rows, sparse quantile buckets, binary shard reports |
-| **ZIP Engine** | Rust → Wasm / Native (`wasm/zip-core`) | Pure-Rust `sirocco` (browser streaming `InflateStream` windows and whole-entry inflate, about 17% faster than `zlib-rs` in Wasm), `wasm/inflate-core` (one browser log on several workers), `flate2`/`zlib-rs` (browser TAR.GZ streams), and `libdeflater` (native), zero-copy slice extraction |
-| **Browser TAR / 7z / Bzip2 / XZ** | Rust → Wasm (`wasm/zip-core`) | `tar`, `sevenz-rust2`, `pbz2-core`, `lzma-rust2`; bounded streaming and block parallelism |
+| **ZIP Engine** | Rust → Wasm (`wasm/zip-core`) / Native (`desktop/src/archive.rs`) | In-house deflate decoder (`wasm/inflate-core`): streaming windows, whole entries, and one log on several threads or workers |
+| **TAR / 7z / Bzip2 / XZ** | Rust → Wasm / Native (`wasm/archive-core`) | In-house decoders for LZMA, LZMA2, PPMd and bzip2; bounded streaming and block parallelism |
 | **Browser RAR** | Rust → Wasm (`wasm/rar-core`) | Reduced `unrar-rs` 0.11.0; separate Wasm asset loaded at idle, staged block reader, one helper worker, started at idle, decodes the blocks of a large RAR5 member |
 | **Excel Export** | Rust → Wasm (`wasm/xlsx-core`) | In-house XLSX writer (`src/export/xlsx.ts`): sorted rows stream in 4,096-row batches to a short-lived worker, which writes sheet XML into a 256 KiB window and deflates it with a built-in encoder that takes match positions from the sheet layout |
+
+### Dependencies
+
+The Rust code uses no outside crates, except the reduced copy of `unrar-rs` in `wasm/vendor`. The app loads two npm packages at run time, `solid-js` and `@solidjs/web`. All others only build or check it: Vite and its Solid plugin, Tailwind CSS, TypeScript, oxlint and oxfmt.
+
+December 23, 2026, against `a0835e8`. Browser: medians of five fresh headless Chromium runs per build, alternating on one machine, from choosing the file to the key figures; memory is the peak working set of all browser processes.
+
+| Metric | Before | After |
+|---|---|---|
+| Outside crates in the desktop app | 82 | **0** |
+| `app.exe` | 6.03 MB | **4.62 MB** |
+| Web build | 5.79 MB in 133 files | **3.08 MB** in 59 files |
+| `api-out.log.2.gz` (42 MB) | 322 ms, 450 MB | **299 ms**, 436 MB |
+| `19-10-nginx.rar` (13 MB) | 449 ms, 576 MB | **421 ms**, 572 MB |
+| `mongodb-sample.zip` (29 MB) | 396 ms, 391 MB | **361 ms**, 384 MB |
+| `methaq-api&mongodb-07-09.zip` (81 MB) | 541 ms, 615 MB | **493 ms**, 604 MB |
 
 ---
 
@@ -99,7 +115,7 @@ Measured on the reference test system:
 - **CPU**: Intel Core i5-12400F (6 cores / 12 threads)
 - **RAM**: 16 GB DDR4
 - **OS**: Windows 11 Pro (build 26200)
-- **Runner**: Chromium via Playwright (Browser Wasm) & WebView2 CDP (Native Desktop)
+- **Runner**: Headless Chromium (Browser Wasm) & WebView2 CDP (Native Desktop)
 
 Native numbers below were measured before December 12, 2026, when the desktop window ran on Tauri; the parser is the same. Replacing Tauri with direct WebView2 left ingest times unchanged or slightly lower (medians of 15 runs):
 
@@ -126,7 +142,7 @@ Sharing the reduced RAR decoder with the browser instead of using the published 
 ### 1. PM2 Large-Scale Ingestion (5.22 GiB Stress Corpus)
 Corpus: `test_data/api-out-5gb.log` (5,350 MiB, ~53.4M lines: 20.3M matched HTTP, 33.1M unmatched lines, 5,416 endpoints, 9 cron jobs).
 
-| Metric | Browser Wasm (4 workers) | Native Desktop (Rayon) |
+| Metric | Browser Wasm (4 workers) | Native Desktop |
 |---|---|---|
 | **Parse Wall** | **4.23 s** | **~1.05 – 1.40 s** |
 | **Upload → KPI Ready** | **4.25 s** | **1.52 s** |
@@ -140,7 +156,7 @@ Corpus: `test_data/api-out-5gb.log` (5,350 MiB, ~53.4M lines: 20.3M matched HTTP
 ### 2. MongoDB Log Analysis (336 MiB `mongod.log`)
 Corpus: `mongodb_logs_sample/methaq-mongod.log` (335.9 MiB, 56,872 slow queries, 9,656 `COLLSCAN`s, 395 query patterns, 51 collections).
 
-| Metric | Browser Wasm (2 workers) | Native Desktop (Rayon) |
+| Metric | Browser Wasm (2 workers) | Native Desktop |
 |---|---|---|
 | **Parse Wall** | **348 ms** | **65 ms** (down to 57 ms) |
 | **Upload → UI Ready** | **368 ms** | **147 ms** (down to 104 ms) |
@@ -158,7 +174,7 @@ Corpus: `methaq-api&mongodb-07-09.zip` (contains mixed PM2 HTTP logs and MongoDB
 | **Archive Throughput** | **~1,650 MB/s** (uncompressed) | **>1,600 MB/s** (uncompressed) |
 | **Peak Working Set / RSS** | **1,106 MB** (1,729 MB on `6b5e5b3`) | **~520 – 840 MB** |
 
-Browser values (December 7, 2026): medians of five fresh headless Chromium runs alternating with `6b5e5b3`; UI ready is measured in the page from the file input's change event to the second animation frame after the KPI row appears, and RSS is the Playwright Chromium process tree sampled every ~100 ms. The same method on `21-09-api.zip` (40 MiB ZIP, 261 MiB PM2 log) gives 460 ms / 469 MB versus 869 ms / 901 MB. Reports, including filtered reaggregations, have the same values as `6b5e5b3`; API rows tied on the sort column can list in a different order, because large PM2 logs are now spread over the shards chunk by chunk. The shards' endpoint partials are merged into API columns in Rust (`merge_pm2_columns` in `wasm/pm2-core`), with quantile buckets mapped to values by the same `bucketValue` as before.
+Browser values (December 7, 2026): medians of five fresh headless Chromium runs alternating with `6b5e5b3`; UI ready is measured in the page from the file input's change event to the second animation frame after the KPI row appears, and RSS is the Chromium process tree sampled every ~100 ms. The same method on `21-09-api.zip` (40 MiB ZIP, 261 MiB PM2 log) gives 460 ms / 469 MB versus 869 ms / 901 MB. Reports, including filtered reaggregations, have the same values as `6b5e5b3`; API rows tied on the sort column can list in a different order, because large PM2 logs are now spread over the shards chunk by chunk. The shards' endpoint partials are merged into API columns in Rust (`merge_pm2_columns` in `wasm/pm2-core`), with quantile buckets mapped to values by the same `bucketValue` as before.
 
 ### 4. Multi-Archive Batch Import (9 Files / 247.6 MiB Compressed)
 Corpus: 9 mixed archives and compressed files (`.zip`, `.gz`) yielding 3.72M PM2 requests and 81.8K Mongo slow queries.
@@ -363,7 +379,7 @@ The separate RAR Wasm asset is 618,489 bytes (203,390 bytes with gzip level 9), 
 ```text
 [ Browser / Web Target ]
 File Drop / Pick (logs, archives, folders)
-  → ZIP / Gzip: prewarmed Rust Wasm worker pool (sirocco streaming inflate)
+  → ZIP / Gzip: prewarmed Rust Wasm worker pool (streaming inflate)
        one large PM2 or Nginx log: split over up to 8 workers (inflate-core)
   → TAR / 7z / Bzip2 / XZ: bounded Rust Wasm archive workers
   → RAR: separate Rust Wasm asset, loaded and warmed up at idle
@@ -387,11 +403,11 @@ File Drop / Pick (logs, archives, folders)
 [ Native Desktop Target (WebView2) ]
 File Drop / Pick / Directory Picker
   → Command on its own thread (shell.rs dispatch)
-  → Raw logs read in line-aligned ranges across the Rayon thread pool (raw_log.rs)
+  → Raw logs read in line-aligned ranges across the thread pool (raw_log.rs)
   → Zero-copy slice parsing (feed_slice) with LINE_EXTEND lookahead
   → Large ZIP entries and GZIP files: inflated and parsed on all cores at once
        (par_inflate.rs + chunk_logs.rs), checked by size and CRC-32
-  → Smaller and other entries via libdeflater and archive::DeflateStream
+  → Smaller and other entries decoded on one thread each (archive.rs)
   → Fused Rust finalizer (finalize.rs) with cache-partitioned hash merge
   → Result delivered over ephemeral 127.0.0.1 PayloadServer (300+ MB/s)
   → Detached background thread handles UnmapViewOfFile (zero UI freeze)
@@ -402,7 +418,7 @@ File Drop / Pick / Directory Picker
 ## Quick Start
 
 ### Prerequisites
-- [Node.js](https://nodejs.org/) (v20+ recommended)
+- [Node.js](https://nodejs.org/) (v20+; the benchmarks and `check:classes` need v22.18+)
 - [Rust toolchain](https://rustup.rs/) (for native desktop app or compiling Wasm)
 
 ### 1. Web Application (Browser SPA)
@@ -450,12 +466,19 @@ npm run fmt
 npm run fmt:check
 ```
 
-### 4. Rebuild WebAssembly Modules (Optional)
+### 4. Styles
 
-Recompiles all six Rust cores and regenerates checked-in artifacts. Each core is a `.wasm` file under `src/wasm/pkg*/` that its worker compiles while it downloads (`src/wasm/load*Core.ts`). Normal web builds use these checked-in artifacts without requiring Rust.
+`cn` (`src/utils/cn.ts`) joins class names and drops those that a later one replaces. It knows the kinds of Tailwind classes that this app uses. After adding a new kind, check it:
+
+```bash
+npm run check:classes
+```
+
+### 5. Rebuild WebAssembly Modules (Optional)
+
+Recompiles all six Rust cores and regenerates checked-in artifacts. Each core is a `.wasm` file in `src/wasm/` that its worker compiles while it downloads, next to a small file with its functions (`src/wasm/*Core.ts`). Calls between the two go through `wasm/js-core` and `src/wasm/core.ts`. Normal web builds use these checked-in artifacts without requiring Rust.
 
 - Requires `wasm32-unknown-unknown` target.
-- Requires `wasm-bindgen-cli` (v0.2.130 matching `Cargo.toml`).
 - Requires `wasm-opt` from [Binaryen](https://github.com/WebAssembly/binaryen/releases) on your `PATH`.
 
 ```bash
@@ -468,7 +491,7 @@ Production hosting must serve `.wasm` files as `application/wasm` for RAR's `Web
 
 ## Benchmark Suite
 
-Automated Playwright and CDP-driven benchmark scripts reside in `scripts/bench/`:
+Benchmark scripts in `scripts/bench/` drive a browser or the desktop app over the DevTools protocol. They take the headless Chromium that Playwright installs if there is one, else Edge or Chrome, or the browser that `BENCH_BROWSER` names:
 
 ```bash
 # Benchmark PM2 parser in browser (defaults to test_data/api-out-5gb.log)
@@ -518,33 +541,39 @@ Benchmark histories and stage breakdowns are appended to `scripts/bench/*_histor
 │   ├── services/          # Desktop bridge (desktop.ts messages, nativeBridge.ts ingest)
 │   ├── store/             # Vanilla stores (createStore) + reactive() Solid views (analysisStore, mongoStore, appModeStore)
 │   ├── utils/             # Formatters, RelHist sketches, ZIP extractor (zipExtractor.ts)
-│   ├── wasm/              # Wasm cores, their loaders and wasm-bindgen glue
+│   ├── wasm/              # Wasm cores, their functions and the calls into them
 │   └── workers/           # Web Workers (logParserWorker, mongoParserWorker, zipExtractWorker, rarSegmentWorker, xlsxWorker)
 ├── desktop/               # Native desktop application (Rust + WebView2)
 │   ├── build.rs           # Embeds the icon, version info and compressed frontend
 │   ├── src/
-│   │   ├── archive.rs     # Decompression engine (libdeflater, DeflateStream)
+│   │   ├── archive.rs     # ZIP and GZIP entries
 │   │   ├── raw_log.rs     # Reads line-aligned ranges of a raw log
 │   │   ├── par_inflate.rs # Multi-core decoding of one deflate stream (CRC-verified)
 │   │   ├── chunk_logs.rs  # Parses a log while par_inflate.rs decodes it
 │   │   ├── finalize.rs    # Fused result finalizer and RelHist merge
 │   │   ├── payload.rs     # Ephemeral loopback HTTP payload server
 │   │   ├── shell.rs       # WebView2 window, command dispatch, file dialogs and drops
-│   │   └── lib.rs         # Rayon sharded ingest, commands
-│   └── app.rc             # Icon and version info
+│   │   ├── win32.rs       # Windows and WebView2 calls
+│   │   └── lib.rs         # Sharded ingest, commands
 ├── wasm/
 │   ├── pm2-core/          # Rust crate: PM2 parsing, normalization, RelHist
 │   ├── mongo-core/        # Rust crate: MongoDB JSON parsing, query fingerprinting
 │   ├── nginx-core/        # Rust crate: Nginx combined parsing and aggregation
-│   ├── simd-core/         # Rust crate: AVX2 / SSE2 / SIMD128 byte scanning for the log cores, CRC-32
-│   ├── inflate-core/      # Rust crate: decodes a deflate stream from the middle (browser and desktop)
-│   ├── zip-core/          # Rust crate: ZIP, Gzip, TAR, 7z, Bzip2, XZ decoding
+│   ├── simd-core/         # Rust crate: AVX2 / SSE2 / SIMD128 byte scanning, checksums, hash tables
+│   ├── json-core/         # Rust crate: JSON reading and writing, number formatting
+│   ├── pool-core/         # Rust crate: thread pool of the desktop app
+│   ├── js-core/           # Rust crate: calls between the Wasm cores and JavaScript
+│   ├── inflate-core/      # Rust crate: deflate and Gzip decoding, also from the middle of a stream
+│   ├── archive-core/      # Rust crate: 7z, XZ, Bzip2, LZMA, PPMd and TAR decoding
+│   ├── zip-core/          # Rust crate: the archive decoders for browser workers
 │   ├── rar-core/          # Rust crate: bounded browser RAR extraction
 │   ├── xlsx-core/         # Rust crate: streaming XLSX sheet writer
 │   └── vendor/unrar-rs/   # Reduced RAR decoder shared by the browser and desktop apps
 ├── scripts/
 │   ├── bench/             # Benchmark scripts & historical JSON logs
 │   ├── desktop-dev.mjs    # Desktop development: Vite plus a restarting debug build
+│   ├── pack-assets.mjs    # Compresses the frontend for the desktop app (called by desktop/build.rs)
+│   ├── check-classes.mjs  # Checks that `cn` knows every Tailwind class the app uses
 │   └── wasm-build.mjs     # Multi-crate Wasm compilation & wasm-opt optimizer script
 └── test_data/             # Sample and stress corpus log files
 ```

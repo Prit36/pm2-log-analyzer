@@ -220,8 +220,8 @@ these numbers were measured with:
 This is a Rust port of RARLAB's reference UnRAR implementation, with additional
 optimisations: runtime-dispatched SIMD, a streaming extraction path, and
 cross-volume layout assembly that the reference implementation does not provide.
-The PPMd variant H model and its range coder come from the
-[`ppmd-turbo`](https://github.com/scryer-media/ppmd-turbo) crate.
+The PPMd variant H model and its range coder are in this repository's
+`archive-core` crate.
 
 The RAR format is documented in RARLAB's
 [technical note](https://www.rarlab.com/technote.htm).

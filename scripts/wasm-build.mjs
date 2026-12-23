@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * Rebuild the Wasm cores in `src/wasm/pkg*`, which workers load as separate Vite assets.
- * Requires: rustc/cargo (wasm32-unknown-unknown), wasm-bindgen CLI matching Cargo.toml,
- * and wasm-opt (Binaryen) on PATH — install from https://github.com/WebAssembly/binaryen/releases
+ * Rebuild the Wasm cores in `src/wasm`, which workers load as separate Vite assets.
+ * `node scripts/wasm-build.mjs zip rar` builds only those.
+ * Requires: rustc/cargo (wasm32-unknown-unknown) and wasm-opt (Binaryen) on PATH — install
+ * from https://github.com/WebAssembly/binaryen/releases
  */
 import { execSync } from "node:child_process";
 import fs from "node:fs";
@@ -11,19 +12,25 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-function run(cmd, cwd = root, extraEnv = {}) {
+const FEATURES = [
+  "simd",
+  "relaxed-simd",
+  "tail-call",
+  "extended-const",
+  "bulk-memory",
+  "mutable-globals",
+  "sign-ext",
+  "nontrapping-float-to-int",
+];
+
+function run(cmd) {
   console.log(`$ ${cmd}`);
-  execSync(cmd, {
-    cwd,
-    stdio: "inherit",
-    shell: true,
-    env: { ...process.env, ...extraEnv },
-  });
+  execSync(cmd, { cwd: root, stdio: "inherit" });
 }
 
 function requireWasmOpt() {
   try {
-    const v = execSync("wasm-opt --version", { encoding: "utf8", shell: true }).trim();
+    const v = execSync("wasm-opt --version", { encoding: "utf8" }).trim();
     console.log(`wasm-opt: ${v}`);
   } catch {
     console.error(
@@ -35,91 +42,33 @@ function requireWasmOpt() {
   }
 }
 
-function buildCrate({ crateDir, wasmName, pkgDir }) {
-  const cratePath = path.join(root, crateDir);
-  const wasmOut = path.join(
-    cratePath,
-    "target",
-    "wasm32-unknown-unknown",
-    "release",
-    `${wasmName}.wasm`,
-  );
-
-  console.log(`\n=== Building ${wasmName} (${crateDir}) ===`);
-  run(
-    `cargo build --manifest-path "${crateDir}/Cargo.toml" --target wasm32-unknown-unknown --release`,
-  );
-
-  fs.mkdirSync(pkgDir, { recursive: true });
-  run(`wasm-bindgen --target web --out-dir "${pkgDir}" --out-name ${wasmName} "${wasmOut}"`);
-
-  const wasmBgPath = path.join(pkgDir, `${wasmName}_bg.wasm`);
-  const optimizedWasmPath = `${wasmBgPath}.optimized`;
-  run(
-    `wasm-opt -O3 --enable-simd --enable-relaxed-simd --enable-tail-call --enable-extended-const --enable-bulk-memory --enable-mutable-globals --enable-sign-ext -o "${optimizedWasmPath}" "${wasmBgPath}"`,
-  );
-  fs.copyFileSync(optimizedWasmPath, wasmBgPath);
-  fs.rmSync(optimizedWasmPath);
-  console.log(`wasm-opt -O3 → ${fs.statSync(wasmBgPath).size} bytes`);
-
-  const jsPath = path.join(pkgDir, `${wasmName}.js`);
-  let js = fs.readFileSync(jsPath, "utf8");
-  const urlDefault =
-    /if\s*\(\s*(?:typeof\s+module_or_path\s*===\s*'undefined'|module_or_path\s*===\s*undefined)\s*\)\s*\{\s*module_or_path\s*=\s*new URL\(\s*'[a-zA-Z0-9_-]+_bg\.wasm'\s*,\s*import\.meta\.url\s*\)\s*;\s*\}/;
-  if (!urlDefault.test(js)) {
-    console.error(`failed to patch ${wasmName}.js URL default (pattern not found)`);
-    process.exit(1);
-  }
-  js = js.replace(
-    urlDefault,
-    `if (module_or_path === undefined) {
-        throw new Error('${wasmName}: pass WebAssembly.Module or bytes (embedded wasm)');
-    }`,
-  );
-  fs.writeFileSync(jsPath, js);
-  console.log(`patched ${wasmName}.js to avoid URL wasm fetch`);
+/** Nothing else compares the types in `src/wasm/*Core.ts` with what the Rust code exports. */
+function checkTypes(name, wasm) {
+  const exported = WebAssembly.Module.exports(new WebAssembly.Module(fs.readFileSync(wasm)))
+    .map((item) => item.name.split(".").at(-1))
+    .filter((item) => !["memory", "alloc", "new", "free"].includes(item));
+  const source = fs.readFileSync(path.join(root, `src/wasm/${name}Core.ts`), "utf8");
+  const declared = [...source.matchAll(/^ {2}(\w+)\(/gm)].map((match) => match[1]);
+  const missing = exported.filter((item) => !declared.includes(item));
+  const extra = declared.filter((item) => !exported.includes(item));
+  if (missing.length + extra.length === 0) return;
+  console.error(`src/wasm/${name}Core.ts lacks [${missing}] and declares unknown [${extra}]`);
+  process.exit(1);
 }
 
 requireWasmOpt();
 
-// 1. PM2 Core
-buildCrate({
-  crateDir: "wasm/pm2-core",
-  wasmName: "pm2_core",
-  pkgDir: path.join(root, "src", "wasm", "pkg"),
-});
-
-// 2. Mongo Core
-buildCrate({
-  crateDir: "wasm/mongo-core",
-  wasmName: "mongo_core",
-  pkgDir: path.join(root, "src", "wasm", "pkg_mongo"),
-});
-
-// 3. Nginx Core
-buildCrate({
-  crateDir: "wasm/nginx-core",
-  wasmName: "nginx_core",
-  pkgDir: path.join(root, "src", "wasm", "pkg_nginx"),
-});
-
-// 4. Zip Core
-buildCrate({
-  crateDir: "wasm/zip-core",
-  wasmName: "zip_core",
-  pkgDir: path.join(root, "src", "wasm", "pkg_zip"),
-});
-
-// 5. XLSX Core (loaded by the export worker only)
-buildCrate({
-  crateDir: "wasm/xlsx-core",
-  wasmName: "xlsx_core",
-  pkgDir: path.join(root, "src", "wasm", "pkg_xlsx"),
-});
-
-// 6. RAR Core (loaded only for RAR archives)
-buildCrate({
-  crateDir: "wasm/rar-core",
-  wasmName: "rar_core",
-  pkgDir: path.join(root, "src", "wasm", "pkg_rar"),
-});
+const names = process.argv.slice(2);
+for (const name of names.length > 0 ? names : ["pm2", "mongo", "nginx", "zip", "xlsx", "rar"]) {
+  const crate = `wasm/${name}-core`;
+  const output = `src/wasm/${name}_core.wasm`;
+  console.log(`\n=== Building ${crate} ===`);
+  run(`cargo build --manifest-path ${crate}/Cargo.toml --target wasm32-unknown-unknown --release`);
+  const features = FEATURES.map((feature) => `--enable-${feature}`).join(" ");
+  run(
+    `wasm-opt -O3 ${features} --strip-producers --strip-target-features -o ${output} ` +
+      `${crate}/target/wasm32-unknown-unknown/release/${name}_core.wasm`,
+  );
+  checkTypes(name, path.join(root, output));
+  console.log(`${output}: ${fs.statSync(path.join(root, output)).size} bytes`);
+}

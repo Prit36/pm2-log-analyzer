@@ -1,12 +1,12 @@
 /**
  * Persistent Rust/Wasm shard: columns + paths stay in Wasm linear memory.
- * Ingest uses ingest_ptr + memory.set (one copy into Wasm, no wasm-bindgen &[u8] copy).
+ * Ingest uses ingest_ptr + memory.set, so the bytes are copied once.
  */
 
-import init, { Pm2Engine } from "../wasm/pkg/pm2_core.js";
 import { readRange } from "../utils/readRange";
 import { FEED_BYTES, freeChunk } from "../utils/wasmFeed";
 import { normalizeModeCode, statusFamilyCode } from "../wasm/decodePartial";
+import { pm2Core, type Pm2Engine } from "../wasm/pm2Core";
 
 export type ShardRequest =
   | { type: "INIT"; module: WebAssembly.Module }
@@ -185,7 +185,7 @@ function writeIngest(src: Uint8Array): number {
 
 function transferableBuffer(bytes: Uint8Array): ArrayBuffer {
   if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
-    // SAFETY: wasm-bindgen returns an owned Uint8Array for Vec<u8> results.
+    // SAFETY: `core.ts` copies results into arrays of their own.
     return bytes.buffer as ArrayBuffer;
   }
   // SAFETY: Copy a view when its backing buffer is shared with unrelated bytes.
@@ -194,9 +194,9 @@ function transferableBuffer(bytes: Uint8Array): ArrayBuffer {
 
 async function ensureInit(module: WebAssembly.Module) {
   if (ready && engine) return;
-  const exports = await init({ module_or_path: module });
-  wasmMemory = exports.memory;
-  engine = new Pm2Engine();
+  const pm2 = await pm2Core.open(module);
+  wasmMemory = pm2.memory;
+  engine = new pm2.Pm2Engine();
   ready = true;
 }
 

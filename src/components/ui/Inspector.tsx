@@ -1,10 +1,6 @@
 import { children, createEffect, For, onCleanup, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import ArrowLeft from "@lucide/solid/icons/arrow-left";
-import ChevronDown from "@lucide/solid/icons/chevron-down";
-import ChevronUp from "@lucide/solid/icons/chevron-up";
-import Copy from "@lucide/solid/icons/copy";
-import X from "@lucide/solid/icons/x";
+import { ArrowLeft, ChevronDown, ChevronUp, Copy, X } from "./icons";
 import { formatNum } from "../../utils/format";
 import { cn } from "../../utils/cn";
 import { Meter } from "./primitives";

@@ -1,7 +1,7 @@
 import type { LinePiece } from "../utils/lineCutter";
 import { readRange } from "../utils/readRange";
 import { FEED_BYTES, freeChunk } from "../utils/wasmFeed";
-import init, { NginxEngine } from "../wasm/pkg_nginx/nginx_core.js";
+import { nginxCore, type NginxCore, type NginxEngine } from "../wasm/nginxCore";
 
 export type NginxShardSource =
   | { kind: "file"; file: File; start: number; end: number }
@@ -34,7 +34,8 @@ declare const self: {
 const WINDOW = 8 * 1024 * 1024;
 // Buffer sources yield to the event loop at this cadence (nested timers clamp to 4 ms).
 const YIELD_BYTES = 32 * 1024 * 1024;
-let memory: WebAssembly.Memory;
+/** Set at INIT, the first message. */
+let nginx: NginxCore;
 let committed: NginxEngine[] = [];
 let pending: NginxEngine | null = null;
 let cancelledEpoch = -1;
@@ -59,7 +60,7 @@ function feed(engine: NginxEngine, bytes: Uint8Array): void {
   for (let offset = 0; offset < bytes.byteLength; offset += FEED_BYTES) {
     const part = bytes.subarray(offset, offset + FEED_BYTES);
     const pointer = engine.ingest_ptr(part.byteLength);
-    new Uint8Array(memory.buffer, pointer, part.byteLength).set(part);
+    new Uint8Array(nginx.memory.buffer, pointer, part.byteLength).set(part);
     engine.feed(part.byteLength);
   }
 }
@@ -68,7 +69,7 @@ async function parseSources(message: Extract<NginxShardRequest, { type: "PARSE" 
   if (message.replace) clearEngines();
   else discardPending();
   checkCancelled(message.epoch);
-  pending = new NginxEngine();
+  pending = new nginx.NginxEngine();
   let processed = 0;
   let reported = 0;
   let warm = false;
@@ -145,13 +146,13 @@ async function handleMessage(
   }
   try {
     if (message.type === "INIT") {
-      memory = (await init({ module_or_path: message.module })).memory;
+      nginx = await nginxCore.open(message.module);
     } else if (message.type === "PARSE") {
       await parseSources(message);
     } else if (message.type === "BEGIN") {
       discardPending();
       checkCancelled(message.epoch);
-      pending = new NginxEngine();
+      pending = new nginx.NginxEngine();
       streamProcessed = 0;
       streamError = null;
     } else if (message.type === "END") {
@@ -166,7 +167,7 @@ async function handleMessage(
       const engines = message.pending && pending ? [...committed, pending] : committed;
       const buffers = engines.map((engine) => {
         const bytes = engine.partial(message.filters);
-        // SAFETY: wasm-bindgen copies Vec<u8> results into owned ArrayBuffer-backed arrays.
+        // SAFETY: `core.ts` copies results into arrays of their own.
         return bytes.buffer as ArrayBuffer;
       });
       self.postMessage({ type: "PARTIALS", id: message.id, buffers }, buffers);

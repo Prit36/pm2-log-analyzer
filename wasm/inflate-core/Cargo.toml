@@ -4,3 +4,6 @@ version = "0.1.0"
 edition = "2024"
 description = "Deflate decoding from the middle of a stream, shared by the desktop and browser apps"
 license = "MIT"
+
+[dependencies]
+simd-core = { path = "../simd-core" }

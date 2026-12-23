@@ -11,8 +11,7 @@ import {
   untrack,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import ArrowDown from "@lucide/solid/icons/arrow-down";
-import ChevronRight from "@lucide/solid/icons/chevron-right";
+import { ArrowDown, ChevronRight } from "../ui/icons";
 import { fetchMongoDetail, fetchMongoUserLog } from "../../hooks/useMongoParserWorker";
 import { clientLabel, collectionLabel, toolLabel, userTools } from "../../mongo/describe";
 import type {

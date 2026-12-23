@@ -1,5 +1,4 @@
-import { compileXlsxCoreModule } from "../wasm/loadXlsxCore";
-import init, { XlsxWriter } from "../wasm/pkg_xlsx/xlsx_core.js";
+import { xlsxCore, type XlsxWriter } from "../wasm/xlsxCore";
 
 export type XlsxColumnSpec = { kind: "number" | "text"; style: number } | { kind: "choice" };
 
@@ -155,8 +154,9 @@ function handle(op: XlsxOp) {
 }
 
 async function start() {
-  ({ memory } = await init({ module_or_path: await compileXlsxCoreModule() }));
-  writer = new XlsxWriter();
+  const xlsx = await xlsxCore.open();
+  memory = xlsx.memory;
+  writer = new xlsx.XlsxWriter();
   const ready: XlsxReply = { ready: true };
   self.postMessage(ready);
 }

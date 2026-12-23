@@ -1,6 +1,5 @@
 import { createMemo, createSignal, For, isPending, Loading, Show } from "solid-js";
-import Download from "@lucide/solid/icons/download";
-import LoaderCircle from "@lucide/solid/icons/loader-circle";
+import { Download, Loader } from "./ui/icons";
 import type { AggregatedEndpoint } from "../parser";
 import { formatDuration, formatMs, formatMsTick, formatNum } from "../utils/format";
 import { binOf, LATENCY_BIN_COUNT } from "../utils/latencyBins";
@@ -228,7 +227,7 @@ export function EndpointInspector(props: {
             class={cn(buttonClass, "h-7 shrink-0 px-2 text-xs")}
           >
             <Show when={exporting()} fallback={<Download class="size-3.5" aria-hidden="true" />}>
-              <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />
+              <Loader class="size-3.5 animate-spin" aria-hidden="true" />
             </Show>
             Export
           </button>

@@ -1,11 +1,9 @@
 //! Zero-copy scanner for MongoDB 4.4+ JSON log lines.
 
 use crate::json::{member, members, number, scan_balanced, text};
-use memchr::memmem::{self, Finder};
-use simd_core::find_any;
+use simd_core::{Needle, find, find_any, find_byte};
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::sync::LazyLock;
 
 /// Row flags of a slow query.
 pub mod flag {
@@ -141,13 +139,13 @@ pub enum ParsedLine<'a> {
     Other,
 }
 
-macro_rules! finders {
+macro_rules! needles {
     ($($name:ident = $needle:literal;)*) => {
-        $(static $name: LazyLock<Finder<'static>> = LazyLock::new(|| Finder::new($needle));)*
+        $(const $name: Needle = Needle::new($needle);)*
     };
 }
 
-finders! {
+needles! {
     REFUSED = b"not authorized on ";
     TO_EXECUTE = b" to execute command { ";
     COMMAND = b"\"command\":{";
@@ -173,8 +171,8 @@ fn as_str(bytes: &[u8]) -> &str {
 
 /// Everything from the end of `prefix` to the next quote.
 fn quoted_after<'a>(haystack: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
-    let start = memmem::find(haystack, prefix)? + prefix.len();
-    let length = memchr::memchr(b'"', &haystack[start..])?;
+    let start = find(haystack, prefix)? + prefix.len();
+    let length = find_byte(&haystack[start..], b'"')?;
     Some(&haystack[start..start + length])
 }
 
@@ -183,7 +181,7 @@ fn find_str<'a>(haystack: &'a [u8], prefix: &[u8]) -> &'a str {
 }
 
 fn find_number(haystack: &[u8], prefix: &[u8]) -> Option<u32> {
-    let start = memmem::find(haystack, prefix)? + prefix.len();
+    let start = find(haystack, prefix)? + prefix.len();
     Some(number(&haystack[start..]) as u32)
 }
 
@@ -308,7 +306,7 @@ impl<'a> Head<'a> {
             id: find_number(header, b"\"id\":").unwrap_or(0),
             ctx: field(b"\"ctx\":\"").unwrap_or_default(),
             message: field(b"\"msg\":\""),
-            attributes: memmem::find(header, b"\"attr\":{").map(|position| position + 8),
+            attributes: find(header, b"\"attr\":{").map(|position| position + 8),
         }
     }
 
@@ -391,7 +389,7 @@ pub fn parse_iso_epoch(iso: &str) -> i64 {
 #[cold]
 fn find_command(line: &[u8]) -> &[u8] {
     match COMMAND.find(line) {
-        Some(position) => &line[position + COMMAND.needle().len() - 1..],
+        Some(position) => &line[position + COMMAND.bytes().len() - 1..],
         None => b"{}",
     }
 }
@@ -399,7 +397,7 @@ fn find_command(line: &[u8]) -> &[u8] {
 /// The command that opened the cursor a `getMore` reads.
 pub fn originating_command_of(line: &[u8]) -> Option<&[u8]> {
     const KEY: &[u8] = b"\"originatingCommand\":{";
-    let position = memmem::find(line, KEY)?;
+    let position = find(line, KEY)?;
     Some(scan_balanced(line, position + KEY.len() - 1, b'{', b'}'))
 }
 
@@ -421,12 +419,12 @@ pub fn metric_bytes(line: &[u8]) -> &[u8] {
             return &tail[position..];
         }
     }
-    if let Some(position) = memmem::rfind(line, PLAN.needle()) {
+    if let Some(position) = PLAN.rfind(line) {
         return &line[position..];
     }
     match COMMAND.find(line) {
         Some(position) => {
-            let start = position + COMMAND.needle().len() - 1;
+            let start = position + COMMAND.bytes().len() - 1;
             &line[start + scan_balanced(line, start, b'{', b'}').len()..]
         }
         None => line,
@@ -519,7 +517,7 @@ fn parse_slow_query<'a>(head: &Head<'a>, line: &'a [u8]) -> Option<SlowQuery<'a>
 }
 
 fn parse_client_metadata<'a>(head: &Head<'a>, line: &'a [u8]) -> ClientMetadata<'a> {
-    let document = memmem::find(line, b"\"doc\":{")
+    let document = find(line, b"\"doc\":{")
         .map(|position| scan_balanced(line, position + 6, b'{', b'}'))
         .unwrap_or(b"{}");
     let string = |object: Option<&[u8]>, key: &[u8]| {
@@ -671,7 +669,7 @@ const MAX_DETAIL: usize = 300;
 fn event_detail(line: &[u8]) -> String {
     // The needle ends with the opening quote, which belongs to the value.
     let string_after = |needle: &[u8]| {
-        let start = memmem::find(line, needle)?;
+        let start = find(line, needle)?;
         members(&line[start..]).next().map(|(_, value)| text(value))
     };
     let error = string_after(b"\"errmsg\":\"")

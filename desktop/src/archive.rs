@@ -1,7 +1,8 @@
 use std::borrow::Cow;
-use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use rayon::prelude::*;
+use inflate_core::{gunzip, header_length, inflate, Inflater};
+use simd_core::Needle;
 
 #[derive(Debug, Clone)]
 pub struct ZipEntryMeta {
@@ -203,10 +204,8 @@ pub fn extract_zip_entry<'a>(
     let decompressed = match entry.compression_method {
         0 => Cow::Borrowed(raw_slice),
         8 => {
-            // Raw Deflate (RFC 1951). Large entries decode on all threads; the rest,
-            // and any stream that cannot be split, use libdeflate, which is
-            // measurably faster than the pure-Rust decoder on log data (~1.3x: 268MB
-            // pm2 237->172ms, 458MB mongo 265->203ms).
+            // Large entries decode on all threads, the rest and any stream that cannot be
+            // split on this one.
             let out = match crate::par_inflate::inflate_verified(
                 raw_slice,
                 entry.uncompressed_size,
@@ -215,21 +214,9 @@ pub fn extract_zip_entry<'a>(
                 Some(out) => out,
                 None => {
                     let mut out = vec![0u8; entry.uncompressed_size];
-                    let mut decompressor = libdeflater::Decompressor::new();
-                    match decompressor.deflate_decompress(raw_slice, &mut out) {
-                        Ok(len) if len == entry.uncompressed_size => {}
-                        Ok(len) => {
-                            return Err(format!(
-                                "Deflate decompression size mismatch for '{}': {len} != {}",
-                                entry.name, entry.uncompressed_size,
-                            ));
-                        }
-                        Err(err) => {
-                            return Err(format!(
-                                "Deflate decompression failed for '{}': {err:?}",
-                                entry.name,
-                            ));
-                        }
+                    let written = inflate(&mut Inflater::new(), raw_slice, &mut out);
+                    if !matches!(written, Some((_, len)) if len == entry.uncompressed_size) {
+                        return Err(format!("'{}' is damaged", entry.name));
                     }
                     out
                 }
@@ -262,8 +249,9 @@ pub fn zip_entry_head(zip_bytes: &[u8], entry: &ZipEntryMeta) -> Vec<u8> {
 
 /// The first bytes of a raw deflate stream. Damage is reported when all of it is decoded.
 pub fn deflate_head(data: &[u8]) -> Vec<u8> {
-    let mut head = Vec::new();
-    let _ = flate2::read::DeflateDecoder::new(data).take(4096).read_to_end(&mut head);
+    let (mut head, mut written) = (vec![0; 4096], 0);
+    let _ = Inflater::new().run(data, false, &mut head, &mut written);
+    head.truncate(written);
     head
 }
 
@@ -284,81 +272,42 @@ pub fn gzip_trailer(gz_bytes: &[u8]) -> Option<(u32, u64)> {
 fn has_later_member(gz_bytes: &[u8]) -> bool {
     const BLOCK: usize = 1024 * 1024;
     let rest = &gz_bytes[1..];
-    (0..rest.len().div_ceil(BLOCK)).into_par_iter().any(|block| {
-        let start = block * BLOCK;
+    let needle = Needle::new(b"\x1f\x8b\x08");
+    let found = AtomicBool::new(false);
+    pool_core::map((0..rest.len()).step_by(BLOCK), |start| {
         // A header starting in this block may end in the next one.
-        let bytes = &rest[start..rest.len().min(start + BLOCK + 9)];
-        memchr::memmem::find_iter(bytes, b"\x1f\x8b\x08").any(|at| {
+        let mut bytes = &rest[start..rest.len().min(start + BLOCK + 9)];
+        while !found.load(Relaxed) {
+            let Some(at) = needle.find(bytes) else { break };
             // Flags, then 4 bytes of time, extra flags and the operating system.
-            bytes[at..].get(3..10).is_some_and(|header| {
+            let is_header = bytes[at..].get(3..10).is_some_and(|header| {
                 header[0] < 0x20 && matches!(header[5], 0 | 2 | 4) && matches!(header[6], 0..=13 | 255)
-            })
-        })
-    })
+            });
+            found.fetch_or(is_header, Relaxed);
+            bytes = &bytes[at + 1..];
+        }
+    });
+    found.into_inner()
 }
 
 /// The raw deflate stream between a GZIP member's header and its 8-byte trailer.
 pub fn gzip_deflate_body(gz_bytes: &[u8]) -> Option<&[u8]> {
-    if gz_bytes.len() < 18 || gz_bytes[..3] != [0x1f, 0x8b, 8] {
-        return None;
-    }
-    let flags = gz_bytes[3];
-    let mut pos = 10;
-    if flags & 4 != 0 {
-        let extra = gz_bytes.get(pos..pos + 2)?;
-        pos += 2 + usize::from(u16::from_le_bytes([extra[0], extra[1]]));
-    }
-    for flag in [8, 16] {
-        // Zero-terminated file name, then comment.
-        if flags & flag != 0 {
-            pos += gz_bytes.get(pos..)?.iter().position(|&b| b == 0)? + 1;
-        }
-    }
-    if flags & 2 != 0 {
-        pos += 2;
-    }
-    gz_bytes.get(pos..gz_bytes.len() - 8)
+    let header = header_length(gz_bytes).ok()??;
+    gz_bytes.get(header..gz_bytes.len().checked_sub(8)?)
 }
 
 /// Decompress every member of a GZIP file into `output`.
 pub fn decompress_gzip(gz_bytes: &[u8], output: &mut Vec<u8>) -> Result<(), String> {
     const MAX_OUTPUT: u64 = 2 * 1024 * 1024 * 1024;
 
-    // A single member decodes to exactly the trailer's size. libdeflate is faster than
-    // zlib-rs on log data, and `vec!` zeroes lazily, so the buffer costs nothing up front.
+    // A single member decodes to exactly the trailer's size.
     if let Some((crc, size)) = gzip_trailer(gz_bytes).filter(|&(_, size)| size > 0 && size < MAX_OUTPUT) {
-        let size = size as usize;
-        if let Some(out) = gzip_deflate_body(gz_bytes)
-            .and_then(|body| crate::par_inflate::inflate_verified(body, size, crc))
-        {
-            *output = out;
-            return Ok(());
-        }
-        *output = vec![0u8; size];
-        let mut decompressor = libdeflater::Decompressor::new();
-        if matches!(decompressor.gzip_decompress(gz_bytes, output), Ok(len) if len == size) {
+        let decoded = gzip_deflate_body(gz_bytes)
+            .and_then(|body| crate::par_inflate::inflate_verified(body, size as usize, crc));
+        if let Some(decoded) = decoded {
+            *output = decoded;
             return Ok(());
         }
     }
-
-    output.clear();
-    let mut rest = gz_bytes;
-    loop {
-        let mut member = flate2::bufread::GzDecoder::new(rest);
-        let room = MAX_OUTPUT - output.len() as u64;
-        let written = member
-            .by_ref()
-            .take(room + 1)
-            .read_to_end(output)
-            .map_err(|error| format!("GZIP decompression failed: {error}"))?;
-        if written as u64 > room {
-            return Err("Decompressed GZIP size exceeds 2GB limit".into());
-        }
-        rest = member.into_inner();
-        // Like gzip itself, ignore padding or other bytes after the last member.
-        if !rest.starts_with(&[0x1f, 0x8b]) {
-            return Ok(());
-        }
-    }
+    gunzip(gz_bytes, output).map_err(|error| format!("GZIP decompression failed: {error}"))
 }
-

@@ -1,8 +1,6 @@
 import { createMemo, createRoot, For, Show } from "solid-js";
 import { Dynamic } from "@solidjs/web";
-import ArrowDown from "@lucide/solid/icons/arrow-down";
-import ArrowUpDown from "@lucide/solid/icons/arrow-up-down";
-import Copy from "@lucide/solid/icons/copy";
+import { ArrowDown, ArrowUpDown, Copy } from "./ui/icons";
 import type { CronAggregated } from "../parser";
 import {
   EMPTY_CRON,

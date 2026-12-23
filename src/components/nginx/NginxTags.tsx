@@ -1,9 +1,6 @@
 import { Show } from "solid-js";
 import { Dynamic, type JSX } from "@solidjs/web";
-import Bot from "@lucide/solid/icons/bot";
-import Globe from "@lucide/solid/icons/globe";
-import Monitor from "@lucide/solid/icons/monitor";
-import Terminal from "@lucide/solid/icons/terminal";
+import { Bot, Globe, Monitor, Terminal } from "../ui/icons";
 import { statusText } from "../../nginx/describe";
 import { agentKindLabel, type AgentKind } from "../../nginx/userAgent";
 import { cn } from "../../utils/cn";

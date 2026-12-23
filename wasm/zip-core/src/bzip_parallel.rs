@@ -1,110 +1,108 @@
-use pbz2_core::{Level, MarkerKind, Scanner, decode_block_into, decode_scratch_words, native};
-use wasm_bindgen::prelude::*;
+//! For decoding the blocks of a bzip2 file in several workers.
 
-#[derive(serde::Serialize)]
+use archive_core::bzip2::{BlockDecoder, Trouble, Whole, scan};
+use json_core::to_json;
+
+/// The most bytes from a marker's first one to its last.
+const MARKER: usize = 7;
+
 struct Marker {
     bit: u64,
     end: bool,
 }
 
-#[wasm_bindgen]
+to_json!(snake_case Marker { bit, end });
+
+/// Finds what looks like the start of a block or the end of a stream, at any bit.
+#[derive(Default)]
 pub struct BzipScanner {
-    scanner: Scanner,
     markers: Vec<Marker>,
+    /// The last bytes so far, in which a marker may start, and how many came before them.
+    tail: Vec<u8>,
+    before: u64,
 }
 
-#[wasm_bindgen]
-impl BzipScanner {
-    #[wasm_bindgen(constructor)]
-    pub fn new() -> Self {
-        Self {
-            scanner: Scanner::new(),
-            markers: Vec::new(),
+js_core::export! {
+    impl BzipScanner {
+        pub fn new() -> BzipScanner {
+            Self::default()
+        }
+
+        /// Goes on with the next bytes of the file.
+        pub fn scan(&mut self, bytes: &[u8]) {
+            let kept = self.tail.len();
+            self.tail
+                .extend_from_slice(&bytes[..bytes.len().min(MARKER - 1)]);
+            for (part, before, seam) in [
+                (&self.tail[..], self.before, true),
+                (bytes, self.before + kept as u64, false),
+            ] {
+                scan(part, |bit, end| {
+                    // Of the tail, only the markers that end in the new bytes are new.
+                    if !seam || bit < kept * 8 && bit + 48 > kept * 8 {
+                        self.markers.push(Marker {
+                            bit: before * 8 + bit as u64,
+                            end,
+                        });
+                    }
+                });
+            }
+            if bytes.len() >= MARKER - 1 {
+                self.before += (kept + bytes.len() - (MARKER - 1)) as u64;
+                self.tail.clear();
+                self.tail
+                    .extend_from_slice(&bytes[bytes.len() - (MARKER - 1)..]);
+            }
+        }
+
+        pub fn markers(&self) -> String {
+            json_core::to_string(&self.markers)
         }
     }
-
-    pub fn scan(&mut self, bytes: &[u8]) {
-        self.scanner.scan(native(), bytes, |marker| {
-            self.markers.push(Marker {
-                bit: marker.bit,
-                end: marker.kind == MarkerKind::End,
-            })
-        });
-    }
-
-    pub fn markers(&self) -> String {
-        serde_json::to_string(&self.markers).unwrap()
-    }
 }
 
-fn decode(
-    input: &[u8],
-    start: u64,
-    scratch: &mut [u32],
-    output: &mut Vec<u8>,
-) -> Result<(u32, u64, u32), pbz2_core::Error> {
-    let mut block = decode_block_into(
-        native(),
-        input,
-        start,
-        input.len() as u64 * 8,
-        Level::BEST,
-        scratch,
-    )?;
-    output.clear();
-    loop {
-        let start = output.len();
-        output.resize(start + 1024 * 1024, 0);
-        let count = block.read(scratch, &mut output[start..]);
-        output.truncate(start + count);
-        if block.is_finished() {
-            break;
-        }
-    }
-    Ok((block.finish()?, block.end_bit(), block.block_length()))
-}
-
-#[wasm_bindgen]
 pub struct BzipBlockDecoder {
-    scratch: Vec<u32>,
+    decoder: BlockDecoder,
     output: Vec<u8>,
-    crc: u32,
-    end: u64,
-    length: u32,
+    block: Option<Whole>,
 }
 
-#[wasm_bindgen]
-impl BzipBlockDecoder {
-    #[wasm_bindgen(constructor)]
-    pub fn new() -> Self {
-        Self {
-            scratch: vec![0; decode_scratch_words(Level::BEST)],
-            output: Vec::new(),
-            crc: 0,
-            end: 0,
-            length: 0,
+js_core::export! {
+    impl BzipBlockDecoder {
+        pub fn new() -> BzipBlockDecoder {
+            Self {
+                decoder: BlockDecoder::new(),
+                output: Vec::new(),
+                block: None,
+            }
         }
-    }
 
-    pub fn decode(&mut self, input: &[u8], start_bit: u32) -> Result<u32, JsValue> {
-        let (crc, end, length) =
-            decode(input, start_bit.into(), &mut self.scratch, &mut self.output)
-                .map_err(|error| JsValue::from_str(&format!("Bzip2 block: {error:?}")))?;
-        self.crc = crc;
-        self.end = end;
-        self.length = length;
-        Ok(self.output.as_ptr() as u32)
-    }
-    pub fn output_len(&self) -> u32 {
-        self.output.len() as u32
-    }
-    pub fn crc(&self) -> u32 {
-        self.crc
-    }
-    pub fn end_bit(&self) -> f64 {
-        self.end as f64
-    }
-    pub fn block_length(&self) -> u32 {
-        self.length
+        /// Decodes the block that starts at a bit of `input`. Returns the output's address.
+        pub fn decode(&mut self, input: &[u8], start_bit: usize) -> Result<usize, &'static str> {
+            let block = self
+                .decoder
+                .decode_whole(input, start_bit, &mut self.output);
+            self.block = Some(block.map_err(|trouble| match trouble {
+                Trouble::Cut => "Truncated bzip2 block",
+                Trouble::Damaged => "Damaged bzip2 block",
+            })?);
+            Ok(self.output.as_ptr() as usize)
+        }
+
+        pub fn output_len(&self) -> usize {
+            self.output.len()
+        }
+
+        pub fn crc(&self) -> u32 {
+            self.block.map_or(0, |block| block.crc)
+        }
+
+        pub fn end_bit(&self) -> usize {
+            self.block.map_or(0, |block| block.end)
+        }
+
+        pub fn block_length(&self) -> usize {
+            self.block.map_or(0, |block| block.length)
+        }
     }
 }

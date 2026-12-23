@@ -7,7 +7,7 @@
 import type { LinePiece } from "../utils/lineCutter";
 import { readRange } from "../utils/readRange";
 import { FEED_BYTES, freeChunk } from "../utils/wasmFeed";
-import init, { MongoEngine } from "../wasm/pkg_mongo/mongo_core.js";
+import { mongoCore, type MongoCore, type MongoEngine } from "../wasm/mongoCore";
 
 export type MongoShardRequest =
   | { type: "INIT"; module: WebAssembly.Module }
@@ -53,14 +53,15 @@ declare const self: WorkerGlobal;
 const LINE_EXTEND = 256 * 1024;
 
 let engine: MongoEngine | null = null;
-let wasmMemory: WebAssembly.Memory | null = null;
+/** Set at INIT, which all other messages wait for. */
+let mongo: MongoCore;
 const ready = Promise.withResolvers<void>();
 /** Streamed shards that are not complete yet. */
 const streamed = new Map<number, MongoEngine>();
 
 function transferableBuffer(bytes: Uint8Array): ArrayBuffer {
   if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
-    // SAFETY: wasm-bindgen returns an owned Uint8Array for Vec<u8> results.
+    // SAFETY: the core returns an owned Uint8Array for Vec<u8> results.
     return bytes.buffer as ArrayBuffer;
   }
   // SAFETY: Copy a view when its backing buffer is shared with unrelated bytes.
@@ -123,7 +124,7 @@ function feedBytes(into: MongoEngine, bytes: Uint8Array) {
   for (let offset = 0; offset < bytes.length; offset += FEED_BYTES) {
     const part = bytes.subarray(offset, offset + FEED_BYTES);
     const pointer = into.ingest_ptr(part.length);
-    new Uint8Array(wasmMemory!.buffer).set(part, pointer);
+    new Uint8Array(mongo.memory.buffer).set(part, pointer);
     into.feed(part.length, 0);
   }
 }
@@ -138,8 +139,7 @@ self.onmessage = async (e: MessageEvent<MongoShardRequest>) => {
   const msg = e.data;
   try {
     if (msg.type === "INIT") {
-      const exports = await init({ module_or_path: msg.module });
-      wasmMemory = exports.memory;
+      mongo = await mongoCore.open(msg.module);
       ready.resolve();
       return;
     }
@@ -148,7 +148,7 @@ self.onmessage = async (e: MessageEvent<MongoShardRequest>) => {
 
     if (msg.type === "FEED") {
       let shard = streamed.get(msg.shardId);
-      if (!shard) streamed.set(msg.shardId, (shard = new MongoEngine()));
+      if (!shard) streamed.set(msg.shardId, (shard = new mongo.MongoEngine()));
       const { buffer, start, end } = msg.piece;
       feedBytes(shard, new Uint8Array(buffer, start, end - start));
       if (msg.recycle) {
@@ -165,7 +165,7 @@ self.onmessage = async (e: MessageEvent<MongoShardRequest>) => {
       return;
     }
 
-    engine ??= new MongoEngine();
+    engine ??= new mongo.MongoEngine();
     await parseRange(engine, msg.file, msg.start, msg.end, msg.totalSize);
     sendShard(engine, msg.epoch, msg.shardIndex);
     engine.clear();

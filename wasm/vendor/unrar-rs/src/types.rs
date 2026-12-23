@@ -1,5 +1,3 @@
-use std::time::SystemTime;
-
 /// The RAR archive format version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveFormat {
@@ -37,7 +35,6 @@ pub struct FileHeader {
     pub name: String,
     /// `None` when the archive does not state it.
     pub unpacked_size: Option<u64>,
-    pub mtime: Option<SystemTime>,
     pub checksum: Option<Checksum>,
     pub blake2sp: Option<[u8; 32]>,
     pub compression: CompressionInfo,
@@ -135,7 +132,6 @@ pub struct MemberInfo {
     pub compressed_size: u64,
     pub is_directory: bool,
     pub crc32: Option<u32>,
-    pub mtime: Option<SystemTime>,
     pub compression: CompressionInfo,
     pub is_encrypted: bool,
     pub is_symlink: bool,

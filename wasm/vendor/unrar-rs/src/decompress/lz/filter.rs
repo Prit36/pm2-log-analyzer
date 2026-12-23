@@ -4,7 +4,7 @@
 //! of the decompressed output. Filters reverse transformations that were applied
 //! during compression to improve redundancy for specific data patterns.
 
-use memchr::{memchr, memchr2};
+use simd_core::find_any;
 
 /// RAR5 filter types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,9 +135,6 @@ impl X86FilterOffsetMode {
 }
 
 /// Shared implementation for E8 and E8E9 filters.
-///
-/// Uses `memchr`'s portable safe API for candidate search. Any SIMD dispatch
-/// happens inside `memchr` behind its runtime CPU feature checks and fallback.
 fn apply_e8e9_inner(data: &mut [u8], offset_mode: X86FilterOffsetMode, include_e9: bool) {
     const FILE_SIZE: u32 = 0x01_00_00_00;
     if data.len() < 5 {
@@ -147,16 +144,14 @@ fn apply_e8e9_inner(data: &mut [u8], offset_mode: X86FilterOffsetMode, include_e
     let last_start = data.len() - 4;
     let mut i = 0usize;
     while i < last_start {
-        let rel = if include_e9 {
-            memchr2(0xE8, 0xE9, &data[i..last_start])
+        let Some(found) = (if include_e9 {
+            find_any(&data[..last_start], i, [0xE8, 0xE9])
         } else {
-            memchr(0xE8, &data[i..last_start])
-        };
-        let Some(found) = rel else {
+            find_any(&data[..last_start], i, [0xE8])
+        }) else {
             break;
         };
-
-        i += found;
+        i = found;
 
         let addr = u32::from_le_bytes([data[i + 1], data[i + 2], data[i + 3], data[i + 4]]);
         let offset = offset_mode.address_offset(i + 1);

@@ -1,4 +1,4 @@
-import { rar_segment_padding, type RarExtractor } from "../wasm/pkg_rar/rar_core.js";
+import type { RarExtractor } from "../wasm/rarCore";
 import type { RarSegmentJob, RarSegmentReply } from "./rarSegmentWorker";
 
 declare const FileReaderSync: {
@@ -60,7 +60,8 @@ function nextTurn(): Promise<void> {
  * earlier byte. A segment the helper has not taken is decoded here directly, so this
  * worker never waits while the helper starts.
  *
- * `range` is `RarExtractor.split_range`; `write` gets the output like `extract`'s callback.
+ * `range` is `RarExtractor.split_range`, `padding` is `rar_segment_padding`, and `write` gets
+ * the output like `extract`'s callback.
  */
 export async function decodeRarSegments(
   file: File,
@@ -68,10 +69,10 @@ export async function decodeRarSegments(
   helper: RarHelper,
   index: number,
   range: ArrayLike<number>,
-  write: (pointer: number, length: number) => void,
+  padding: number,
+  write: (bytes: Uint8Array) => void,
 ): Promise<void> {
   const [offset, packed, version] = [range[0]!, range[1]!, range[2]!];
-  const padding = rar_segment_padding();
   const reader = new FileReaderSync();
   // Packed bytes from `dataStart` (relative to the member's data), read as needed.
   let data = new Uint8Array(0);

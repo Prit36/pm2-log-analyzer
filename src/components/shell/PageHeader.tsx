@@ -1,12 +1,14 @@
 import { Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import ClipboardPaste from "@lucide/solid/icons/clipboard-paste";
-import Download from "@lucide/solid/icons/download";
-import FolderOpen from "@lucide/solid/icons/folder-open";
-import MoreHorizontal from "@lucide/solid/icons/ellipsis";
-import Plus from "@lucide/solid/icons/plus";
-import RefreshCw from "@lucide/solid/icons/refresh-cw";
-import Trash2 from "@lucide/solid/icons/trash";
+import {
+  ClipboardPaste,
+  Download,
+  FolderOpen,
+  MoreHorizontal,
+  Plus,
+  RefreshCw,
+  Trash2,
+} from "../ui/icons";
 import type { AppMode } from "../../store/appModeStore";
 import { analysisState } from "../../store/analysisStore";
 import { mongoState } from "../../store/mongoStore";

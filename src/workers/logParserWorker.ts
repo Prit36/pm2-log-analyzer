@@ -32,8 +32,7 @@ import {
   methodsFromMask,
   normalizeModeCode,
 } from "../wasm/decodePartial";
-import { compilePm2CoreModule } from "../wasm/loadPm2Core";
-import initPm2Core, { merge_pm2_columns } from "../wasm/pkg/pm2_core.js";
+import { pm2Core, type Pm2Core } from "../wasm/pm2Core";
 import type {
   ShardError,
   ShardChunkDone,
@@ -180,6 +179,8 @@ let cancelled = false;
 let epoch = 0;
 let shardPool: Worker[] = [];
 let wasmModule: WebAssembly.Module | null = null;
+/** This thread's own instance, which merges the shard partials. */
+let pm2: Pm2Core;
 let shardsReady = false;
 /** Whether an import used the whole pool, whose workers keep the Wasm memory it grew. */
 let poolGrown = false;
@@ -260,9 +261,8 @@ async function startShardPool(n: number): Promise<PoolStart> {
 
   if (!wasmModule) {
     const t0 = performance.now();
-    wasmModule = await compilePm2CoreModule();
-    // The coordinator's own instance merges the shard partials.
-    await initPm2Core({ module_or_path: wasmModule });
+    wasmModule = await pm2Core.compile();
+    pm2 = await pm2Core.open();
     wasmCompileMs = performance.now() - t0;
   }
   // A small log runs on part of an unused pool; after a large import, a new worker frees memory.
@@ -508,7 +508,7 @@ function mergeApiColumns(partials: Uint8Array[]): Uint8Array {
     all.set(partial, offset);
     offset += partial.byteLength;
   }
-  return merge_pm2_columns(all, lengths, METHODS.length, METHODS.indexOf("GET"));
+  return pm2.merge_pm2_columns(all, lengths, METHODS.length, METHODS.indexOf("GET"));
 }
 
 async function reaggregateShards(

@@ -3,8 +3,7 @@
 use super::{Engine, StreamCursor, encode_cron_vec, encode_unmatched_vec, HOUR_STAMP_LEN, LINE_EXTEND, UNDATED, UNMATCHED_SAMPLE_LIMIT, UNMATCHED_SAMPLE_LEN, INGEST_CAP};
 use crate::normalize::NormalizeMode;
 use crate::parse::{parse_line_bytes, LineKind, Method};
-use simd_core::positions;
-use memchr::memchr;
+use simd_core::{find_byte, positions};
 
 impl Engine {
     /// Grow ingest to `len` and return pointer for JS to `memory.set` into.
@@ -36,7 +35,7 @@ impl Engine {
         self.path_off.reserve(8192);
         self.path_len.reserve(8192);
         self.path_bytes.reserve(262144);
-        self.path_table.reserve(8192, |entry| entry.hash);
+        self.path_table.reserve(8192);
     }
 
     fn reset_columns(&mut self) {
@@ -44,7 +43,7 @@ impl Engine {
         self.path_off.clear();
         self.path_len.clear();
         self.path_table.clear();
-        self.path_cache = [(0, u32::MAX, 0, 0); super::PATH_CACHE_SLOTS];
+        self.path_cache = [super::PathSlot::EMPTY; super::PATH_CACHE_SLOTS];
         self.entries.clear();
         self.hist_keys.clear();
         self.dates.clear();
@@ -90,7 +89,7 @@ impl Engine {
         let mut index = 0usize;
         if self.skip_partial || !self.carry.is_empty() {
             // Finish the line the last window cut, so every other line is read in place.
-            let newline = memchr(b'\n', view);
+            let newline = find_byte(view, b'\n');
             if self.carry.is_empty() {
                 self.carry_abs = abs_off;
             }

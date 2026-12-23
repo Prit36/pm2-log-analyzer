@@ -8,13 +8,8 @@ license-file = "LICENSE"
 repository = "https://github.com/scryer-media/rarpar"
 
 [dependencies]
-crc32fast = "1"
-memchr = "2"
-ppmd-turbo = "0.2.3"
+archive-core = { path = "../../archive-core" }
 simd-core = { path = "../../simd-core" }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-rayon = "1.12"
-
-[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-js-sys = { version = "=0.3.107", default-features = false }
+pool-core = { path = "../../pool-core" }

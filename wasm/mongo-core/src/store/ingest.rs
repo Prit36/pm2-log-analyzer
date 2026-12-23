@@ -4,8 +4,7 @@ use super::{
     Activity, Driver, Engine, EventGroup, INGEST_CAP, MAX_EVENT_GROUPS, NONE, Row, ShapeEntry,
 };
 
-use memchr::memchr;
-use rapidhash::v3::rapidhash_v3;
+use simd_core::{find_byte, hash_bytes};
 
 use crate::fingerprint::{MongoOp, describe, detect_op};
 use crate::json::{members, text};
@@ -72,7 +71,7 @@ impl Engine {
     /// partial line, or `view.len()` when the view ends on a newline.
     fn consume_lines(&mut self, view: &[u8], from: usize) -> usize {
         let mut cursor = from;
-        while let Some(pos) = memchr(b'\n', &view[cursor..]) {
+        while let Some(pos) = find_byte(&view[cursor..], b'\n') {
             let line_end = cursor + pos;
             self.accept_line(view, cursor, line_end);
             cursor = line_end + 1;
@@ -88,7 +87,7 @@ impl Engine {
 
     /// Finish the carry's partial line, then parse the rest of the view.
     fn consume_lines_with_carry(&mut self, view: &[u8]) {
-        let Some(pos) = memchr(b'\n', view) else {
+        let Some(pos) = find_byte(view, b'\n') else {
             self.carry.extend_from_slice(view);
             return;
         };
@@ -196,7 +195,7 @@ impl Engine {
         let op = detect_op(query.command);
         if metrics.shape_hash.is_empty() {
             let shape = describe(op, query.command, line);
-            let text_key = rapidhash_v3(shape.text.as_bytes());
+            let text_key = hash_bytes(shape.text.as_bytes());
             let id = self.add_shape(ShapeEntry {
                 shape,
                 key: text_key ^ op as u64,
@@ -205,7 +204,7 @@ impl Engine {
             });
             return (op, id);
         }
-        let key = rapidhash_v3(metrics.shape_hash);
+        let key = hash_bytes(metrics.shape_hash);
         if let Some((last_key, id)) = self.last_shape
             && last_key == key
         {
@@ -217,7 +216,7 @@ impl Engine {
             _ => {
                 let shape = describe(op, query.command, line);
                 self.add_shape(ShapeEntry {
-                    text_key: rapidhash_v3(shape.text.as_bytes()),
+                    text_key: hash_bytes(shape.text.as_bytes()),
                     shape,
                     key,
                     complete: !metrics.truncated,

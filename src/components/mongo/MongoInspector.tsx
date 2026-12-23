@@ -1,5 +1,5 @@
 import { createMemo, isPending, Loading, Match, Show, Switch } from "solid-js";
-import Filter from "@lucide/solid/icons/funnel";
+import { Filter } from "../ui/icons";
 import { fetchMongoDetail, filterMongo } from "../../hooks/useMongoParserWorker";
 import { clientLabel, collectionLabel, indexLabel, userLabel } from "../../mongo/describe";
 import type { MongoDetailKind, MongoFilters } from "../../mongo/types";

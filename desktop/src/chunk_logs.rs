@@ -21,7 +21,7 @@ fn whole_lines(buffer: &mut Vec<u8>, chunk: &Chunk, fill: &mut dyn FnMut(&mut [u
     buffer[..unfinished].copy_from_slice(chunk.unfinished);
     fill(&mut buffer[unfinished..]);
     if !chunk.last {
-        let end = memchr::memrchr(b'\n', &buffer[unfinished..]);
+        let end = simd_core::rfind_byte(&buffer[unfinished..], b'\n');
         buffer.truncate(end.map_or(0, |at| unfinished + at + 1));
     }
 }
@@ -184,7 +184,7 @@ impl Output for MongoLines<'_> {
     }
 }
 
-/// Decode and parse the raw deflate stream of one log on all rayon threads. `None` when the
+/// Decode and parse the raw deflate stream of one log on all threads. `None` when the
 /// stream is too small for that or does not decode to `size` bytes with checksum `crc32`.
 pub fn parse_deflated(
     data: &[u8],
@@ -197,7 +197,7 @@ pub fn parse_deflated(
     let mut shards = LogShards::default();
     match category {
         LogCategory::Pm2 => {
-            let share = size / rayon::current_num_threads();
+            let share = size / pool_core::threads();
             let output = Pm2Lines { options, progress, share, ordered: Mutex::default() };
             let workers = inflate_into(data, size, crc32, &output)?;
             let mut cron = Vec::new();
@@ -207,14 +207,12 @@ pub fn parse_deflated(
                 samples.extend(unread);
             }
             samples.truncate(SAMPLES);
-            (shards.pm2, shards.pm2_partials) = workers
-                .into_par_iter()
-                .map(|(_, mut engine)| {
-                    engine.finish_streams();
-                    let partial = options.reaggregate(&mut engine);
-                    (engine, partial)
-                })
-                .unzip();
+            let engines = pool_core::map(workers, |(_, mut engine)| {
+                engine.finish_streams();
+                let partial = options.reaggregate(&mut engine);
+                (engine, partial)
+            });
+            (shards.pm2, shards.pm2_partials) = engines.into_iter().unzip();
             shards.pm2.first_mut()?.set_ordered(cron, samples);
         }
         LogCategory::Nginx => {

@@ -2,6 +2,10 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 
+use archive_core::Reader;
+use inflate_core::{Gunzip, Inflater};
+use pool_core::{block, Scope};
+
 use super::*;
 
 const CHUNK_SIZE: usize = 16 * 1024 * 1024;
@@ -37,7 +41,7 @@ pub(super) fn pipeline(
     progress: &SharedProgress<'_>,
     cpus: usize,
 ) -> IngestPipelineOutcome {
-    let threads = cpus.min(8).div_ceil(progress.archive_count).max(1);
+    let threads = cpus.div_ceil(progress.archive_count);
     run(path, entry_in_archive, depth, options, progress, cpus, move |visit| {
         extended_archive::for_each_stream_nested_first(name, source, threads, |order, entry, data| {
             let content = progress.entry_content(file, order, &entry);
@@ -70,7 +74,7 @@ pub(super) fn pipeline_zip_entry(
     cpus: usize,
 ) -> IngestPipelineOutcome {
     run(path, |path, _| path.to_string(), depth, options, progress, cpus, |visit| {
-        let mut decoder = flate2::read::DeflateDecoder::new(compressed);
+        let mut decoder = Reader::new(compressed, Inflater::new(), u64::MAX);
         visit(
             0,
             &entry.name,
@@ -99,13 +103,12 @@ pub(super) fn pipeline_gzip_entry(
 ) -> IngestPipelineOutcome {
     let size = content.size();
     run(path, |gz_path, _| gz_path.to_string(), depth, options, progress, cpus, |visit| {
-        let mut decoder = flate2::read::GzDecoder::new(gz_bytes);
+        let mut decoder = Reader::new(gz_bytes, Gunzip::new(), u64::MAX);
         visit(0, name, Some(size), content, extended_archive::EntryData::Reader(&mut decoder))
     })
 }
 
-/// Decode independently of Rayon: a candidate may already occupy a pool worker,
-/// and nested/batch imports must never wait for another Rayon decoder to start.
+/// Decode on a thread of its own, which never waits for one of the pool to be free.
 fn run(
     path: &str,
     entry_path: fn(&str, &str) -> String,
@@ -126,8 +129,9 @@ fn run(
             .stack_size(16 * 1024 * 1024)
             .spawn_scoped(scope, move || {
                 let mut files = BTreeMap::new();
-                produce(
-                    &mut |order, entry_name, size, content, data| {
+                // In a scope, this thread counts as one of those that use a core.
+                pool_core::scope(|_| {
+                    produce(&mut |order, entry_name, size, content, data| {
                         let entry_path = entry_path(path, entry_name);
                         let mut sink = EntrySink::new(
                             order,
@@ -147,8 +151,8 @@ fn run(
                             files.insert(order, file);
                         }
                         Ok(())
-                    },
-                )?;
+                    })
+                })?;
                 Ok::<_, String>(files)
             });
         let producer = match producer {
@@ -220,11 +224,8 @@ fn run(
             let parsed = parse(job);
             outcomes.lock().unwrap().push(((order, index), parsed));
         };
-        let queue = Arc::new(JobQueue {
-            jobs: Mutex::new(jobs_rx.into_iter().enumerate()),
-            waiting: Mutex::new(0),
-        });
-        rayon::scope(|scope| take_jobs(scope, &queue, &run));
+        let queue = Mutex::new(jobs_rx.into_iter().enumerate());
+        pool_core::scope(|scope| take_jobs(scope, &queue, &run));
         // Jobs finish out of order; the entry's archive position, then the job index,
         // restore archive order, which cron pairing and unmatched samples rely on even
         // when nested archives decode first.
@@ -252,38 +253,21 @@ fn run(
     })
 }
 
-/// The jobs of one archive, in the order its decoder sends them.
-struct JobQueue {
-    jobs: Mutex<std::iter::Enumerate<std::sync::mpsc::IntoIter<(usize, Job)>>>,
-    /// Threads that wait for the next job.
-    waiting: Mutex<usize>,
-}
-
-/// Threads that may wait for one archive's next job. Others are left to the logs inside
-/// nested archives, which are parsed while the archive still decodes.
-const WAITING_THREADS: usize = 2;
-
-/// Run jobs until the decoder is done or enough other threads wait for it.
+/// Run the jobs that one archive's decoder sends. A single thread waits for the next one, and
+/// others are left to the logs inside nested archives, which are parsed meanwhile.
 fn take_jobs<'s>(
-    scope: &rayon::Scope<'s>,
-    queue: &Arc<JobQueue>,
+    scope: &Scope<'s>,
+    queue: &'s Mutex<impl Iterator<Item = (usize, (usize, Job))> + Send>,
     run: &'s (impl Fn(usize, usize, Job) + Sync),
 ) {
-    loop {
-        let mut waiting = queue.waiting.lock().unwrap();
-        if *waiting == WAITING_THREADS {
-            return;
-        }
-        *waiting += 1;
-        drop(waiting);
-        let next = queue.jobs.lock().unwrap().next();
-        *queue.waiting.lock().unwrap() -= 1;
+    while let Ok(mut jobs) = queue.try_lock() {
+        let next = pool_core::block(|| jobs.next());
+        drop(jobs);
         let Some((index, (order, job))) = next else {
             return;
         };
         // Another thread waits for the next job while this one runs.
-        let queue = queue.clone();
-        scope.spawn(move |scope| take_jobs(scope, &queue, run));
+        scope.spawn(move |scope| take_jobs(scope, queue, run));
         run(index, order, job);
     }
 }
@@ -307,7 +291,7 @@ fn parse_mongo_stream(
     let mut engine = next_shard();
     let mut shard_index = 0;
     let mut absolute = 0usize;
-    for mut bytes in chunks {
+    while let Ok(mut bytes) = block(|| chunks.recv()) {
         let mut cursor = 0;
         while cursor < bytes.len() && shard_index < plan.len() {
             let boundary = plan[shard_index].1.saturating_sub(absolute);
@@ -417,12 +401,10 @@ impl<'a, 'p> EntrySink<'a, 'p> {
             }
             if category == LogCategory::Mongo {
                 let (sender, receiver) = sync_channel(BUFFER_COUNT);
-                self.jobs
-                    .send((self.order, Job::Mongo(receiver, self.size)))
-                    .map_err(|error| io::Error::other(error.to_string()))?;
+                self.send_job(Job::Mongo(receiver, self.size))?;
                 self.mongo_chunks = Some(sender);
             }
-            let mut buffer = self.free.recv().map_err(io::Error::other)?;
+            let mut buffer = block(|| self.free.recv()).map_err(io::Error::other)?;
             buffer.extend_from_slice(&self.bytes);
             self.bytes = buffer;
         } else if matches!(
@@ -445,19 +427,22 @@ impl<'a, 'p> EntrySink<'a, 'p> {
         self.bytes.truncate(end);
         let bytes = std::mem::take(&mut self.bytes);
         self.send_buffer(bytes)?;
-        self.bytes = self.free.recv().map_err(io::Error::other)?;
+        self.bytes = block(|| self.free.recv()).map_err(io::Error::other)?;
         self.bytes.extend_from_slice(&tail);
         self.target = CHUNK_SIZE.max(self.bytes.len().saturating_add(1));
         Ok(())
     }
 
+    fn send_job(&self, job: Job) -> io::Result<()> {
+        block(|| self.jobs.send((self.order, job))).map_err(|error| io::Error::other(error.to_string()))
+    }
+
     fn send_buffer(&self, bytes: Vec<u8>) -> io::Result<()> {
         if let Some(mongo) = &self.mongo_chunks {
-            mongo.send(bytes).map_err(io::Error::other)
+            block(|| mongo.send(bytes)).map_err(io::Error::other)
         } else {
-            self.jobs
-                .send((self.order, if self.category == Some(LogCategory::Nginx) { Job::Nginx(bytes) } else { Job::Pm2(bytes) }))
-                .map_err(|error| io::Error::other(error.to_string()))
+            let is_nginx = self.category == Some(LogCategory::Nginx);
+            self.send_job(if is_nginx { Job::Nginx(bytes) } else { Job::Pm2(bytes) })
         }
     }
 
@@ -467,7 +452,7 @@ impl<'a, 'p> EntrySink<'a, 'p> {
             self.classify().map_err(|error| error.to_string())?;
         }
         if let Some(checksum) = self.checksum.take() {
-            let crc32 = checksum.0.sum();
+            let crc32 = checksum.0;
             if self.size.is_some() {
                 self.content.set_crc32(crc32);
             } else {
@@ -499,8 +484,8 @@ impl<'a, 'p> EntrySink<'a, 'p> {
                 Ok(Some((file, self.content)))
             }
             LogCategory::Zip | LogCategory::Gzip | LogCategory::Archive => {
-                self.jobs
-                    .send((self.order, Job::Nested(self.name.into(), self.path.into(), self.bytes, self.content)))
+                let bytes = std::mem::take(&mut self.bytes);
+                self.send_job(Job::Nested(self.name.into(), self.path.into(), bytes, self.content.clone()))
                     .map_err(|error| error.to_string())?;
                 Ok(None)
             }
@@ -515,7 +500,7 @@ impl Write for EntrySink<'_, '_> {
         self.written += len as u64;
         self.progress_bytes += len as u64;
         if let Some(checksum) = &mut self.checksum {
-            checksum.0.update(data);
+            checksum.0 = simd_core::crc32(data, checksum.0);
         }
         if self.progress_bytes >= 8 * 1024 * 1024 {
             self.progress.add(self.progress_bytes);
@@ -537,7 +522,7 @@ impl Write for EntrySink<'_, '_> {
                     self.bytes.extend_from_slice(&data[..take]);
                     data = &data[take..];
                     if self.bytes.len() == self.target {
-                        if let Some(last) = self.bytes.iter().rposition(|byte| *byte == b'\n') {
+                        if let Some(last) = simd_core::rfind_byte(&self.bytes, b'\n') {
                             self.send_chunk(last + 1)?;
                         } else {
                             // A log line may exceed the chunk size. Keep exactly

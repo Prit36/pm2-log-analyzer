@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use crate::time::{SLOT_MINUTES, SLOTS_PER_DAY, date_key};
 use crate::{Engine, Row, Stamp, Timing};
-use simd_core::graphic_end;
+use simd_core::{find_any, find_byte, graphic_end, rfind_byte};
 
 struct Parsed<'a> {
     client: &'a [u8],
@@ -84,8 +84,8 @@ fn quoted<'a>(line: &'a [u8], cursor: &mut usize) -> Option<Cow<'a, [u8]>> {
     *cursor += 1;
     let start = *cursor;
     let mut escaped = false;
-    while let Some(offset) = memchr::memchr2(b'"', b'\\', &line[*cursor..]) {
-        *cursor += offset;
+    while let Some(at) = find_any(line, *cursor, [b'"', b'\\']) {
+        *cursor = at;
         match line[*cursor] {
             b'"' => {
                 let raw = &line[start..*cursor];
@@ -269,15 +269,15 @@ fn parse(line: &[u8]) -> Option<Parsed<'_>> {
         return None;
     }
     cursor += 1;
-    let end = cursor + memchr::memchr(b']', &line[cursor..])?;
+    let end = cursor + find_byte(&line[cursor..], b']')?;
     let (time_key, second) = timestamp(&line[cursor..end])?;
     cursor = end + 1;
     let request = quoted(line, &mut cursor)?;
     let endpoint = if request.as_ref() == b"-" {
         Cow::Borrowed(b"- -".as_slice())
     } else {
-        let first = memchr::memchr(b' ', &request)?;
-        let last = memchr::memrchr(b' ', &request)?;
+        let first = find_byte(&request, b' ')?;
+        let last = rfind_byte(&request, b' ')?;
         if first == 0
             || last <= first + 1
             || !request[last + 1..].starts_with(b"HTTP/")
@@ -540,7 +540,7 @@ impl Engine {
         let (id, new) = self.endpoints.intern(endpoint);
         if new {
             // A method never contains a space, so the endpoint splits at the first one.
-            let space = memchr::memchr(b' ', endpoint).unwrap_or(endpoint.len());
+            let space = find_byte(endpoint, b' ').unwrap_or(endpoint.len());
             self.methods.intern(&endpoint[..space]);
         }
         id

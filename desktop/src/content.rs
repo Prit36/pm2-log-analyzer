@@ -1,5 +1,6 @@
 //! Which logs hold the same bytes, the desktop side of `src/utils/contentClaims.ts`.
 
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -7,11 +8,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
-use hashbrown::{HashMap, HashSet};
-use rayon::prelude::*;
+use simd_core::crc32;
 
 use crate::classifier::LogCategory;
 use crate::extended_archive::{self, ArchiveSource};
+use crate::file_map::FileMap;
 
 /// A file as it was when it was imported.
 #[derive(Debug, Clone)]
@@ -27,13 +28,13 @@ impl FileStamp {
     }
 
     /// The file's bytes, unless it has changed since it was imported.
-    fn map(&self) -> Option<memmap2::Mmap> {
+    fn map(&self) -> Option<FileMap> {
         let file = File::open(&self.path).ok()?;
         let metadata = file.metadata().ok()?;
         if metadata.len() != self.size || metadata.modified().ok() != self.modified {
             return None;
         }
-        unsafe { memmap2::MmapOptions::new().map(&file) }.ok()
+        FileMap::new(&file).ok()
     }
 }
 
@@ -57,17 +58,16 @@ impl ArchiveFile {
             let Some(mmap) = self.file.map() else {
                 return crcs;
             };
-            let threads = extended_archive::decoder_threads();
             let source = ArchiveSource::Mmap(mmap);
             // Entries read before an error keep their checksums.
             let _ = extended_archive::for_each_stream_nested_first(
                 &self.name,
                 source,
-                threads,
+                pool_core::threads(),
                 |order, entry, data| {
                     let mut checksum = Checksum::default();
                     if entry.size == Some(data.copy_to(&mut checksum)?) {
-                        crcs.insert(order, checksum.0.sum());
+                        crcs.insert(order, checksum.0);
                     }
                     Ok(())
                 },
@@ -79,17 +79,12 @@ impl ArchiveFile {
 }
 
 /// Computes the CRC-32 of the bytes written to it.
-pub struct Checksum(pub libdeflater::Crc);
-
-impl Default for Checksum {
-    fn default() -> Self {
-        Self(libdeflater::Crc::new())
-    }
-}
+#[derive(Default)]
+pub struct Checksum(pub u32);
 
 impl Write for Checksum {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.0.update(data);
+        self.0 = crc32(data, self.0);
         Ok(data.len())
     }
 
@@ -171,7 +166,7 @@ impl LogContent {
 
     pub fn crc32(&self) -> Option<u32> {
         *self.crc32.get_or_init(|| match &self.source {
-            CrcSource::File(stamp) => stamp.map().map(|mmap| libdeflater::crc32(&mmap)),
+            CrcSource::File(stamp) => stamp.map().map(|bytes| crc32(&bytes, 0)),
             CrcSource::ArchiveEntry(archive, order) => archive.crc32(*order),
             CrcSource::Decoder => None,
         })
@@ -220,16 +215,13 @@ impl ContentClaims {
         for content in incoming {
             by_size.entry(content.size).or_default().push((None, content.clone()));
         }
-        by_size
+        let files: Vec<_> = by_size
             .into_values()
             .filter(|same_size| same_size.len() > 1)
             .flatten()
             .filter(|(_, content)| content.stamp().is_some())
-            .collect::<Vec<_>>()
-            .par_iter()
-            .for_each(|(_, content)| {
-                content.crc32();
-            });
+            .collect();
+        pool_core::map(files, |(_, content)| content.crc32());
     }
 
     pub fn has_size(&self, size: u64) -> bool {

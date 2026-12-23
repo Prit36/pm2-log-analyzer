@@ -1,4 +1,4 @@
-use hashbrown::HashMap;
+use simd_core::HashMap;
 
 const RELATIVE_ACCURACY: f64 = 0.01;
 const GAMMA: f64 = (1.0 + RELATIVE_ACCURACY) / (1.0 - RELATIVE_ACCURACY);
@@ -101,7 +101,7 @@ impl Default for RelHist {
     fn default() -> Self {
         Self {
             dense: [0; DENSE_LIMIT],
-            sparse: HashMap::new(),
+            sparse: HashMap::default(),
             count: 0,
             min_key: DENSE_LIMIT as u16,
             max_key: 0,
@@ -201,7 +201,7 @@ impl RelHist {
             return None;
         }
         let mut dense = [0u32; DENSE_LIMIT];
-        let mut sparse = HashMap::new();
+        let mut sparse = HashMap::default();
         let mut off = 8;
         let mut min_k = DENSE_LIMIT as u16;
         let mut max_k = 0u16;
