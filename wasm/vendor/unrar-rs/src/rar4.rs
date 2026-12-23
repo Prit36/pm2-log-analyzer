@@ -11,7 +11,6 @@
 //! Reference: RAR 4.x technical note, libarchive (BSD).
 
 use std::io::{Read, Seek, SeekFrom};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{RarError, RarResult};
 use crate::limits::MAX_HEADERS_PER_VOLUME;
@@ -58,9 +57,6 @@ mod file_flag {
     /// The high halves of 64-bit sizes are present.
     pub const LARGE: u16 = 0x0100;
     pub const UNICODE: u16 = 0x0200;
-    /// An 8-byte encryption salt follows the name.
-    pub const SALT: u16 = 0x0400;
-    pub const EXT_TIME: u16 = 0x1000;
 }
 
 /// Reads header fields that may be cut off; what is missing reads as 0.
@@ -293,7 +289,7 @@ fn parse_file(raw: &RawHeader) -> FileHeader {
         _ => HostOs::Other,
     };
     let crc32 = fields.u32();
-    let dos_time = fields.u32();
+    let _time = fields.u32();
     let unpack_version = fields.u8();
     let method = fields.u8();
     let name_len = usize::from(fields.u16());
@@ -315,13 +311,6 @@ fn parse_file(raw: &RawHeader) -> FileHeader {
     } else {
         decode_rar4_c_string_name(name)
     };
-    if raw.flags & file_flag::SALT != 0 {
-        fields.take(8);
-    }
-    let mut mtime = dos_datetime_to_system_time(dos_time);
-    if raw.flags & file_flag::EXT_TIME != 0 {
-        mtime = mtime.map(|time| add_extended_time(time, fields));
-    }
 
     // Modern headers mark directories in the dictionary bits, older ones in
     // the host-specific attributes.
@@ -336,7 +325,6 @@ fn parse_file(raw: &RawHeader) -> FileHeader {
     FileHeader {
         name,
         unpacked_size: (!size_unknown).then_some(unpacked_size),
-        mtime,
         checksum: Some(Checksum::Crc32(crc32)),
         blake2sp: None,
         compression: CompressionInfo {
@@ -364,23 +352,6 @@ fn method_from_byte(byte: u8) -> CompressionMethod {
         0x30..=0x35 => CompressionMethod::from_code(byte - 0x30),
         other => CompressionMethod::Unknown(other),
     }
-}
-
-/// Add the part of the modification time that the 2-second DOS time lacks.
-fn add_extended_time(mut time: SystemTime, mut fields: Fields<'_>) -> SystemTime {
-    let mode = fields.u16() >> 12;
-    if mode & 8 != 0 {
-        if mode & 4 != 0 {
-            time += Duration::from_secs(1);
-        }
-        let count = mode & 3;
-        let mut hundred_ns = 0u32;
-        for byte in 0..count {
-            hundred_ns |= u32::from(fields.u8()) << ((byte + 3 - count) * 8);
-        }
-        time += Duration::from_nanos(u64::from(hundred_ns) * 100);
-    }
-    time
 }
 
 /// Parse all RAR 1.4 headers. The reader is positioned at the `RE~^` marker,
@@ -450,7 +421,7 @@ fn parse_rar14_file(header: &[u8], offset: u64) -> RarResult<FileHeader> {
     let unpacked_size = fields.u32().into();
     let checksum = fields.u16();
     let _header_size = fields.u16();
-    let dos_time = fields.u32();
+    let _time = fields.u32();
     let attributes = fields.u8();
     let flags = u16::from(fields.u8());
     let version = if fields.u8() == 2 { 13 } else { 10 };
@@ -462,7 +433,6 @@ fn parse_rar14_file(header: &[u8], offset: u64) -> RarResult<FileHeader> {
     Ok(FileHeader {
         name: decode_rar4_c_string_name(fields.take(name_len)),
         unpacked_size: Some(unpacked_size),
-        mtime: dos_datetime_to_system_time(dos_time),
         checksum: Some(Checksum::Rar14(checksum)),
         blake2sp: None,
         compression: CompressionInfo {
@@ -625,119 +595,4 @@ fn decode_rar4_c_string_name(data: &[u8]) -> String {
 
 fn decode_rar4_plain_name(data: &[u8]) -> String {
     crate::rar5::decode_utf8_prefix_until_nul(data)
-}
-
-/// Convert a DOS date/time u32 to SystemTime.
-fn dos_datetime_to_system_time(dos_dt: u32) -> Option<SystemTime> {
-    let time_part = (dos_dt & 0xFFFF) as u16;
-    let date_part = (dos_dt >> 16) as u16;
-
-    let second = ((time_part & 0x1F) * 2) as u32;
-    let minute = ((time_part >> 5) & 0x3F) as u32;
-    let hour = ((time_part >> 11) & 0x1F) as u32;
-
-    let day = (date_part & 0x1F) as u32;
-    let month = ((date_part >> 5) & 0x0F) as u32;
-    let year = ((date_part >> 9) & 0x7F) as u32 + 1980;
-
-    if day == 0 || month == 0 || month > 12 || hour > 23 || minute > 59 || second > 59 {
-        return None;
-    }
-
-    local_datetime_to_system_time(year, month, day, hour, minute, second)
-}
-
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-fn local_datetime_to_system_time(
-    year: u32,
-    month: u32,
-    day: u32,
-    hour: u32,
-    minute: u32,
-    second: u32,
-) -> Option<SystemTime> {
-    // DOS timestamps are local wall time. Use the browser's timezone and DST
-    // rules, matching native mktime rather than interpreting them as UTC.
-    let millis = js_sys::Date::new_with_year_month_day_hr_min_sec(
-        year,
-        month as i32 - 1,
-        day as i32,
-        hour as i32,
-        minute as i32,
-        second as i32,
-    )
-    .get_time();
-    if !millis.is_finite() || millis < 0.0 {
-        return None;
-    }
-    Some(UNIX_EPOCH + Duration::from_millis(millis as u64))
-}
-
-#[cfg(windows)]
-fn local_datetime_to_system_time(
-    year: u32,
-    month: u32,
-    day: u32,
-    hour: u32,
-    minute: u32,
-    second: u32,
-) -> Option<SystemTime> {
-    #[repr(C)]
-    #[derive(Default)]
-    struct SystemTimeParts {
-        year: u16,
-        month: u16,
-        day_of_week: u16,
-        day: u16,
-        hour: u16,
-        minute: u16,
-        second: u16,
-        milliseconds: u16,
-    }
-    #[repr(C)]
-    #[derive(Default)]
-    struct FileTime {
-        low: u32,
-        high: u32,
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn TzSpecificLocalTimeToSystemTime(
-            time_zone: *const std::ffi::c_void,
-            local: *const SystemTimeParts,
-            utc: *mut SystemTimeParts,
-        ) -> i32;
-        fn SystemTimeToFileTime(time: *const SystemTimeParts, file_time: *mut FileTime) -> i32;
-    }
-
-    let local = SystemTimeParts {
-        year: year as u16,
-        month: month as u16,
-        day: day as u16,
-        hour: hour as u16,
-        minute: minute as u16,
-        second: second as u16,
-        ..Default::default()
-    };
-    let mut utc = SystemTimeParts::default();
-    let mut file_time = FileTime::default();
-    // SAFETY: the structs match SYSTEMTIME and FILETIME, every pointer is to a
-    // live local, and a null time zone means the current one.
-    let converted = unsafe {
-        TzSpecificLocalTimeToSystemTime(std::ptr::null(), &local, &mut utc) != 0
-            && SystemTimeToFileTime(&utc, &mut file_time) != 0
-    };
-    if !converted {
-        return None;
-    }
-
-    const UNIX_EPOCH_AS_WINDOWS_TICKS: u64 = 116_444_736_000_000_000;
-    const TICKS_PER_SECOND: u64 = 10_000_000;
-    let ticks = (u64::from(file_time.high) << 32) | u64::from(file_time.low);
-    let unix_ticks = ticks.checked_sub(UNIX_EPOCH_AS_WINDOWS_TICKS)?;
-    Some(
-        UNIX_EPOCH
-            + Duration::from_secs(unix_ticks / TICKS_PER_SECOND)
-            + Duration::from_nanos(unix_ticks % TICKS_PER_SECOND * 100),
-    )
 }

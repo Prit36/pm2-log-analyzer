@@ -1,5 +1,4 @@
-import { inspect_xz_blob, TarStream } from "../wasm/pkg_zip/zip_core.js";
-import { compileZipCoreModule } from "../wasm/loadZipCore";
+import { type ZipCore, zipCore } from "../wasm/zipCore";
 import type { XzDecoded, XzJob } from "./xzDecodeWorker";
 
 type XzBlock = Omit<XzJob, "file" | "check">;
@@ -23,7 +22,7 @@ function decode(worker: Worker, job: XzJob): Promise<Outcome> {
 /** Decode indexed XZ blocks with bounded memory, then feed TAR in stream order. */
 export async function extractXzTar(
   file: File,
-  memory: WebAssembly.Memory,
+  zip: ZipCore,
   onEntry: (path: string, data: Uint8Array) => void,
   onSkipped: (path: string) => void,
   workerCap: number,
@@ -31,7 +30,8 @@ export async function extractXzTar(
   const reader = new FileReaderSync();
   let cached = new Uint8Array();
   let cachedOffset = -1;
-  const json = inspect_xz_blob(file.size, (offset: number, pointer: number, length: number) => {
+  const json = zip.inspect_xz_blob(file.size, (offset, target) => {
+    const { length } = target;
     if (offset < cachedOffset || offset + length > cachedOffset + cached.byteLength) {
       cachedOffset = Math.floor(offset / (1024 * 1024)) * 1024 * 1024;
       cached = new Uint8Array(
@@ -42,27 +42,27 @@ export async function extractXzTar(
     }
     const start = offset - cachedOffset;
     if (start + length > cached.byteLength) throw new Error("Truncated XZ input");
-    new Uint8Array(memory.buffer, pointer, length).set(cached.subarray(start, start + length));
+    target.set(cached.subarray(start, start + length));
   });
   if (!json) return undefined;
   // SAFETY: Rust validates the XZ index, bounds, block headers and dictionary sizes before serialization.
   const { check, blocks } = JSON.parse(json) as XzPlan;
   if (blocks.length < 2) return undefined;
   const count = Math.min(4, workerCap, navigator.hardwareConcurrency || 4, blocks.length);
-  const module = await compileZipCoreModule();
+  const module = await zipCore.compile();
   const workers: Worker[] = [];
   let output = new Uint8Array();
   let path = "";
   let written = 0;
-  const tar = new TarStream(
-    (name: string, size: number) => {
+  const tar = new zip.TarStream(
+    (name, size) => {
       path = name;
       output = new Uint8Array(size);
       written = 0;
     },
-    (pointer: number, length: number) => {
-      output.set(new Uint8Array(memory.buffer, pointer, length), written);
-      written += length;
+    (bytes) => {
+      output.set(bytes, written);
+      written += bytes.length;
     },
     () => {
       onEntry(path, output);

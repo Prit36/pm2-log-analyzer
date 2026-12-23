@@ -4,12 +4,12 @@
 use super::filter::{Filters, Selection, issues_of};
 use super::report::write_operation;
 use super::tally::{HOUR_MS, Tally};
-use super::write::Json;
-use super::{Context, Groups};
+use super::{Context, Groups, Ranks};
 use crate::fingerprint::MongoOp;
 use crate::parse::ActionKind;
 use crate::store::{Activity, Engine, NONE};
-use hashbrown::HashMap;
+use json_core::Json;
+use simd_core::HashMap;
 use std::cmp::{Ordering, Reverse};
 
 /// Parts the time span is cut into for the trend of each user.
@@ -57,10 +57,10 @@ impl Counts {
     }
 
     fn write(&self, json: &mut Json) {
-        json.key("logins").number(self.logins);
-        json.key("failedLogins").number(self.failed_logins);
-        json.key("denied").number(self.denied);
-        json.key("changes").number(self.changes);
+        json.key("logins").value(self.logins);
+        json.key("failedLogins").value(self.failed_logins);
+        json.key("denied").value(self.denied);
+        json.key("changes").value(self.changes);
     }
 }
 
@@ -80,8 +80,8 @@ impl Span {
     }
 
     fn write(&self, json: &mut Json) {
-        json.key("from").number(self.first);
-        json.key("to").number(self.last);
+        json.key("from").value(self.first);
+        json.key("to").value(self.last);
     }
 
     /// Finds which of the span's [`TREND_BINS`] parts a time falls in, without a division
@@ -120,13 +120,14 @@ pub(super) fn write_users(
     engine: &Engine,
     selection: &Selection,
     groups: &Groups,
+    ranks: &Ranks,
 ) {
     let activities: Vec<&Activity> = activities(engine, selection)
         .map(|(_, activity)| activity)
         .collect();
-    let queries = groups.rows.iter().map(|&index| {
-        let row = &engine.rows[index as usize];
-        (row.time_ms, row.ctx, engine.user_of(row))
+    let queries = groups.queries.iter().map(|query| {
+        let (cell, _) = &groups.cells[query.cell as usize];
+        (query.time_ms, query.ctx, cell.user)
     });
     let actions = activities
         .iter()
@@ -169,7 +170,7 @@ pub(super) fn write_users(
             .counts
             .add(activity.kind);
     }
-    for (user, queries) in groups.by(|cell| cell.user) {
+    for (user, queries) in groups.by(ranks, |cell| cell.user) {
         users[place(user)].queries = queries;
     }
     let users = (0..)
@@ -181,26 +182,26 @@ pub(super) fn write_users(
     });
 
     json.key("span").object(|json| whole.write(json));
-    json.key("users").array(users, |json, (user, mut tally)| {
+    json.key("users").array(users, |json, (user, tally)| {
         let hosts = sorted(tally.hosts, |&(host, connections)| {
             (Reverse(connections), host)
         });
         json.object(|json| {
-            json.key("name").string(engine.users.name(user));
+            json.key("name").value(engine.users.name(user));
             let db = engine.user_dbs.get(user as usize);
-            json.key("db").string(db.map_or("", String::as_str));
+            json.key("db").value(db.map_or("", String::as_str));
             json.key("active").object(|json| tally.span.write(json));
             tally.counts.write(json);
-            json.key("clientCount").number(hosts.len());
+            json.key("clientCount").value(hosts.len());
             let listed = hosts.into_iter().take(LISTED_ADDRESSES);
             json.key("clients").array(listed, |json, (host, _)| {
-                json.string(engine.hosts.name(host));
+                json.value(engine.hosts.name(host));
             });
             json.key("drivers").array(tally.drivers, |json, driver| {
-                json.number(driver);
+                json.value(driver);
             });
             json.key("trend").array(tally.trend, |json, count| {
-                json.number(count);
+                json.value(count);
             });
             tally.queries.write(json);
         });
@@ -216,8 +217,8 @@ fn change_errors(engine: &Engine) -> HashMap<u32, u32> {
         .filter(|(_, activity)| is_change(activity.kind))
         .collect();
     changes.sort_by_key(|(_, activity)| activity.time_ms);
-    let mut last: HashMap<u32, (u32, u32)> = HashMap::new();
-    let mut errors = HashMap::new();
+    let mut last: HashMap<u32, (u32, u32)> = HashMap::default();
+    let mut errors = HashMap::default();
     for (index, activity) in changes {
         if activity.kind == ActionKind::Change {
             last.insert(activity.ctx, (index, activity.detail));
@@ -281,11 +282,11 @@ pub(super) fn write_activity(
     let errors = change_errors(engine);
     let mut span = Span::default();
     let mut counts = Counts::default();
-    let mut hours: HashMap<i64, Hour> = HashMap::new();
-    let mut touched: HashMap<&str, Touched> = HashMap::new();
-    let mut denied: HashMap<u32, DeniedCommand> = HashMap::new();
-    let mut changes: HashMap<(u32, u32, u32), Change> = HashMap::new();
-    let mut origins: HashMap<(u32, u32), Origin> = HashMap::new();
+    let mut hours: HashMap<i64, Hour> = HashMap::default();
+    let mut touched: HashMap<&str, Touched> = HashMap::default();
+    let mut denied: HashMap<u32, DeniedCommand> = HashMap::default();
+    let mut changes: HashMap<(u32, u32, u32), Change> = HashMap::default();
+    let mut origins: HashMap<(u32, u32), Origin> = HashMap::default();
 
     for (cell, tally) in &groups.cells {
         let name = engine.namespaces.name(cell.namespace);
@@ -302,16 +303,15 @@ pub(super) fn write_activity(
         let context = &engine.context_info[ctx as usize];
         (context.host, context.driver)
     };
-    for &index in &groups.rows {
-        let row = &engine.rows[index as usize];
-        span.add(row.time_ms);
-        if row.time_ms > 0 {
-            let hour = hours.entry(row.time_ms.div_euclid(HOUR_MS)).or_default();
+    for query in &groups.queries {
+        span.add(query.time_ms);
+        if query.time_ms > 0 {
+            let hour = hours.entry(query.time_ms.div_euclid(HOUR_MS)).or_default();
             hour.queries += 1;
         }
-        let origin = origins.entry(origin_of(row.ctx)).or_default();
+        let origin = origins.entry(origin_of(query.ctx)).or_default();
         origin.queries += 1;
-        origin.last_at = origin.last_at.max(row.time_ms);
+        origin.last_at = origin.last_at.max(query.time_ms);
     }
     for &(index, activity) in activities {
         let at = activity.time_ms;
@@ -371,29 +371,29 @@ pub(super) fn write_activity(
     json.key("activity").object(|json| {
         json.key("active").object(|json| span.write(json));
         counts.write(json);
-        json.key("failedChanges").number(failed);
+        json.key("failedChanges").value(failed);
         json.key("hourly").array(hours, |json, (hour, known)| {
             json.object(|json| {
-                json.key("t").number(hour * HOUR_MS);
-                json.key("queries").number(known.queries);
+                json.key("t").value(hour * HOUR_MS);
+                json.key("queries").value(known.queries);
                 known.counts.write(json);
             });
         });
         json.key("touched").array(touched, |json, (name, known)| {
             let ops = sorted(known.ops, |&(op, count)| (Reverse(count), op));
             json.object(|json| {
-                json.key("ns").string(name);
-                json.key("count").number(known.count);
-                json.key("totalMs").number(known.total_ms);
+                json.key("ns").value(name);
+                json.key("count").value(known.count);
+                json.key("totalMs").value(known.total_ms);
                 json.key("ops").array(ops, |json, (op, count)| {
                     json.object(|json| {
-                        json.key("name").string(MongoOp::from_u8(op).as_str());
-                        json.key("count").number(count);
+                        json.key("name").value(MongoOp::from_u8(op).as_str());
+                        json.key("count").value(count);
                     });
                 });
-                json.key("denied").number(known.denied);
-                json.key("changes").number(known.changes);
-                json.key("lastAt").number(known.last_at);
+                json.key("denied").value(known.denied);
+                json.key("changes").value(known.changes);
+                json.key("lastAt").value(known.last_at);
             });
         });
         json.key("deniedCommands")
@@ -402,13 +402,13 @@ pub(super) fn write_activity(
                     (Reverse(count), text(target))
                 });
                 json.object(|json| {
-                    json.key("name").string(text(name));
-                    json.key("count").number(known.count);
-                    json.key("lastAt").number(known.last_at);
+                    json.key("name").value(text(name));
+                    json.key("count").value(known.count);
+                    json.key("lastAt").value(known.last_at);
                     json.key("targets").array(targets, |json, (target, count)| {
                         json.object(|json| {
-                            json.key("name").string(text(target));
-                            json.key("count").number(count);
+                            json.key("name").value(text(target));
+                            json.key("count").value(count);
                         });
                     });
                 });
@@ -416,23 +416,23 @@ pub(super) fn write_activity(
         json.key("changed")
             .array(changes, |json, ((name, target, detail), known)| {
                 json.object(|json| {
-                    json.key("name").string(text(name));
-                    json.key("target").string(text(target));
-                    json.key("detail").string(text(detail));
-                    json.key("count").number(known.count);
-                    json.key("failed").number(known.failed);
-                    json.key("error").string(text(known.error.unwrap_or(NONE)));
-                    json.key("lastAt").number(known.last_at);
+                    json.key("name").value(text(name));
+                    json.key("target").value(text(target));
+                    json.key("detail").value(text(detail));
+                    json.key("count").value(known.count);
+                    json.key("failed").value(known.failed);
+                    json.key("error").value(text(known.error.unwrap_or(NONE)));
+                    json.key("lastAt").value(known.last_at);
                 });
             });
         json.key("origins")
             .array(origins, |json, ((host, driver), known)| {
                 json.object(|json| {
-                    json.key("client").string(engine.hosts.name(host));
+                    json.key("client").value(engine.hosts.name(host));
                     write_driver(json, driver);
-                    json.key("queries").number(known.queries);
+                    json.key("queries").value(known.queries);
                     known.counts.write(json);
-                    json.key("lastAt").number(known.last_at);
+                    json.key("lastAt").value(known.last_at);
                 });
             });
     });
@@ -445,7 +445,7 @@ fn write_driver(json: &mut Json, driver: u32) {
     } else {
         i64::from(driver)
     };
-    json.key("driver").number(position);
+    json.key("driver").value(position);
 }
 
 /// Which part of a user's log to show.
@@ -532,9 +532,9 @@ pub fn log(engine: &Engine, filters: &Filters, query: &LogQuery) -> String {
 
     let mut json = Json::with_capacity(64 * 1024);
     json.object(|json| {
-        json.key("queries").number(queries);
+        json.key("queries").value(queries);
         counts.write(json);
-        json.key("total").number(bursts.len());
+        json.key("total").value(bursts.len());
         let shown = bursts.into_iter().skip(query.offset).take(query.limit);
         json.key("entries").array(shown, |json, burst| {
             json.object(|json| write_burst(json, &context, burst));
@@ -557,7 +557,7 @@ fn into_bursts(context: &Context, entries: &[(i64, Entry)]) -> Vec<Burst> {
     let errors = change_errors(engine);
     let mut bursts: Vec<Burst> = Vec::new();
     // The last burst of each kind.
-    let mut last: HashMap<(&str, [u32; 4]), usize> = HashMap::new();
+    let mut last: HashMap<(&str, [u32; 4]), usize> = HashMap::default();
     for &(at, entry) in entries {
         let (kind, key, ctx, what) = match entry {
             Entry::Query(index) => {
@@ -634,16 +634,16 @@ fn into_bursts(context: &Context, entries: &[(i64, Entry)]) -> Vec<Burst> {
 fn write_burst(json: &mut Json, context: &Context, mut burst: Burst) {
     let engine = context.engine;
     let origin = &engine.context_info[burst.ctx as usize];
-    json.key("kind").string(burst.kind);
-    json.key("at").number(burst.at);
-    json.key("until").number(burst.until);
-    json.key("count").number(burst.count);
-    json.key("client").string(engine.hosts.name(origin.host));
+    json.key("kind").value(burst.kind);
+    json.key("at").value(burst.at);
+    json.key("until").value(burst.until);
+    json.key("count").value(burst.count);
+    json.key("client").value(engine.hosts.name(origin.host));
     write_driver(json, origin.driver);
     let text = |id: u32| engine.texts.name(id);
     match burst.what {
         What::Query(row) => {
-            json.key("totalMs").number(burst.total_ms);
+            json.key("totalMs").value(burst.total_ms);
             json.key("run");
             write_operation(json, context, row);
         }
@@ -653,15 +653,15 @@ fn write_burst(json: &mut Json, context: &Context, mut burst: Burst) {
             detail,
             error,
         } => {
-            json.key("name").string(text(name));
-            json.key("target").string(text(target));
-            json.key("detail").string(text(detail));
-            json.key("error").string(text(error));
+            json.key("name").value(text(name));
+            json.key("target").value(text(target));
+            json.key("detail").value(text(detail));
+            json.key("error").value(text(error));
             burst.targets.sort_by_key(|&(_, count)| Reverse(count));
-            json.key("targetCount").number(burst.targets.len());
+            json.key("targetCount").value(burst.targets.len());
             let listed = burst.targets.into_iter().take(LISTED_TARGETS);
             json.key("targets").array(listed, |json, (target, _)| {
-                json.string(text(target));
+                json.value(text(target));
             });
         }
     }

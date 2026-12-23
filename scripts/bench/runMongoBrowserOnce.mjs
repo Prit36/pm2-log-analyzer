@@ -3,11 +3,10 @@
  * Usage: node scripts/bench/runMongoBrowserOnce.mjs <baseUrl> <logfile>
  * Progress logs → stderr; result JSON → stdout.
  */
-import { chromium } from "playwright-core";
-import { execFileSync, execSync } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
+import { launch, processTreeMB } from "./browser.mjs";
 
 const baseUrl = process.argv[2] ?? "http://127.0.0.1:4173";
 const filePath = resolve(process.argv[3] ?? "mongodb_logs_sample/methaq-mongod.log");
@@ -17,61 +16,22 @@ function log(...args) {
   console.error("[mongo-bench]", ...args);
 }
 
-/** Sum WorkingSet of all Playwright-launched Chromium processes (browser + GPU + renderers + workers). */
-function playwrightChromiumRssMB() {
-  try {
-    if (process.platform === "win32") {
-      const script = `
-$procs = Get-CimInstance Win32_Process | Where-Object {
-  $_.Name -match '^(chrome|chrome-headless-shell|headless_shell|chromium)\\.exe$' -and
-  ($_.CommandLine -match 'ms-playwright' -or $_.CommandLine -match 'playwright_chromium')
-}
-if (-not $procs) { Write-Output 0; exit 0 }
-Write-Output (($procs | Measure-Object -Property WorkingSetSize -Sum).Sum)
-`;
-      const out = execFileSync("powershell.exe", ["-NoProfile", "-Command", script], {
-        encoding: "utf8",
-      }).trim();
-      const bytes = Number(out.split(/\r?\n/).filter(Boolean).at(-1));
-      return Number.isFinite(bytes) && bytes > 0 ? bytes / (1024 * 1024) : null;
-    }
-    const out = execSync(
-      "ps -eo rss=,args= | grep -E 'ms-playwright|playwright_chromium' | grep -v grep | awk '{s+=$1} END {print s+0}'",
-      { encoding: "utf8", shell: "/bin/bash" },
-    ).trim();
-    const kb = Number(out);
-    return Number.isFinite(kb) && kb > 0 ? kb / 1024 : null;
-  } catch {
-    return null;
-  }
-}
-
 log("launch chromium");
-const browser = await chromium.launch({
-  headless: true,
-  args: ["--disable-dev-shm-usage", "--enable-precise-memory-info"],
+const { page, pid, close } = await launch();
+page.timeout = 180_000;
+
+page.onError((message) => log("pageerror", message));
+page.onConsole((type, text) => {
+  if (type === "error") log("console.error", text);
 });
-
-const context = await browser.newContext();
-const page = await context.newPage();
-page.setDefaultTimeout(180_000);
-
-page.on("pageerror", (err) => log("pageerror", err.message));
-page.on("console", (msg) => {
-  if (msg.type() === "error") log("console.error", msg.text());
-});
-
-const cdp = await context.newCDPSession(page);
-await cdp.send("Performance.enable");
 
 async function chromeMetrics() {
-  const { metrics } = await cdp.send("Performance.getMetrics");
-  const map = Object.fromEntries(metrics.map((m) => [m.name, m.value]));
-  const cdpUsed = map.JSHeapUsedSize ?? null;
-  const cdpTotal = map.JSHeapTotalSize ?? null;
+  const map = await page.metrics();
+  const used = map.JSHeapUsedSize ?? null;
+  const total = map.JSHeapTotalSize ?? null;
   return {
-    jsHeapUsedMB: cdpUsed != null ? cdpUsed / (1024 * 1024) : null,
-    jsHeapTotalMB: cdpTotal != null ? cdpTotal / (1024 * 1024) : null,
+    jsHeapUsedMB: used != null ? used / (1024 * 1024) : null,
+    jsHeapTotalMB: total != null ? total / (1024 * 1024) : null,
     taskDuration: map.TaskDuration ?? null,
     scriptDuration: map.ScriptDuration ?? null,
     layoutCount: map.LayoutCount ?? null,
@@ -81,7 +41,7 @@ async function chromeMetrics() {
 const memSamples = [];
 async function sample(label) {
   const chrome = await chromeMetrics();
-  const rss = playwrightChromiumRssMB();
+  const rss = await processTreeMB(pid);
   memSamples.push({
     label,
     t: performance.now(),
@@ -97,14 +57,14 @@ async function sample(label) {
 
 try {
   log("goto", baseUrl);
-  await page.goto(baseUrl, { waitUntil: "load", timeout: 30_000 });
+  await page.goto(baseUrl);
 
   log("switch to MongoDB Logs tab");
   await page.click('[data-testid="app-switcher-mongo"]');
 
   log("wait file input");
   await page.waitForSelector('[data-testid="mongo-log-file-input"]', {
-    state: "attached",
+    attached: true,
     timeout: 15_000,
   });
 
@@ -129,7 +89,7 @@ try {
       Number.isFinite(window.__MONGO_BENCH__?.parseWallMs) &&
       (window.__MONGO_BENCH__?.parseWallMs ?? 0) > 0,
     undefined,
-    { timeout: 10 * 60 * 1000 },
+    10 * 60 * 1000,
   );
   clearInterval(parsePoll);
 
@@ -149,7 +109,7 @@ try {
     await page.waitForFunction(
       (need) => (window.__MONGO_BENCH__?.reaggTimes?.length ?? 0) >= need,
       n,
-      { timeout: 60_000 },
+      60_000,
     );
   }
 
@@ -176,7 +136,7 @@ try {
   const heapVals = memSamples.map((s) => s.jsHeapUsedMB).filter(Number.isFinite);
 
   log("done");
-  await browser.close();
+  await close();
 
   const out = {
     method: "browser-app",
@@ -209,7 +169,7 @@ try {
       jsHeapPeakMB: heapVals.length ? Math.max(...heapVals) : null,
       jsHeapTotalAfterMB: metricsAfter.jsHeapTotalMB,
       samples: memSamples.length,
-      note: "browserRssPeakMB = sum of Playwright Chromium process WorkingSets (includes workers). jsHeap* = main-world isolate only.",
+      note: "browserRssPeakMB = sum of the WorkingSets of all browser processes (includes workers). jsHeap* = main-world isolate only.",
     },
     chrome: {
       taskDuration: metricsAfter.taskDuration,
@@ -229,7 +189,7 @@ try {
 } catch (err) {
   log("FAILED", err);
   try {
-    await browser.close();
+    await close();
   } catch {
     /* ignore */
   }

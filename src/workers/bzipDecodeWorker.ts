@@ -1,4 +1,4 @@
-import init, { BzipBlockDecoder } from "../wasm/pkg_zip/zip_core.js";
+import { type BzipBlockDecoder, zipCore } from "../wasm/zipCore";
 
 export type BzipJob = { file: File; start: number; end: number };
 export type BzipDecoded = {
@@ -19,13 +19,13 @@ declare const self: {
 let decoder: BzipBlockDecoder;
 let memory: WebAssembly.Memory;
 let ready: Promise<void>;
-// pbz2-core bounds compressed blocks to 2,400,000 bytes; allow marker/alignment bytes.
+// 900,000 symbols of up to 20 bits, with the tables in front of them.
 const MAX_BLOCK_INPUT = 2_400_016;
 self.onmessage = async ({ data }) => {
   if ("module" in data) {
-    ready = init({ module_or_path: data.module }).then((output) => {
-      memory = output.memory;
-      decoder = new BzipBlockDecoder();
+    ready = zipCore.open(data.module).then((zip) => {
+      memory = zip.memory;
+      decoder = new zip.BzipBlockDecoder();
     });
     return;
   }

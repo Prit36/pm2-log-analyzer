@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, isPending, Loading, Show } from "solid-js";
+import { Download, Loader } from "./ui/icons";
 import type { AggregatedEndpoint } from "../parser";
 import { formatDuration, formatMs, formatMsTick, formatNum } from "../utils/format";
 import { binOf, LATENCY_BIN_COUNT } from "../utils/latencyBins";
@@ -11,6 +12,7 @@ import {
   InspectorStats,
   PercentileStrip,
 } from "./ui/Inspector";
+import { buttonClass } from "./ui/primitives";
 import { MethodBadge } from "./ui/Tag";
 import { fetchEndpointTimeline } from "../hooks/useParserWorker";
 import { LatencyHistogram } from "./charts/Histogram";
@@ -68,9 +70,11 @@ export function EndpointInspector(props: {
   const row = () => props.row;
   const [metric, setMetric] = createSignal<"requests" | "latency">("requests");
   // Asked of the parser per endpoint; a new row (another endpoint, or new filters) asks again.
-  const timeline = createMemo(() =>
-    fetchEndpointTimeline(row().method, row().path).catch(() => null),
-  );
+  // The request sits in an object so an export can await the same one the chart shows.
+  const timelineRequest = createMemo(() => ({
+    promise: fetchEndpointTimeline(row().method, row().path).catch(() => null),
+  }));
+  const timeline = createMemo(() => timelineRequest().promise);
 
   // Totals and ranks over the endpoints the filters keep, the same set the table ranks.
   const context = createMemo(() => {
@@ -175,6 +179,19 @@ export function EndpointInspector(props: {
     ];
   };
 
+  const [exporting, setExporting] = createSignal(false);
+  // Reaching the button loads the export and starts its worker, so a click finds both ready.
+  const warmExport = () => void import("../export/pm2Endpoint").then((m) => m.warmXlsx());
+  const exportEndpoint = async () => {
+    setExporting(true);
+    try {
+      const { exportEndpoint } = await import("../export/pm2Endpoint");
+      await exportEndpoint(row(), context(), timelineRequest().promise);
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const percentiles = () => [
     { label: "min", ms: row().minMs },
     { label: "avg", ms: row().avgMs },
@@ -199,6 +216,21 @@ export function EndpointInspector(props: {
             {row().path}
           </h2>
           <CopyButton label="Copy path" onCopy={() => void copyText(row().path, "Path copied")} />
+          <button
+            type="button"
+            title="Export to Excel"
+            disabled={exporting()}
+            aria-busy={exporting() ? "true" : "false"}
+            onPointerEnter={warmExport}
+            onFocus={warmExport}
+            onClick={() => void exportEndpoint()}
+            class={cn(buttonClass, "h-7 shrink-0 px-2 text-xs")}
+          >
+            <Show when={exporting()} fallback={<Download class="size-3.5" aria-hidden="true" />}>
+              <Loader class="size-3.5 animate-spin" aria-hidden="true" />
+            </Show>
+            Export
+          </button>
         </div>
       }
     >

@@ -6,7 +6,11 @@
 
 use std::io::Write;
 use std::ptr;
+use std::sync::Arc;
 
+use simd_core::COPY_SLACK;
+
+use super::ring::{Keeper, MARGIN, Ring};
 use crate::error::{RarError, RarResult};
 
 /// Maximum incremental match length used by RAR LZ decoding.
@@ -69,8 +73,8 @@ unsafe fn store_u16(dst: *mut u8, value: u16) {
 ///   Callers pass `gap >= 8`, or `gap == length` when seeding a repeating
 ///   pattern (where the source is entirely pre-existing data).
 ///
-/// Exactly `length` bytes are written — no wildcopy overrun. Only the tape
-/// apply fast path writes past a copy, which [`RING_SLACK`] makes safe there.
+/// Exactly `length` bytes are written — no wildcopy overrun. Only applying a RAR5
+/// tape writes past a copy, which [`RING_SLACK`] makes safe there.
 ///
 /// Correctness under overlap (`src < dst`, `gap == distance`): the head store
 /// runs before the tail load, and the tail load covers output-relative indices
@@ -148,217 +152,48 @@ unsafe fn copy_chunked(src: *const u8, dst: *mut u8, gap: usize, length: usize) 
     }
 }
 
-/// Where the tape apply fast path reads a match from, or `None` when only
-/// [`Window::copy`] can apply it. The source is either this lap's output
-/// (`distance <= pos`) or, once the ring has wrapped, the previous lap's bytes
-/// ahead of the cursor, as long as they do not wrap. In both cases the bytes
-/// are the ones `Window::copy` reads.
-#[inline(always)]
-pub(super) fn fast_source(
-    pos: usize,
-    distance: usize,
-    length: usize,
-    ring: usize,
-    dict_size: usize,
-    wrapped: bool,
-) -> Option<usize> {
-    if distance.wrapping_sub(1) < pos {
-        return Some(pos - distance);
-    }
-    if !wrapped || distance == 0 || distance > dict_size {
-        return None;
-    }
-    // `pos < distance <= dict_size`, so `pos + RING_SLACK <= src < ring`.
-    let src = pos + ring - distance;
-    (length <= ring - src).then_some(src)
-}
-
-/// Copy a match from `src`, which [`fast_source`] returned, to `pos`, in
-/// 16-byte (or for distances of 8 to 15, 8-byte) strides that may write up to
-/// [`COPY_OVERRUN`] bytes past `pos + length`. [`RING_SLACK`] keeps those
-/// bytes out of every later match's reach, and the next copy overwrites them.
-///
-/// # Safety
-///
-/// `src` came from [`fast_source`] for this `pos` and `length`, `length >= 1`,
-/// and `base + pos + length + COPY_OVERRUN` and `base + src + length +
-/// COPY_OVERRUN` are inside the window allocation.
-#[inline(always)]
-pub(super) unsafe fn fast_copy(base: *mut u8, src: usize, pos: usize, length: usize) {
-    unsafe {
-        let from = base.add(src);
-        let to = base.add(pos);
-        // A previous-lap source lies ahead of the cursor, so every stride
-        // reads bytes this copy has not written yet: the ones `Window::copy`
-        // reads too. A source behind the cursor at least one stride away
-        // reads only bytes that already hold their final value.
-        if src > pos || pos - src >= 16 {
-            let mut i = 0;
-            while i < length {
-                let chunk = ptr::read_unaligned(from.add(i).cast::<[u8; 16]>());
-                ptr::write_unaligned(to.add(i).cast::<[u8; 16]>(), chunk);
-                i += 16;
-            }
-        } else if pos - src >= 8 {
-            let mut i = 0;
-            while i < length {
-                store_u64(to.add(i), load_u64(from.add(i)));
-                i += 8;
-            }
-        } else {
-            fast_match_copy(base, pos, pos - src, length);
-        }
-    }
-}
-
-/// Copy a literal run of up to 16 bytes as one 16-byte store, which may write
-/// up to [`COPY_OVERRUN`] bytes past it as [`fast_copy`] does; longer runs and
-/// runs near the end of the tape copy exactly.
-///
-/// # Safety
-///
-/// `literal + length <= literals.len()`, `base + pos + length +
-/// COPY_OVERRUN` is inside the window allocation, and the bytes past
-/// `pos + length` may be overwritten as for [`fast_copy`].
-#[inline(always)]
-pub(super) unsafe fn fast_literals(
-    base: *mut u8,
-    pos: usize,
-    literals: &[u8],
-    literal: usize,
-    length: usize,
-) {
-    unsafe {
-        let from = literals.as_ptr().add(literal);
-        if length <= 16 && literals.len() - literal >= 16 {
-            let run = ptr::read_unaligned(from.cast::<[u8; 16]>());
-            ptr::write_unaligned(base.add(pos).cast::<[u8; 16]>(), run);
-        } else {
-            fast_literal_copy(from, base.add(pos), length);
-        }
-    }
-}
-
-/// Copy a literal run from a tape into the window, writing exactly `length`
-/// bytes. Runs are mostly a few bytes long, where the `memcpy` call that
-/// `ptr::copy_nonoverlapping` lowers to costs more than the copy.
-///
-/// # Safety
-///
-/// `[src, src + length)` and `[dst, dst + length)` are in bounds and disjoint.
-#[inline(always)]
-pub(super) unsafe fn fast_literal_copy(src: *const u8, dst: *mut u8, length: usize) {
-    unsafe {
-        if length == 0 {
-        } else if length <= 16 {
-            copy_short_exact(src, dst, length);
-        } else if length <= INLINE_COPY_MAX {
-            // Disjoint runs: 16-byte strides, then one overlapping tail store.
-            let mut i = 0;
-            while i + 16 <= length {
-                store_u64(dst.add(i), load_u64(src.add(i)));
-                store_u64(dst.add(i + 8), load_u64(src.add(i + 8)));
-                i += 16;
-            }
-            if i < length {
-                store_u64(dst.add(length - 16), load_u64(src.add(length - 16)));
-                store_u64(dst.add(length - 8), load_u64(src.add(length - 8)));
-            }
-        } else {
-            ptr::copy_nonoverlapping(src, dst, length);
-        }
-    }
-}
-
-/// Copy a match whose source and destination lie in `[0, pos + length)` of
-/// one allocation, exactly as [`Window::copy`] would: no byte past
-/// `pos + length` is touched.
-///
-/// # Safety
-///
-/// `1 <= distance <= pos`, `length >= 1`, and `base + pos + length` is inside
-/// the allocation `base` points into.
-#[inline(always)]
-pub(super) unsafe fn fast_match_copy(base: *mut u8, pos: usize, distance: usize, length: usize) {
-    unsafe {
-        let src = base.add(pos - distance);
-        let dst = base.add(pos);
-        if distance >= 8 {
-            if length <= 16 {
-                copy_short_exact(src, dst, length);
-            } else if distance >= length && length > INLINE_COPY_MAX {
-                ptr::copy_nonoverlapping(src, dst, length);
-            } else {
-                copy_chunked(src, dst, distance, length);
-            }
-        } else if distance == 1 {
-            ptr::write_bytes(dst, *src, length);
-        } else if length <= 16 {
-            for i in 0..length {
-                *dst.add(i) = *src.add(i);
-            }
-        } else {
-            let mut copied = distance;
-            copy_short_exact(src, dst, copied);
-            while copied < length {
-                let chunk = copied.min(length - copied);
-                if chunk <= 16 {
-                    copy_short_exact(dst, dst.add(copied), chunk);
-                } else {
-                    ptr::copy_nonoverlapping(dst, dst.add(copied), chunk);
-                }
-                copied += chunk;
-            }
-        }
-    }
-}
-
-// Weaver only targets 64-bit, so the dictionary is always one contiguous
-// allocation; the fragmented-window fallback for 32-bit address spaces is
-// intentionally not ported.
+/// The window's memory. Spans may be read by others meanwhile, so no reference to all of it
+/// is ever made.
 struct WindowStorage {
-    buf: Vec<u8>,
+    ring: Arc<Ring>,
+    /// The ring's, at hand for the code that runs for every byte.
+    start: *mut u8,
+    len: usize,
 }
+
+// SAFETY: the pointer belongs to the ring, which may change threads.
+unsafe impl Send for WindowStorage {}
 
 impl WindowStorage {
-    fn try_contiguous(len: usize) -> Result<Self, String> {
-        debug_assert!(len > 0);
-        let layout = std::alloc::Layout::array::<u8>(len).map_err(|err| err.to_string())?;
-        // alloc_zeroed reaches calloc/mmap for large sizes, so the OS hands
-        // back lazy zero pages: a RAR7-scale dictionary (>4 GiB) reserves
-        // address space up front but commits physical pages only as the
-        // window fills. Vec::resize(len, 0) would memset-commit the whole
-        // declared size before the first decoded byte. Window reads of
-        // never-written areas must still observe zeros.
-        let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
-        if ptr.is_null() {
-            return Err(format!("allocation of {len} bytes failed"));
-        }
-        // SAFETY: ptr came from the global allocator with the exact layout
-        // Vec<u8> uses to deallocate len == capacity bytes, and every byte is
-        // initialized (zeroed).
-        let buf = unsafe { Vec::from_raw_parts(ptr, len, len) };
-        Ok(Self { buf })
+    fn try_new(len: usize) -> Result<Self, String> {
+        let ring = Ring::try_new(len)?;
+        Ok(Self {
+            start: ring.start(),
+            len: ring.len(),
+            ring,
+        })
     }
 
     #[inline(always)]
     fn len(&self) -> usize {
-        self.buf.len()
+        self.len
     }
 
     #[inline(always)]
     fn as_mut_ptr(&mut self) -> *mut u8 {
-        self.buf.as_mut_ptr()
+        self.start
     }
 
     #[inline(always)]
     fn get(&self, idx: usize) -> u8 {
-        self.buf[idx]
+        self.slice(idx, 1)[0]
     }
 
     #[inline(always)]
     fn set(&mut self, idx: usize, value: u8) {
-        self.buf[idx] = value;
+        assert!(idx < self.len);
+        // SAFETY: just checked.
+        unsafe { self.set_unchecked(idx, value) };
     }
 
     /// Store one byte without the slice bounds check.
@@ -368,20 +203,34 @@ impl WindowStorage {
     /// `idx` must be `< self.len()`.
     #[inline(always)]
     unsafe fn set_unchecked(&mut self, idx: usize, value: u8) {
-        debug_assert!(idx < self.buf.len());
-        unsafe { *self.buf.as_mut_ptr().add(idx) = value };
+        debug_assert!(idx < self.len);
+        // SAFETY: the caller's, and nobody else reads what the window writes.
+        unsafe { *self.start.add(idx) = value };
+    }
+
+    #[inline(always)]
+    fn slice(&self, start: usize, len: usize) -> &[u8] {
+        assert!(start <= self.len && len <= self.len - start);
+        // SAFETY: just checked, and writes need `&mut self`.
+        unsafe { std::slice::from_raw_parts(self.start.add(start), len) }
+    }
+
+    fn slice_mut(&mut self, start: usize, len: usize) -> &mut [u8] {
+        assert!(start <= self.len && len <= self.len - start);
+        // SAFETY: just checked, and nobody else reads what the window writes.
+        unsafe { std::slice::from_raw_parts_mut(self.start.add(start), len) }
     }
 
     fn copy_from_slice(&mut self, start: usize, bytes: &[u8]) {
-        self.buf[start..start + bytes.len()].copy_from_slice(bytes);
+        self.slice_mut(start, bytes.len()).copy_from_slice(bytes);
     }
 
     fn fill(&mut self, start: usize, len: usize, value: u8) {
-        self.buf[start..start + len].fill(value);
+        self.slice_mut(start, len).fill(value);
     }
 
     fn extend_from_range(&self, start: usize, len: usize, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.buf[start..start + len]);
+        out.extend_from_slice(self.slice(start, len));
     }
 
     fn write_range_to_writer<W: Write + ?Sized>(
@@ -390,35 +239,34 @@ impl WindowStorage {
         len: usize,
         writer: &mut W,
     ) -> std::io::Result<()> {
-        writer.write_all(&self.buf[start..start + len])
+        writer.write_all(self.slice(start, len))
     }
 }
 
 /// Bytes the ring holds beyond the dictionary. The bytes just ahead of the
-/// write cursor are then older than any legal distance, so the tape apply fast
-/// path may write up to [`COPY_OVERRUN`] bytes past a copy (the next copy
-/// overwrites them) without changing what a later match reads.
-const RING_SLACK: usize = 64;
+/// write cursor are then older than any legal distance, so applying a RAR5 tape
+/// may write up to [`COPY_SLACK`] bytes past a copy (the next copy overwrites
+/// them) without changing what a later match reads.
+const RING_SLACK: usize = COPY_SLACK;
 
-/// Bytes allocated after the ring, so a copy that ends at the ring end can
-/// still write [`COPY_OVERRUN`] bytes past it. They are never read.
-pub(super) const COPY_OVERRUN: usize = 16;
-
-/// The ring size and allocation for a dictionary of `dict_size` bytes.
-fn ring_for(dict_size: usize) -> RarResult<(usize, usize)> {
+/// The ring size and allocation for a dictionary of `dict_size` bytes and `extra` bytes of
+/// output that stay readable after it left the dictionary. A copy that ends at the ring end
+/// may write [`COPY_SLACK`] bytes past it, which are never read.
+fn ring_for(dict_size: usize, extra: usize) -> RarResult<(usize, usize)> {
     dict_size
         .checked_add(RING_SLACK)
-        .and_then(|ring| Some((ring, ring.checked_add(COPY_OVERRUN)?)))
+        .and_then(|ring| ring.checked_add(extra))
+        .and_then(|ring| Some((ring, ring.checked_add(COPY_SLACK)?)))
         .ok_or(RarError::DictionaryTooLarge {
             size: dict_size as u64,
-            max: (usize::MAX - RING_SLACK - COPY_OVERRUN) as u64,
+            max: (usize::MAX - RING_SLACK - COPY_SLACK) as u64,
         })
 }
 
 /// Sliding window ring buffer used during LZ decompression.
 pub struct Window {
     /// The ring buffer. `buf.len()` is the *allocated* size: at least
-    /// `ring + COPY_OVERRUN`, more after a shrinking reuse — see
+    /// `ring + COPY_SLACK`, more after a shrinking reuse — see
     /// [`Window::ensure_capacity`]. Nothing outside `[0, ring)` is ever read.
     buf: WindowStorage,
     /// Logical dictionary size, mirroring the oracle's `MaxWinSize` (which is
@@ -426,10 +274,10 @@ pub struct Window {
     /// longest distance a match may reach back, and the most output the
     /// window holds before it must be flushed.
     dict_size: usize,
-    /// Size the ring wraps at: `dict_size + RING_SLACK`. Every ring/wrap
+    /// Size the ring wraps at: `dict_size + RING_SLACK` or more. Every ring/wrap
     /// computation uses this, never `buf.len()`.
     ///
-    /// Invariant: `ring + COPY_OVERRUN <= buf.len()`.
+    /// Invariant: `ring + COPY_SLACK <= buf.len()`.
     ring: usize,
     /// Current write position (wraps at `ring`).
     ///
@@ -465,6 +313,10 @@ pub struct Window {
     /// added to where a range is recorded, and recomputed only where
     /// `total_flushed` moves, which is a flush boundary and already cold.
     invisible_pending: u64,
+    /// Lets writers keep output. Then [`Self::wait_for_room`] says how far it may go on.
+    keeper: Option<Keeper>,
+    /// Another member's memory, some of which was still kept when it was needed.
+    spare: Option<WindowStorage>,
 }
 
 impl Window {
@@ -473,12 +325,18 @@ impl Window {
     /// Use fallible allocation on production paths so a crafted large-window
     /// archive cannot abort the daemon through Rust's infallible Vec allocation.
     pub fn try_new(dict_size: usize) -> RarResult<Self> {
+        Self::try_new_kept(dict_size, None)
+    }
+
+    /// [`Self::try_new`] for a window whose output writers may keep.
+    pub(super) fn try_new_kept(dict_size: usize, keeper: Option<Keeper>) -> RarResult<Self> {
         if dict_size == 0 {
             return Err(RarError::DictionaryTooLarge { size: 0, max: 0 });
         }
 
-        let (ring, alloc) = ring_for(dict_size)?;
-        let buf = match WindowStorage::try_contiguous(alloc) {
+        let extra = keeper.as_ref().map_or(0, Keeper::extra);
+        let (ring, alloc) = ring_for(dict_size, extra)?;
+        let buf = match WindowStorage::try_new(alloc) {
             Ok(buf) => buf,
             Err(err) => {
                 return Err(RarError::ResourceLimit {
@@ -487,6 +345,9 @@ impl Window {
             }
         };
 
+        if let Some(keeper) = &keeper {
+            keeper.set_ring(&buf.ring);
+        }
         Ok(Self {
             buf,
             dict_size,
@@ -497,6 +358,8 @@ impl Window {
             total_flushed: 0,
             invisible_ranges: Vec::new(),
             invisible_pending: 0,
+            keeper,
+            spare: None,
         })
     }
 
@@ -513,9 +376,10 @@ impl Window {
             return Err(RarError::DictionaryTooLarge { size: 0, max: 0 });
         }
 
-        let (ring, alloc) = ring_for(dict_size)?;
+        let extra = self.keeper.as_ref().map_or(0, Keeper::extra);
+        let (ring, alloc) = ring_for(dict_size, extra)?;
         if alloc > self.buf.len() {
-            match WindowStorage::try_contiguous(alloc) {
+            match WindowStorage::try_new(alloc) {
                 Ok(buf) => self.buf = buf,
                 Err(err) => {
                     return Err(RarError::ResourceLimit {
@@ -556,7 +420,20 @@ impl Window {
     /// `get_byte` is the one accessor without that guard; it is used by tests
     /// only and must not be used to read pre-reset history.
     pub fn reset_for_reuse(&mut self, dict_size: usize) -> RarResult<()> {
+        if self.buf.ring.is_held() {
+            // Nobody waits for what is left of the last member.
+            let spare = self.spare.take().filter(|spare| !spare.ring.is_held());
+            let next = match spare {
+                Some(spare) => spare,
+                None => WindowStorage::try_new(self.buf.len())
+                    .map_err(|detail| RarError::ResourceLimit { detail })?,
+            };
+            self.spare = Some(std::mem::replace(&mut self.buf, next));
+        }
         self.ensure_capacity(dict_size)?;
+        if let Some(keeper) = &self.keeper {
+            keeper.set_ring(&self.buf.ring);
+        }
         self.pos = 0;
         self.first_win_done = false;
         self.total_written = 0;
@@ -924,10 +801,22 @@ impl Window {
         Ok(())
     }
 
+    /// The total output up to which nothing that is kept is overwritten, if the output does
+    /// not pass it by more than [`MARGIN`]. Waits until that is more than there is now.
+    pub(super) fn wait_for_room(&self) -> u64 {
+        if self.keeper.is_none() {
+            return u64::MAX;
+        }
+        // What is kept later was not flushed yet.
+        let ahead = self.ring as u64 - MARGIN;
+        let ring = &self.buf.ring;
+        ring.wait_until_free((self.total_written + 1).saturating_sub(ahead));
+        ring.first_held().min(self.total_flushed) + ahead
+    }
+
     /// Base pointer, write position, ring size, dictionary size and whether
-    /// the ring has wrapped, for the tape apply fast path, which then ends its
-    /// copies inside `[pos, ring)` and may write [`COPY_OVERRUN`] bytes past
-    /// them.
+    /// the ring has wrapped, to apply a RAR5 tape, which then ends its copies
+    /// inside `[pos, ring)` and may write [`COPY_SLACK`] bytes past them.
     #[inline(always)]
     pub(super) fn fast_begin(&mut self) -> (*mut u8, usize, usize, usize, bool) {
         (
@@ -1299,6 +1188,9 @@ impl Window {
             ));
         }
 
+        if self.keeper.is_some() {
+            self.buf.ring.set_end(self.total_written, self.pos, ring);
+        }
         let distance = distance_from_end as usize;
         let mut idx = if distance <= self.pos {
             self.pos - distance

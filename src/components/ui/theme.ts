@@ -1,7 +1,5 @@
-import Database from "@lucide/solid/icons/database";
-import FileText from "@lucide/solid/icons/file-text";
-import Network from "@lucide/solid/icons/network";
-import type { LucideIcon } from "@lucide/solid";
+import { Database, FileText, Network } from "./icons";
+import type { Icon } from "./icons";
 import type { AppMode } from "../../store/appModeStore";
 import { preferencesState } from "../../store/preferencesStore";
 
@@ -17,7 +15,7 @@ export const rowPx = (height: number) =>
 export type ModeTheme = {
   label: string;
   short: string;
-  Icon: LucideIcon;
+  Icon: Icon;
   text: string;
   solid: string;
   soft: string;

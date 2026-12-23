@@ -34,6 +34,13 @@ impl Checksums {
         }
     }
 
+    /// Leaves the CRC-32 to the caller.
+    pub fn skip_crc32(&mut self) {
+        self.expected = self
+            .expected
+            .filter(|sum| !matches!(sum, Checksum::Crc32(_)));
+    }
+
     fn update(&mut self, bytes: &[u8]) {
         match self.expected {
             Some(Checksum::Crc32(_)) => self.crc32 = simd_core::crc32(bytes, self.crc32),

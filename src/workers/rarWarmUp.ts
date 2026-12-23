@@ -1,4 +1,4 @@
-import type { RarExtractor } from "../wasm/pkg_rar/rar_core.js";
+import type { RarCore } from "../wasm/rarCore";
 
 const UNPACKED_BYTES = 1024 * 1024;
 const PACKED_BYTES = 1024 * 1024;
@@ -69,21 +69,15 @@ function sampleArchive(crc32: (bytes: Uint8Array) => number): Uint8Array {
  * the first upload. Stops as soon as `busy` says a real one has arrived.
  */
 export async function warmUpRar(
-  Extractor: typeof RarExtractor,
-  memory: WebAssembly.Memory,
+  rar: RarCore,
   crc32: (bytes: Uint8Array) => number,
   busy: () => boolean,
 ): Promise<void> {
   const archive = sampleArchive(crc32);
   for (let pass = 0; pass < PASSES; pass++) {
-    const extractor = new Extractor(
-      archive.length,
-      (offset: number, pointer: number, length: number) => {
-        new Uint8Array(memory.buffer, pointer, length).set(
-          archive.subarray(offset, offset + length),
-        );
-      },
-    );
+    const extractor = new rar.RarExtractor(archive.length, (offset, target) => {
+      target.set(archive.subarray(offset, offset + target.length));
+    });
     try {
       extractor.extract(0, () => {});
     } catch {

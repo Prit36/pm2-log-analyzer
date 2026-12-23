@@ -2,7 +2,7 @@
 
 use crate::fingerprint::{MongoOp, Shape};
 use crate::parse::{ActionKind, Address, flag};
-use hashbrown::HashMap;
+use simd_core::HashMap;
 
 mod ingest;
 mod merge;
@@ -12,7 +12,6 @@ mod wire;
 pub use samples::Records;
 
 const INGEST_CAP: usize = 128 * 1024 * 1024; // 128MB streaming ingest window
-pub const MONGO_LINE_EXTEND: usize = 256 * 1024; // 256KB lookahead to complete trailing line crossing shard boundary
 
 /// An id that points at nothing.
 pub const NONE: u32 = u32::MAX;

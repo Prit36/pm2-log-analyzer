@@ -1,6 +1,5 @@
 import { createMemo, createSignal, For, isPending, Loading, Show } from "solid-js";
-import ChevronRight from "@lucide/solid/icons/chevron-right";
-import Filter from "@lucide/solid/icons/funnel";
+import { ChevronRight, Filter } from "../ui/icons";
 import { fetchNginxDetail, filterNginx } from "../../hooks/useNginxParserWorker";
 import {
   clientErrors,

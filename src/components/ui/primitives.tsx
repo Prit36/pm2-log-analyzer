@@ -1,7 +1,6 @@
 import { children, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import Search from "@lucide/solid/icons/search";
-import X from "@lucide/solid/icons/x";
+import { Search, X } from "./icons";
 import { ariaBool } from "../../utils/aria";
 import { cn } from "../../utils/cn";
 import { TAB_PILL } from "./theme";

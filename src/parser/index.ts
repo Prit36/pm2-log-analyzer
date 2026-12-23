@@ -5,6 +5,9 @@ export type {
   CronEventCompact,
   CronSummary,
   DaySummary,
+  EndpointDetail,
+  EndpointPaths,
+  EndpointStatus,
   EndpointTimeline,
   HourlyBucket,
   LogMethod,
@@ -16,6 +19,7 @@ export type {
 export { EMPTY_RESULT, METHODS } from "./types";
 export {
   aggregateCron,
+  EndpointDetailMerge,
   finalizeDailyStats,
   finalizeHourlyStats,
   mergeDailyPartials,

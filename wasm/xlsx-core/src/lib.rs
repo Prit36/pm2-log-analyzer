@@ -1,11 +1,11 @@
 //! Writes worksheet rows as XML straight into a small deflate window, so a sheet's XML
 //! (tens of MB) never exists as a whole: JS feeds row batches and drains compressed bytes.
 
-mod crc;
 mod deflate;
 
 use deflate::{Deflater, SLACK};
-use wasm_bindgen::prelude::*;
+use json_core::{ROOM, put_float, put_integer};
+use simd_core::find_byte;
 
 const CHUNK: usize = 64 * 1024;
 /// More than the markup and number of any cell but a choice, or a row's opening tag.
@@ -29,6 +29,13 @@ impl Fragment {
             bytes,
             len: text.len(),
         }
+    }
+
+    #[inline(always)]
+    fn number(number: u32) -> Fragment {
+        let mut bytes = [0; 64];
+        let len = put_integer(bytes.first_chunk_mut().unwrap(), i64::from(number));
+        Fragment { bytes, len }
     }
 
     #[inline(always)]
@@ -94,7 +101,6 @@ enum Content {
     },
 }
 
-#[wasm_bindgen]
 pub struct XlsxWriter {
     xml: Deflater,
     crc: u32,
@@ -109,251 +115,246 @@ pub struct XlsxWriter {
     row: u32,
 }
 
-#[wasm_bindgen]
-impl XlsxWriter {
-    #[wasm_bindgen(constructor)]
-    #[allow(clippy::new_without_default)]
-    pub fn new() -> XlsxWriter {
-        XlsxWriter {
-            xml: Deflater::new(),
-            crc: 0,
-            size: 0,
-            input: Vec::new(),
-            columns: Vec::new(),
-            row_above: Cell::default(),
-            cells: Vec::new(),
-            has_height: false,
-            row: 0,
-        }
-    }
-
-    /// Pointer where JS writes up to `len` bytes for `write`, `write_rows` or `checksum`.
-    pub fn input_ptr(&mut self, len: usize) -> usize {
-        if self.input.len() < len + SLACK {
-            self.input.resize(len + SLACK, 0);
-        }
-        self.input.as_mut_ptr() as usize
-    }
-
-    /// CRC-32 of the first `len` input bytes, for an entry stored uncompressed.
-    pub fn checksum(&self, len: usize) -> u32 {
-        crc::update(0, &self.input[..len])
-    }
-
-    /// Appends the first `len` input bytes to the entry as they are.
-    pub fn write(&mut self, len: usize) {
-        for part in self.input[..len].chunks(CHUNK) {
-            let start = self.xml.position();
-            self.xml.reserve(part.len());
-            self.xml.extend(part);
-            self.xml.search(start, self.xml.position());
-            self.xml.end_if_full();
-        }
-    }
-
-    /// Starts a block of rows at `first_row`; columns are added next, left to right from A.
-    pub fn begin_rows(&mut self, first_row: u32, has_height: bool) {
-        self.columns.clear();
-        self.row = first_row;
-        self.has_height = has_height;
-    }
-
-    pub fn number_column(&mut self, style: u32) {
-        self.push_column(Kind::Number(Fragment::new(&format!(
-            "\"{}><v>",
-            style_attr(style)
-        ))));
-    }
-
-    pub fn text_column(&mut self, style: u32) {
-        let style = style_attr(style);
-        self.push_column(Kind::Text(
-            Fragment::new(&format!("\"{style} t=\"inlineStr\"><is><t>")),
-            Fragment::new(&format!(
-                "\"{style} t=\"inlineStr\"><is><t xml:space=\"preserve\">"
-            )),
-        ));
-    }
-
-    /// A column of repeated values: each row holds an index into the choices.
-    pub fn choice_column(&mut self) {
-        self.push_column(Kind::Choice(Vec::new()));
-    }
-
-    /// Adds a choice to the column at `index`.
-    pub fn add_choice(&mut self, index: usize, text: &str, style: u32) {
-        let mut cell = format!("\"{} t=\"inlineStr\"><is><t>", style_attr(style)).into_bytes();
-        escape(text.as_bytes(), |xml, len| {
-            cell.extend_from_slice(&xml[..len])
-        });
-        cell.extend_from_slice(b"</t></is></c>");
-        if let Some(Column {
-            kind: Kind::Choice(choices),
-            ..
-        }) = self.columns.get_mut(index)
-        {
-            let len = cell.len();
-            cell.resize(len + SLACK, 0);
-            choices.push(Choice { cell, len, last: 0 });
-        }
-    }
-
-    /// Writes `count` rows from the input: one little-endian f64 per row height, number and
-    /// choice cell in row order (NaN leaves the cell blank), then every text cell in row
-    /// order, each ended by a NUL.
-    pub fn write_rows(&mut self, count: usize, text_len: usize) {
-        let per_row = usize::from(self.has_height)
-            + self
-                .columns
-                .iter()
-                .filter(|column| !matches!(column.kind, Kind::Text(..)))
-                .count();
-        let (cells, text) = self.input.split_at(count * per_row * 8);
-        let mut cells = cells.as_chunks().0.iter().copied().map(f64::from_le_bytes);
-        let mut text = &text[..text_len + SLACK];
-        let xml = &mut self.xml;
-
-        for _ in 0..count {
-            let row_number = Fragment::new(itoa::Buffer::new().format(self.row));
-            xml.reserve(CELL_MARKUP);
-            let mut row = Cell {
-                tail: self.row_above.end,
-                tail_from: self.row_above.tail,
-                attributes_from: self.row_above.attributes,
-                ..Cell::default()
-            };
-            xml.put(b"<row r=\"", 8);
-            row.row_number = xml.position();
-            row_number.put(xml);
-            row.attributes = xml.position();
-            if self.has_height {
-                xml.put(b"\" ht=\"", 6);
-                put_number(xml, cells.next().unwrap());
-                xml.put(b"\" customHeight=\"1", 17);
+js_core::export! {
+    impl XlsxWriter {
+        #[allow(clippy::new_without_default)]
+        pub fn new() -> XlsxWriter {
+            XlsxWriter {
+                xml: Deflater::new(),
+                crc: 0,
+                size: 0,
+                input: Vec::new(),
+                columns: Vec::new(),
+                row_above: Cell::default(),
+                cells: Vec::new(),
+                has_height: false,
+                row: 0,
             }
-            xml.put(b"\">", 2);
+        }
 
-            let first_cell = self.cells.len();
-            self.cells.push(row);
-            let mut row_number_from = row.row_number;
-            // Where the markup before the next cell starts.
-            let mut tail = row.attributes;
-            for column in &mut self.columns {
+        /// Pointer where JS writes up to `len` bytes for `write` or `write_rows`.
+        pub fn input_ptr(&mut self, len: usize) -> usize {
+            if self.input.len() < len + SLACK {
+                self.input.resize(len + SLACK, 0);
+            }
+            self.input.as_mut_ptr() as usize
+        }
+
+        /// Appends the first `len` input bytes to the entry as they are.
+        pub fn write(&mut self, len: usize) {
+            for part in self.input[..len].chunks(CHUNK) {
+                let start = self.xml.position();
+                self.xml.reserve(part.len());
+                self.xml.extend(part);
+                self.xml.search(start, self.xml.position());
+                self.xml.end_if_full();
+            }
+        }
+
+        /// Starts a block of rows at `first_row`; columns are added next, left to right from A.
+        pub fn begin_rows(&mut self, first_row: u32, has_height: bool) {
+            self.columns.clear();
+            self.row = first_row;
+            self.has_height = has_height;
+        }
+
+        pub fn number_column(&mut self, style: u32) {
+            self.push_column(Kind::Number(Fragment::new(&format!(
+                "\"{}><v>",
+                style_attr(style)
+            ))));
+        }
+
+        pub fn text_column(&mut self, style: u32) {
+            let style = style_attr(style);
+            self.push_column(Kind::Text(
+                Fragment::new(&format!("\"{style} t=\"inlineStr\"><is><t>")),
+                Fragment::new(&format!(
+                    "\"{style} t=\"inlineStr\"><is><t xml:space=\"preserve\">"
+                )),
+            ));
+        }
+
+        /// A column of repeated values: each row holds an index into the choices.
+        pub fn choice_column(&mut self) {
+            self.push_column(Kind::Choice(Vec::new()));
+        }
+
+        /// Adds a choice to the column at `index`.
+        pub fn add_choice(&mut self, index: usize, text: &str, style: u32) {
+            let mut cell = format!("\"{} t=\"inlineStr\"><is><t>", style_attr(style)).into_bytes();
+            escape(text.as_bytes(), |xml, len| {
+                cell.extend_from_slice(&xml[..len])
+            });
+            cell.extend_from_slice(b"</t></is></c>");
+            if let Some(Column {
+                kind: Kind::Choice(choices),
+                ..
+            }) = self.columns.get_mut(index)
+            {
+                let len = cell.len();
+                cell.resize(len + SLACK, 0);
+                choices.push(Choice { cell, len, last: 0 });
+            }
+        }
+
+        /// Writes `count` rows from the input: one little-endian f64 per row height, number and
+        /// choice cell in row order (NaN leaves the cell blank), then every text cell in row
+        /// order, each ended by a NUL.
+        pub fn write_rows(&mut self, count: usize, text_len: usize) {
+            let per_row = usize::from(self.has_height)
+                + self
+                    .columns
+                    .iter()
+                    .filter(|column| !matches!(column.kind, Kind::Text(..)))
+                    .count();
+            let (cells, text) = self.input.split_at(count * per_row * 8);
+            let mut cells = cells.as_chunks().0.iter().copied().map(f64::from_le_bytes);
+            let mut text = &text[..text_len + SLACK];
+            let xml = &mut self.xml;
+
+            for _ in 0..count {
+                let row_number = Fragment::number(self.row);
                 xml.reserve(CELL_MARKUP);
-                let above = column.above;
-                let mut cell = Cell {
-                    tail,
-                    tail_from: above.tail,
-                    row_number_from,
-                    attributes_from: above.attributes,
+                let mut row = Cell {
+                    tail: self.row_above.end,
+                    tail_from: self.row_above.tail,
+                    attributes_from: self.row_above.attributes,
                     ..Cell::default()
                 };
-                let open = |xml: &mut Deflater, cell: &mut Cell| {
-                    column.open.put(xml);
-                    cell.row_number = xml.position();
-                    row_number.put(xml);
-                    cell.attributes = xml.position();
-                };
-                match &mut column.kind {
-                    Kind::Number(attributes) => {
-                        let value = cells.next().unwrap();
-                        if !value.is_finite() {
-                            continue;
-                        }
-                        open(xml, &mut cell);
-                        attributes.put(xml);
-                        cell.value = xml.position();
-                        // Copying an equal number is faster than formatting it again.
-                        let same = self.cells[first_cell..]
-                            .iter()
-                            .rev()
-                            .chain([&above])
-                            .find(|other| {
-                                matches!(other.content, Content::Number { value: v, .. } if v == value)
-                                    && xml.in_reach(other.value)
-                            });
-                        if let Some(same) = same {
-                            xml.repeat(same.value, same.end.wrapping_sub(same.value) as usize);
-                        } else {
-                            put_number(xml, value);
-                        }
-                        cell.end = xml.position();
-                        cell.content = Content::Number {
-                            value,
-                            from: same.map(|same| same.value),
-                        };
-                        xml.put(b"</v></c>", 8);
-                    }
-                    Kind::Choice(choices) => {
-                        open(xml, &mut cell);
-                        let choice = &mut choices[cells.next().unwrap() as usize];
-                        cell.attributes_from = std::mem::replace(&mut choice.last, cell.attributes);
-                        xml.reserve(choice.len);
-                        xml.extend_padded(&choice.cell, choice.len);
-                        cell.value = xml.position();
-                        cell.end = cell.value;
-                    }
-                    Kind::Text(plain, preserve) => {
-                        let end = memchr::memchr(0, text).unwrap();
-                        let (value, padded) = (&text[..end], text);
-                        text = &text[end + 1..];
-                        if value.is_empty() {
-                            continue;
-                        }
-                        open(xml, &mut cell);
-                        if value[0] <= b' ' || value[end - 1] <= b' ' {
-                            preserve.put(xml);
-                        } else {
-                            plain.put(xml);
-                        }
-                        cell.value = xml.position();
-                        put_text(xml, value, padded);
-                        cell.end = xml.position();
-                        cell.content = Content::Text;
-                        xml.put(b"</t></is></c>", 13);
-                    }
+                xml.put(b"<row r=\"", 8);
+                row.row_number = xml.position();
+                row_number.put(xml);
+                row.attributes = xml.position();
+                if self.has_height {
+                    xml.put(b"\" ht=\"", 6);
+                    put_number(xml, cells.next().unwrap());
+                    xml.put(b"\" customHeight=\"1", 17);
                 }
-                tail = cell.end;
-                row_number_from = cell.row_number;
-                column.above = cell;
-                self.cells.push(cell);
-            }
-            xml.put(b"</row>", 6);
+                xml.put(b"\">", 2);
 
-            row.end = tail;
-            self.row_above = row;
-            self.row += 1;
-            if self.cells.len() >= PENDING_CELLS {
-                code_cells(xml, &mut self.cells);
+                let first_cell = self.cells.len();
+                self.cells.push(row);
+                let mut row_number_from = row.row_number;
+                // Where the markup before the next cell starts.
+                let mut tail = row.attributes;
+                for column in &mut self.columns {
+                    xml.reserve(CELL_MARKUP);
+                    let above = column.above;
+                    let mut cell = Cell {
+                        tail,
+                        tail_from: above.tail,
+                        row_number_from,
+                        attributes_from: above.attributes,
+                        ..Cell::default()
+                    };
+                    let open = |xml: &mut Deflater, cell: &mut Cell| {
+                        column.open.put(xml);
+                        cell.row_number = xml.position();
+                        row_number.put(xml);
+                        cell.attributes = xml.position();
+                    };
+                    match &mut column.kind {
+                        Kind::Number(attributes) => {
+                            let value = cells.next().unwrap();
+                            if !value.is_finite() {
+                                continue;
+                            }
+                            open(xml, &mut cell);
+                            attributes.put(xml);
+                            cell.value = xml.position();
+                            // Copying an equal number is faster than formatting it again.
+                            let same = self.cells[first_cell..]
+                                .iter()
+                                .rev()
+                                .chain([&above])
+                                .find(|other| {
+                                    matches!(other.content, Content::Number { value: v, .. } if v == value)
+                                        && xml.in_reach(other.value)
+                                });
+                            if let Some(same) = same {
+                                xml.repeat(same.value, same.end.wrapping_sub(same.value) as usize);
+                            } else {
+                                put_number(xml, value);
+                            }
+                            cell.end = xml.position();
+                            cell.content = Content::Number {
+                                value,
+                                from: same.map(|same| same.value),
+                            };
+                            xml.put(b"</v></c>", 8);
+                        }
+                        Kind::Choice(choices) => {
+                            open(xml, &mut cell);
+                            let choice = &mut choices[cells.next().unwrap() as usize];
+                            cell.attributes_from = std::mem::replace(&mut choice.last, cell.attributes);
+                            xml.reserve(choice.len);
+                            xml.extend_padded(&choice.cell, choice.len);
+                            cell.value = xml.position();
+                            cell.end = cell.value;
+                        }
+                        Kind::Text(plain, preserve) => {
+                            let end = find_byte(text, 0).unwrap();
+                            let (value, padded) = (&text[..end], text);
+                            text = &text[end + 1..];
+                            if value.is_empty() {
+                                continue;
+                            }
+                            open(xml, &mut cell);
+                            if value[0] <= b' ' || value[end - 1] <= b' ' {
+                                preserve.put(xml);
+                            } else {
+                                plain.put(xml);
+                            }
+                            cell.value = xml.position();
+                            put_text(xml, value, padded);
+                            cell.end = xml.position();
+                            cell.content = Content::Text;
+                            xml.put(b"</t></is></c>", 13);
+                        }
+                    }
+                    tail = cell.end;
+                    row_number_from = cell.row_number;
+                    column.above = cell;
+                    self.cells.push(cell);
+                }
+                xml.put(b"</row>", 6);
+
+                row.end = tail;
+                self.row_above = row;
+                self.row += 1;
+                if self.cells.len() >= PENDING_CELLS {
+                    code_cells(xml, &mut self.cells);
+                }
             }
+            code_cells(xml, &mut self.cells);
         }
-        code_cells(xml, &mut self.cells);
-    }
 
-    /// Ends the entry: `crc` and `size` describe it, and the next write starts another.
-    pub fn end_entry(&mut self) {
-        (self.crc, self.size) = self.xml.finish();
-    }
+        /// Ends the entry: `crc` and `size` describe it, and the next write starts another.
+        pub fn end_entry(&mut self) {
+            (self.crc, self.size) = self.xml.finish();
+        }
 
-    pub fn crc(&self) -> u32 {
-        self.crc
-    }
+        pub fn crc(&self) -> u32 {
+            self.crc
+        }
 
-    pub fn size(&self) -> u32 {
-        self.size
-    }
+        pub fn size(&self) -> u32 {
+            self.size
+        }
 
-    pub fn out_ptr(&self) -> usize {
-        self.xml.output().as_ptr() as usize
-    }
+        pub fn out_ptr(&self) -> usize {
+            self.xml.output().as_ptr() as usize
+        }
 
-    pub fn out_len(&self) -> usize {
-        self.xml.output().len()
-    }
+        pub fn out_len(&self) -> usize {
+            self.xml.output().len()
+        }
 
-    /// Marks the output as copied out.
-    pub fn clear_out(&mut self) {
-        self.xml.clear_output();
+        /// Marks the output as copied out.
+        pub fn clear_out(&mut self) {
+            self.xml.clear_output();
+        }
     }
 }
 
@@ -438,12 +439,14 @@ fn past(a: u32, b: u32) -> u32 {
 
 #[inline(always)]
 fn put_number(xml: &mut Deflater, value: f64) {
-    let integer = value as i64;
-    if integer as f64 == value {
-        xml.extend_short(itoa::Buffer::new().format(integer).as_bytes());
-    } else {
-        xml.extend_short(zmij::Buffer::new().format_finite(value).as_bytes());
-    }
+    xml.write(|room: &mut [u8; ROOM]| {
+        let integer = value as i64;
+        if integer as f64 == value {
+            put_integer(room, integer)
+        } else {
+            put_float(room, value)
+        }
+    });
 }
 
 /// Appends UTF-8 `text` with XML markup escaped and the characters XML 1.0 forbids dropped.

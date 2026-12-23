@@ -5,6 +5,7 @@ use super::{
 };
 use crate::fingerprint::{MongoOp, Shape};
 use crate::parse::ActionKind;
+use simd_core::HashMap;
 use std::hash::Hash;
 
 const MAGIC: &[u8; 6] = b"MGSH\x05\0";
@@ -148,7 +149,7 @@ impl<T: Wire> Wire for Vec<T> {
     }
 }
 
-fn write_map<K: Wire, V: Wire>(out: &mut Vec<u8>, map: &hashbrown::HashMap<K, V>) {
+fn write_map<K: Wire, V: Wire>(out: &mut Vec<u8>, map: &HashMap<K, V>) {
     (map.len() as u32).write(out);
     for (key, value) in map {
         key.write(out);
@@ -156,7 +157,7 @@ fn write_map<K: Wire, V: Wire>(out: &mut Vec<u8>, map: &hashbrown::HashMap<K, V>
     }
 }
 
-fn read_map<K: Wire + Eq + Hash, V: Wire>(reader: &mut Reader) -> Option<hashbrown::HashMap<K, V>> {
+fn read_map<K: Wire + Eq + Hash, V: Wire>(reader: &mut Reader) -> Option<HashMap<K, V>> {
     Some(Vec::<(K, V)>::read(reader)?.into_iter().collect())
 }
 

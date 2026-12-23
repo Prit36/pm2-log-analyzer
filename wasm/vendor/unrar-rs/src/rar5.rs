@@ -11,7 +11,6 @@
 //! - Extra area
 
 use std::io::{Read, Seek, SeekFrom};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{RarError, RarResult};
 use crate::limits::{RAR_UNPACK_MAX_DICT_SIZE, RAR5_MAX_HEADER_BODY};
@@ -59,15 +58,8 @@ mod file_flag {
 mod extra {
     pub const FILE_ENCRYPTION: u64 = 0x01;
     pub const FILE_HASH: u64 = 0x02;
-    pub const FILE_TIME: u64 = 0x03;
     pub const FILE_VERSION: u64 = 0x04;
     pub const REDIRECTION: u64 = 0x05;
-
-    pub const TIME_IS_UNIX: u64 = 0x01;
-    pub const TIME_HAS_MTIME: u64 = 0x02;
-    pub const TIME_HAS_CTIME: u64 = 0x04;
-    pub const TIME_HAS_ATIME: u64 = 0x08;
-    pub const TIME_HAS_UNIX_NS: u64 = 0x10;
 }
 
 /// The fields every block starts with, and its undecoded body.
@@ -300,8 +292,9 @@ fn parse_file(raw: &RawHeader) -> RarResult<FileHeader> {
     let is_directory = flags & file_flag::DIRECTORY != 0;
     let unpacked_size = fields.vint();
     let _attributes = fields.vint();
-    let mtime = (flags & file_flag::TIME_PRESENT != 0)
-        .then(|| UNIX_EPOCH + Duration::from_secs(fields.u32().into()));
+    if flags & file_flag::TIME_PRESENT != 0 {
+        fields.u32();
+    }
     let crc32 = (flags & file_flag::CRC32_PRESENT != 0).then(|| fields.u32());
     let compression = decode_compression_info(fields.vint(), is_directory)?;
     let host_os = match fields.vint() {
@@ -315,7 +308,6 @@ fn parse_file(raw: &RawHeader) -> RarResult<FileHeader> {
     let mut header = FileHeader {
         name: decode_rar5_name(name),
         unpacked_size: (flags & file_flag::UNPACKED_SIZE_UNKNOWN == 0).then_some(unpacked_size),
-        mtime,
         checksum: crc32.map(Checksum::Crc32),
         blake2sp: None,
         compression,
@@ -350,11 +342,6 @@ impl Fields<'_> {
         self.0 = rest;
         u32::from_le_bytes(*bytes)
     }
-
-    fn u64(&mut self) -> u64 {
-        let low = self.u32();
-        u64::from(low) | (u64::from(self.u32()) << 32)
-    }
 }
 
 fn apply_extra_records(mut data: &[u8], header: &mut FileHeader) {
@@ -384,11 +371,6 @@ fn apply_extra_records(mut data: &[u8], header: &mut FileHeader) {
                     header.blake2sp = Some(hash);
                 }
             }
-            extra::FILE_TIME => {
-                if let Some(mtime) = parse_mtime(record) {
-                    header.mtime = Some(mtime);
-                }
-            }
             extra::FILE_VERSION => {
                 let _flags = record.vint();
                 let version = record.vint();
@@ -409,49 +391,6 @@ fn apply_extra_records(mut data: &[u8], header: &mut FileHeader) {
             }
             _ => {}
         }
-    }
-}
-
-/// The modification time of a high-precision time record. Creation and access
-/// time follow it, and with Unix times the nanoseconds come after all three.
-fn parse_mtime(mut record: Fields<'_>) -> Option<SystemTime> {
-    if record.0.len() < 5 {
-        return None;
-    }
-    let flags = record.vint();
-    if flags & extra::TIME_HAS_MTIME == 0 {
-        return None;
-    }
-    if flags & extra::TIME_IS_UNIX == 0 {
-        return system_time_from_windows(record.u64());
-    }
-    let time = UNIX_EPOCH + Duration::from_secs(record.u32().into());
-    if flags & extra::TIME_HAS_UNIX_NS == 0 {
-        return Some(time);
-    }
-    for other in [extra::TIME_HAS_CTIME, extra::TIME_HAS_ATIME] {
-        if flags & other != 0 {
-            record.u32();
-        }
-    }
-    let nanos = record.u32() & 0x3fff_ffff;
-    Some(if nanos < 1_000_000_000 {
-        time + Duration::from_nanos(nanos.into())
-    } else {
-        time
-    })
-}
-
-fn system_time_from_windows(filetime: u64) -> Option<SystemTime> {
-    const TICKS_PER_SECOND: u64 = 10_000_000;
-    const UNIX_EPOCH_SECONDS: u64 = 11_644_473_600;
-    let seconds = filetime / TICKS_PER_SECOND;
-    let nanos = ((filetime % TICKS_PER_SECOND) * 100) as u32;
-
-    if seconds >= UNIX_EPOCH_SECONDS {
-        UNIX_EPOCH.checked_add(Duration::new(seconds - UNIX_EPOCH_SECONDS, nanos))
-    } else {
-        UNIX_EPOCH.checked_sub(Duration::new(UNIX_EPOCH_SECONDS - seconds, nanos))
     }
 }
 
@@ -713,12 +652,7 @@ fn read_quick_open_record<R: Read>(
     let mut body = vec![0u8; body_len];
     read_quick_open_exact(reader, remaining, &mut body)?;
 
-    let computed_crc = {
-        let mut hasher = crc32fast::Hasher::new();
-        hasher.update(&size_vint);
-        hasher.update(&body);
-        hasher.finalize()
-    };
+    let computed_crc = simd_core::crc32(&body, simd_core::crc32(&size_vint, 0));
     if computed_crc != stored_crc {
         return Err(RarError::HeaderCrcMismatch {
             expected: stored_crc,

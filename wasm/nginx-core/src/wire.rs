@@ -1,7 +1,7 @@
 //! Compact shard aggregates. Full group maps cross the worker boundary so top-N
 //! selection and distinct counts are exact after merging all shards.
 
-use hashbrown::{HashMap, HashSet};
+use simd_core::{HashMap, HashSet};
 
 use crate::aggregate::{
     Counts, Diagnostics, ErrorAcc, Histogram, Metrics, Partial, Request, Table, TimingAcc,
@@ -185,7 +185,7 @@ impl<'a> Reader<'a> {
     }
     fn strings(&mut self) -> ReadResult<HashSet<String>> {
         let length = self.length()?;
-        let mut set = HashSet::new();
+        let mut set = HashSet::default();
         for _ in 0..length {
             set.insert(self.string()?);
         }
@@ -259,7 +259,7 @@ impl Partial {
         let summary = input.metrics()?;
         let endpoints = input.table(Reader::metrics)?;
         let length = input.length()?;
-        let mut times = HashMap::new();
+        let mut times = HashMap::default();
         for _ in 0..length {
             times.insert(input.u32()? as u32, input.metrics()?);
         }
@@ -267,7 +267,7 @@ impl Partial {
         let referrers = input.table(Reader::counts)?;
         let agents = input.table(Reader::counts)?;
         let length = input.length()?;
-        let mut statuses = HashMap::new();
+        let mut statuses = HashMap::default();
         for _ in 0..length {
             let status =
                 u16::from_le_bytes(input.take(2)?.try_into().map_err(|_| "Invalid status")?);
@@ -278,7 +278,7 @@ impl Partial {
             *count = input.u64()?;
         }
         let length = input.length()?;
-        let mut errors = HashMap::new();
+        let mut errors = HashMap::default();
         for _ in 0..length {
             let key = (input.u32()? as u16, input.u32()? as u32);
             let (count, first, last) = (input.u64()?, input.u64()?, input.u64()?);
@@ -298,7 +298,7 @@ impl Partial {
             );
         }
         let length = input.length()?;
-        let mut any_status = HashMap::new();
+        let mut any_status = HashMap::default();
         for _ in 0..length {
             any_status.insert(input.u64()?, input.u64()?);
         }
@@ -308,7 +308,7 @@ impl Partial {
             requests.push(input.request()?);
         }
         let length = input.length()?;
-        let mut dates = HashSet::new();
+        let mut dates = HashSet::default();
         for _ in 0..length {
             dates.insert(input.u32()? as u32);
         }

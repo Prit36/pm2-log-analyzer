@@ -110,18 +110,6 @@ pub trait BitRead {
     fn consume_byte_span(&mut self, count: usize) {
         debug_assert_eq!(count, 0, "consume_byte_span without a lent span");
     }
-    #[inline(always)]
-    fn read_bits64(&mut self, count: u8) -> RarResult<u64> {
-        debug_assert!(count <= 64);
-        if count <= 32 {
-            return Ok(self.read_bits(count)? as u64);
-        }
-
-        let high_bits = count - 32;
-        let high = self.read_bits(high_bits)? as u64;
-        let low = self.read_bits(32)? as u64;
-        Ok((high << 32) | low)
-    }
     fn peek_16_raw(&mut self) -> RarResult<u32>;
     fn peek_16_left_aligned(&mut self) -> RarResult<u32>;
     fn consume_bits(&mut self, count: u8) -> RarResult<()>;
@@ -370,12 +358,6 @@ impl<'a> BitReader<'a> {
         })
     }
 
-    /// Return the next bits as a left-aligned 16-bit field.
-    #[inline(always)]
-    pub fn getbits(&self) -> RarResult<u32> {
-        self.peek_16_left_aligned()
-    }
-
     /// Consume a small number of bits using the accumulator fast path when possible.
     ///
     /// The fast path is a shift plus a counter decrement, nothing else. A
@@ -403,12 +385,6 @@ impl<'a> BitReader<'a> {
 
         // Source is exhausted, so `skip_bits` reports the shortfall.
         self.skip_bits(count as u32)
-    }
-
-    /// Advance by `count` bits.
-    #[inline(always)]
-    pub fn addbits(&mut self, count: u8) -> RarResult<()> {
-        self.consume_bits(count)
     }
 
     /// Skip N bits.
@@ -598,10 +574,6 @@ pub struct StreamingBitReader<R: Read> {
 }
 
 impl<R: Read> StreamingBitReader<R> {
-    pub fn new(inner: R) -> Self {
-        Self::with_buffer(inner, Self::alloc_buffer())
-    }
-
     /// Allocate an input buffer sized for [`StreamingBitReader`].
     ///
     /// Exposed so callers that recycle buffers across members (RAR4 decoders)

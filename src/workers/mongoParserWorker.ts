@@ -1,7 +1,6 @@
 import { LineCutter, type LinePiece } from "../utils/lineCutter";
 import { FEED_BYTES, freeChunk } from "../utils/wasmFeed";
-import { compileMongoCoreModule } from "../wasm/loadMongoCore";
-import init, { MongoEngine } from "../wasm/pkg_mongo/mongo_core.js";
+import { mongoCore, type MongoCore, type MongoEngine } from "../wasm/mongoCore";
 import {
   DEFAULT_MONGO_FILTERS,
   mongoResult,
@@ -13,10 +12,16 @@ import {
   type MongoLogQuery,
   type MongoUserLog,
 } from "../mongo/types";
+import { sampleLog, warmUp } from "./sampleLogs";
 import MongoShardWorkerCtor from "./mongoShardWorker.ts?worker";
 import type { MongoShardParsed, MongoShardRequest, MongoShardResponse } from "./mongoShardWorker";
 
 export type MongoWorkerMessage =
+  /**
+   * Get ready for the first import, while there is none. Answered by a SAMPLE, unless one
+   * arrives; with `sampleOnly`, that is all it is for.
+   */
+  | { type: "WARM_UP"; payload: { sampleOnly: boolean } }
   | { type: "PARSE_FILE"; payload: { file: File; filters: MongoFilters } }
   | { type: "PARSE_FILES"; payload: { files: File[]; filters: MongoFilters } }
   | { type: "PARSE_TEXT"; payload: { text: string; filters: MongoFilters } }
@@ -61,6 +66,8 @@ export type MongoWorkerResponse =
       };
     }
   | { type: "RESULT"; payload: MongoAggregationResult }
+  /** The report of a made-up log. */
+  | { type: "SAMPLE"; payload: MongoAggregationResult }
   | { type: "DETAIL"; payload: { id: number; detail: MongoDetail | null } }
   | { type: "LINE"; payload: { id: number; line: MongoLogLine | null } }
   | { type: "USER_LOG"; payload: { id: number; log: MongoUserLog | null } }
@@ -69,9 +76,9 @@ export type MongoWorkerResponse =
 
 let isCancelled = false;
 let engine: MongoEngine | null = null;
-let wasmMemory: WebAssembly.Memory | null = null;
+/** Set by `ensureEngine`, which every import waits for. */
+let mongo: MongoCore;
 let wasmModule: WebAssembly.Module | null = null;
-let isReady = false;
 let currentFilters: MongoFilters = { ...DEFAULT_MONGO_FILTERS };
 
 let shardPool: Worker[] = [];
@@ -84,14 +91,16 @@ const FILE_SHARD_WORKERS = Math.max(2, Math.min(8, CORES));
 const STREAM_SHARD_WORKERS = Math.max(2, Math.min(4, CORES));
 /** Streamed logs are parsed in shards of this size. */
 const STREAM_SHARD_BYTES = 32 * 1024 * 1024;
-/** Whole files are cut into ranges of up to this size, one per worker where they fit. */
-const FILE_SHARD_BYTES = 100 * 1024 * 1024;
+/** Whole files get one worker for each this many bytes. */
+const FILE_WORKER_BYTES = 100 * 1024 * 1024;
+/** The range of a whole file one worker parses at a time; earlier ones merge meanwhile. */
+const FILE_SHARD_BYTES = 32 * 1024 * 1024;
 /** Logs up to this size are parsed here, which is faster than starting the workers. */
 const SMALL_LOG_BYTES = 8 * 1024 * 1024;
 
 /** Starts shard workers until there are `count`. They queue what they get while they start. */
 async function growShardPool(count: number): Promise<void> {
-  wasmModule ??= await compileMongoCoreModule();
+  wasmModule ??= await mongoCore.compile();
   while (shardPool.length < count) {
     const worker = new MongoShardWorkerCtor();
     worker.postMessage({ type: "INIT", module: wasmModule } satisfies MongoShardRequest);
@@ -125,19 +134,38 @@ function runShardParsed(
 }
 
 async function ensureEngine(): Promise<MongoEngine> {
-  if (isReady && engine) return engine;
-  const module = await compileMongoCoreModule();
-  const exports = await init({ module_or_path: module });
-  wasmMemory = exports.memory;
-  engine = new MongoEngine();
-  isReady = true;
-  return engine;
+  mongo = await mongoCore.open();
+  return (engine ??= new mongo.MongoEngine());
 }
 
 /** Imports fill an engine of their own, so a failed or cancelled one keeps the loaded data. */
 async function newEngine(): Promise<MongoEngine> {
   await ensureEngine();
-  return new MongoEngine();
+  return new mongo.MongoEngine();
+}
+
+/** Whether an import arrived, which a warm-up makes way for. */
+let importArrived = false;
+
+/** Runs the parsers' code on a made-up log. */
+async function warmUpParser(sampleOnly: boolean): Promise<void> {
+  mongo = await mongoCore.open();
+  const log = sampleLog("mongo");
+  let sample: MongoAggregationResult | undefined;
+  const pass = () => {
+    const shard = new mongo.MongoEngine();
+    feed(shard, log);
+    shard.end_shard();
+    const merged = new mongo.MongoEngine();
+    merged.merge_shard_bytes(shard.encode_shard());
+    shard.free();
+    sample = runReaggregate(merged, DEFAULT_MONGO_FILTERS);
+    merged.free();
+  };
+  if (sampleOnly) pass();
+  else await warmUp(pass, () => importArrived);
+  if (importArrived || !sample) return;
+  self.postMessage({ type: "SAMPLE", payload: sample } satisfies MongoWorkerResponse);
 }
 
 function commitEngine(next: MongoEngine) {
@@ -145,16 +173,11 @@ function commitEngine(next: MongoEngine) {
   engine = next;
 }
 
-let cachedWasmU8: Uint8Array | null = null;
-
 function feed(eng: MongoEngine, bytes: Uint8Array) {
   for (let offset = 0; offset < bytes.length; offset += FEED_BYTES) {
     const part = bytes.subarray(offset, offset + FEED_BYTES);
     const ptr = eng.ingest_ptr(part.length);
-    if (!cachedWasmU8 || cachedWasmU8.buffer !== wasmMemory!.buffer) {
-      cachedWasmU8 = new Uint8Array(wasmMemory!.buffer);
-    }
-    cachedWasmU8.set(part, ptr);
+    new Uint8Array(mongo.memory.buffer).set(part, ptr);
     eng.feed(part.length, 0);
   }
 }
@@ -258,51 +281,65 @@ async function parseFileSharded(
   }
 
   const ranges = mongoShardPlan(file.size);
-  await growShardPool(Math.min(ranges.length, FILE_SHARD_WORKERS));
+  const workers = Math.max(Math.min(4, CORES), Math.ceil(file.size / FILE_WORKER_BYTES));
+  await growShardPool(Math.min(workers, ranges.length, FILE_SHARD_WORKERS));
   epoch++;
   const ep = epoch;
 
   let nextTask = 0;
   let completedBytes = 0;
-  const shardResults: MongoShardParsed[] = [];
+  /** Parsed shards that wait for an earlier one. */
+  const waiting = new Map<number, ArrayBuffer>();
+  let nextMerge = 0;
 
-  const workerRun = async (w: Worker) => {
-    while (nextTask < ranges.length && !isCancelled && ep === epoch) {
-      const taskIdx = nextTask++;
-      const r = ranges[taskIdx]!;
-      const parsed = await runShardParsed(w, {
-        type: "PARSE_SHARD",
-        epoch: ep,
-        file,
-        start: r.start,
-        end: r.end,
-        shardIndex: taskIdx,
-        totalSize: file.size,
-      });
-      shardResults.push(parsed);
-      completedBytes += r.end - r.start;
+  /** Merges the shards whose turn it is, in log order. */
+  const mergeReady = () => {
+    for (let wire = waiting.get(nextMerge); wire; wire = waiting.get(nextMerge)) {
+      waiting.delete(nextMerge++);
+      const bytes = new Uint8Array(wire);
+      eng.merge_shard_bytes(bytes);
+      freeChunk(bytes);
+    }
+  };
+
+  /** Hands the next range to `worker`; undefined when none is left. */
+  const parseNext = (worker: Worker): Promise<MongoShardParsed> | undefined => {
+    const range = ranges[nextTask];
+    if (!range) return undefined;
+    return runShardParsed(worker, {
+      type: "PARSE_SHARD",
+      epoch: ep,
+      file,
+      start: range.start,
+      end: range.end,
+      shardIndex: nextTask++,
+      totalSize: file.size,
+    });
+  };
+
+  const workerRun = async (worker: Worker) => {
+    for (let running = parseNext(worker); running;) {
+      const { shardIndex, wire } = await running;
+      if (isCancelled || ep !== epoch) return;
+      // The worker goes on with its next range while this one is merged.
+      running = parseNext(worker);
+      waiting.set(shardIndex, wire);
+      mergeReady();
+      completedBytes += ranges[shardIndex]!.end - ranges[shardIndex]!.start;
       const currentTotal = bytesOffset + completedBytes;
-      const percent = Math.min(95, Math.round((currentTotal / totalAllBytes) * 95));
       self.postMessage({
         type: "PROGRESS",
         payload: {
           stage: "parsing",
           processed: currentTotal,
           total: totalAllBytes,
-          percent,
+          percent: Math.min(95, Math.round((currentTotal / totalAllBytes) * 95)),
         },
       } satisfies MongoWorkerResponse);
     }
   };
 
-  await Promise.all(shardPool.map((w) => workerRun(w)));
-
-  if (ep !== epoch || isCancelled) return;
-  shardResults.sort((a, b) => a.shardIndex - b.shardIndex);
-
-  for (const res of shardResults) {
-    eng.merge_shard_bytes(new Uint8Array(res.wire));
-  }
+  await Promise.all(shardPool.map(workerRun));
 }
 
 type StreamSource = {
@@ -314,8 +351,12 @@ type StreamSource = {
   pieceBytes: number;
   /** The shard that gets the next lines. */
   open: { id: number; worker: Worker; bytes: number } | undefined;
-  /** The encoded shards, in log order. */
-  shards: Promise<ArrayBuffer>[];
+  /** Shards opened so far. */
+  shards: number;
+  /** Holds the shards merged so far, in log order. */
+  engine: MongoEngine | undefined;
+  /** Settles when every shard opened so far is merged. */
+  merged: Promise<void>;
 };
 
 /**
@@ -346,10 +387,17 @@ function openShard(session: StreamSession, source: StreamSource) {
     }
   };
   const result = Promise.withResolvers<ArrayBuffer>();
-  // A failed shard is reported when it is awaited.
-  result.promise.catch(() => {});
   session.running.set(id, { ...result, source });
-  source.shards.push(result.promise);
+  source.shards++;
+  source.merged = Promise.all([result.promise, source.merged]).then(([wire]) => {
+    if (session !== streamSession) return;
+    source.engine ??= new mongo.MongoEngine();
+    const bytes = new Uint8Array(wire);
+    source.engine.merge_shard_bytes(bytes);
+    freeChunk(bytes);
+  });
+  // A failed shard is reported when the import finishes.
+  source.merged.catch(() => {});
   return (source.open = { id, worker, bytes: 0 });
 }
 
@@ -362,7 +410,7 @@ function endShard(source: StreamSource) {
 async function addLines(session: StreamSession, source: StreamSource, pieces: LinePiece[]) {
   source.pieces.push(...pieces);
   for (const { start, end } of pieces) source.pieceBytes += end - start;
-  if (source.shards.length === 0 && source.pieceBytes <= SMALL_LOG_BYTES) return;
+  if (source.shards === 0 && source.pieceBytes <= SMALL_LOG_BYTES) return;
   await growShardPool(STREAM_SHARD_WORKERS);
   for (const piece of source.pieces) {
     const shard = source.open ?? openShard(session, source);
@@ -404,7 +452,9 @@ async function handleStreamMessage(msg: StreamMessage): Promise<void> {
       pieces: [],
       pieceBytes: 0,
       open: undefined,
-      shards: [],
+      shards: 0,
+      engine: undefined,
+      merged: Promise.resolve(),
     });
     return;
   }
@@ -416,8 +466,11 @@ async function handleStreamMessage(msg: StreamMessage): Promise<void> {
   if (msg.type === "SOURCE_CLOSE") {
     const source = session.sources.get(msg.payload.sourceId);
     if (!source) return;
-    if (msg.payload.failed) session.sources.delete(msg.payload.sourceId);
-    else await addLines(session, source, source.cutter.finish());
+    if (msg.payload.failed) {
+      session.sources.delete(msg.payload.sourceId);
+      const free = () => source.engine?.free();
+      void source.merged.then(free, free);
+    } else await addLines(session, source, source.cutter.finish());
     endShard(source);
     if (session.sources.size === 0) streamFailure = "The MongoDB log could not be read";
     return;
@@ -437,11 +490,9 @@ async function handleStreamMessage(msg: StreamMessage): Promise<void> {
       feed(eng, new Uint8Array(buffer, start, end - start));
     }
     if (source.pieces.length > 0) eng.end_shard();
-    for (const shard of source.shards) {
-      const wire = await shard;
-      if (session !== streamSession) return;
-      eng.merge_shard_bytes(new Uint8Array(wire));
-    }
+    await source.merged;
+    if (session !== streamSession) return;
+    if (source.engine) eng.merge(source.engine);
   }
   streamSession = null;
   terminateShardPool();
@@ -471,6 +522,12 @@ let streamChain = Promise.resolve();
 
 self.onmessage = async (e: MessageEvent<MongoWorkerMessage>) => {
   const msg = e.data;
+  if (msg.type === "WARM_UP") {
+    // An import that needs something which failed to start reports it.
+    await warmUpParser(msg.payload.sampleOnly).catch(() => {});
+    return;
+  }
+  importArrived = true;
 
   if (
     msg.type === "STREAMS_START" ||
@@ -504,7 +561,9 @@ function reportFailure(err: unknown) {
   } satisfies MongoWorkerResponse);
 }
 
-async function handleMessage(msg: Exclude<MongoWorkerMessage, StreamMessage>): Promise<void> {
+async function handleMessage(
+  msg: Exclude<MongoWorkerMessage, StreamMessage | { type: "WARM_UP" }>,
+): Promise<void> {
   if (msg.type === "CANCEL") {
     isCancelled = true;
     epoch++;

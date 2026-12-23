@@ -1,8 +1,6 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
 import { Dynamic } from "@solidjs/web";
-import FilePlus2 from "@lucide/solid/icons/file-plus-corner";
-import MenuIcon from "@lucide/solid/icons/menu";
-import RefreshCw from "@lucide/solid/icons/refresh-cw";
+import { FilePlus2, MenuIcon, RefreshCw } from "../ui/icons";
 import { appModeState, appModeStore, type AppMode } from "../../store/appModeStore";
 import { analysisState } from "../../store/analysisStore";
 import { mongoState } from "../../store/mongoStore";

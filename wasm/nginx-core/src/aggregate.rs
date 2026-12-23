@@ -1,15 +1,13 @@
 use std::cmp::Ordering;
-use std::hash::{BuildHasherDefault, Hasher};
 
-use hashbrown::{HashMap, HashSet};
+use json_core::{from_json, to_json};
 use pm2_core::{LATENCY_BIN_EDGES_MS, LATENCY_BINS, NormalizeMode, normalize_into};
-use serde::{Deserialize, Serialize};
+use simd_core::{HashMap, HashSet, hash_bytes};
 
 use crate::time::{SLOT_MINUTES, SLOTS_PER_DAY, SLOTS_PER_HOUR, date_label, parse_date, slot_ms};
-use crate::{Chunk, Engine, Intern, LARGE_BYTES, Normalized, Row, Timing, hash_bytes};
+use crate::{Chunk, Engine, Intern, LARGE_BYTES, Normalized, Row, Timing};
 
-#[derive(Clone, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[derive(Clone)]
 pub struct Filters {
     pub normalize_mode: String,
     pub status_family: String,
@@ -34,7 +32,12 @@ pub struct Filters {
     pub fine_minutes: u32,
 }
 
-#[derive(Clone, Deserialize)]
+from_json!(default Filters {
+    normalize_mode, status_family, status_code, min_ms, methods, query, date_filter, metric,
+    focus, sort_key, sort_dir, top_n, source_sort, requests, request_sort, fine_minutes,
+});
+
+#[derive(Clone)]
 pub struct Focus {
     /// "endpoint" (`METHOD path`, as grouped), "client", "referrer", "site" (a
     /// referrer's host) or "agent".
@@ -42,6 +45,8 @@ pub struct Focus {
     /// Any of these.
     pub values: Vec<String>,
 }
+
+from_json!(Focus { field, values });
 
 impl Default for Filters {
     fn default() -> Self {
@@ -86,8 +91,7 @@ const SLOT_DAYS: usize = 3;
 /// The most points the fine timeline may have.
 const FINE_POINTS: i64 = 200;
 
-#[derive(Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Default)]
 pub struct Diagnostics {
     pub total_lines: u64,
     pub matched_lines: u64,
@@ -96,8 +100,15 @@ pub struct Diagnostics {
     pub unmatched_sample: Vec<String>,
 }
 
-#[derive(Default, Serialize)]
-#[serde(rename_all = "camelCase")]
+to_json!(Diagnostics {
+    total_lines,
+    matched_lines,
+    unmatched_count,
+    invalid_timing_count,
+    unmatched_sample,
+});
+
+#[derive(Default)]
 pub struct Latency {
     pub count: u64,
     pub total_ms: f64,
@@ -110,8 +121,19 @@ pub struct Latency {
     pub p99_ms: Option<f64>,
 }
 
-#[derive(Default, Serialize)]
-#[serde(rename_all = "camelCase")]
+to_json!(Latency {
+    count,
+    total_ms,
+    avg_ms,
+    min_ms,
+    max_ms,
+    p50_ms,
+    p90_ms,
+    p95_ms,
+    p99_ms
+});
+
+#[derive(Default)]
 pub struct Summary {
     pub count: u64,
     pub error_count: u64,
@@ -125,8 +147,18 @@ pub struct Summary {
     pub upstream_bins: Vec<u64>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+to_json!(Summary {
+    count,
+    error_count,
+    server_error_count,
+    body_bytes,
+    unique_clients,
+    request_time,
+    upstream_time,
+    request_bins,
+    upstream_bins,
+});
+
 pub struct Endpoint {
     pub method: String,
     pub path: String,
@@ -138,9 +170,18 @@ pub struct Endpoint {
     pub upstream_time: Latency,
 }
 
+to_json!(Endpoint {
+    method,
+    path,
+    count,
+    error_count,
+    server_error_count,
+    body_bytes,
+    request_time,
+    upstream_time,
+});
+
 /// One error status on one endpoint.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ErrorGroup {
     pub status: u16,
     pub method: String,
@@ -154,11 +195,20 @@ pub struct ErrorGroup {
     pub last: i64,
 }
 
+to_json!(ErrorGroup {
+    status,
+    method,
+    path,
+    count,
+    endpoint_count,
+    clients,
+    first,
+    last
+});
+
 /// Error groups listed for 4xx and for 5xx; a few common 4xx must not push out every 5xx.
 const ERROR_GROUP_LIMIT: usize = 300;
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct TimeBucket {
     /// Epoch milliseconds of the start, reading the log-local time as UTC.
     pub t: i64,
@@ -170,8 +220,16 @@ pub struct TimeBucket {
     pub upstream_time: Latency,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+to_json!(TimeBucket {
+    t,
+    count,
+    error_count,
+    server_error_count,
+    body_bytes,
+    request_time,
+    upstream_time,
+});
+
 pub struct Breakdown {
     pub value: String,
     pub count: u64,
@@ -180,29 +238,35 @@ pub struct Breakdown {
     pub body_bytes: u64,
 }
 
+to_json!(Breakdown {
+    value,
+    count,
+    error_count,
+    server_error_count,
+    body_bytes
+});
+
 /// A referring site, which is the host of its pages' addresses.
-#[derive(Serialize)]
 pub struct Site {
-    #[serde(flatten)]
     pub total: Breakdown,
     /// Distinct referrers on the site.
     pub pages: usize,
 }
 
+to_json!(snake_case Site { pages } flat { total });
+
 const BREAKDOWN_LIMIT: usize = 100;
 
-#[derive(Serialize)]
 pub struct StatusCount {
     pub status: u16,
     pub count: u64,
 }
 
+to_json!(snake_case StatusCount { status, count });
+
 /// A single request, as logged.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Request {
     /// Orders the list: the time or the duration.
-    #[serde(skip)]
     pub(crate) rank: u64,
     pub t: i64,
     pub method: String,
@@ -216,8 +280,10 @@ pub struct Request {
     pub agent: String,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+to_json!(Request {
+    t, method, path, status, body_bytes, request_ms, upstream_ms, client, referrer, agent,
+} skipped { rank });
+
 pub struct Report {
     pub summary: Summary,
     pub endpoints: Vec<Endpoint>,
@@ -247,33 +313,31 @@ pub struct Report {
     pub diagnostics: Diagnostics,
 }
 
-/// Hashes a histogram bucket key with one 64-bit multiply. The default hasher's
-/// 128-bit folded multiply is a `__multi3` call on Wasm.
-#[derive(Default)]
-pub(crate) struct KeyHasher(u64);
-
-impl Hasher for KeyHasher {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
-            self.write_u8(byte);
-        }
-    }
-    fn write_u8(&mut self, value: u8) {
-        self.write_u16(u16::from(value));
-    }
-    fn write_u16(&mut self, value: u16) {
-        // The multiply moves key bits into the top byte hashbrown uses for matching.
-        self.0 = (self.0 ^ u64::from(value)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    }
-    fn write_i16(&mut self, value: i16) {
-        self.write_u16(value as u16);
-    }
-}
-
-type KeyMap = HashMap<i16, u64, BuildHasherDefault<KeyHasher>>;
+to_json!(Report {
+    summary,
+    endpoints,
+    endpoint_count,
+    errors,
+    error_group_counts,
+    fine_minutes,
+    fine_stats,
+    hourly_stats,
+    daily_stats,
+    clients,
+    referrers,
+    sites,
+    user_agents,
+    client_count,
+    referrer_count,
+    site_count,
+    user_agent_count,
+    status_counts,
+    family_counts,
+    requests,
+    dates,
+    methods,
+    diagnostics,
+});
 
 /// Most endpoint groups have only one observed bucket; they allocate no hash map.
 /// Busy histograms switch to a dense key range, which every row of the summary and
@@ -283,7 +347,7 @@ pub(crate) enum Histogram {
     #[default]
     Empty,
     Single(i16, u64),
-    Multiple(KeyMap),
+    Multiple(HashMap<i16, u64>),
     Dense(Box<Dense>),
 }
 
@@ -302,12 +366,12 @@ pub(crate) struct Dense {
     counts: Vec<u64>,
     populated: usize,
     /// Keys the range cannot cover within its budget (for example exact zeros).
-    rest: KeyMap,
+    rest: HashMap<i16, u64>,
 }
 
 impl Dense {
     /// Covers every key but the exact-zero bucket, if that range is dense enough.
-    fn from_map(map: &mut KeyMap) -> Option<Self> {
+    fn from_map(map: &mut HashMap<i16, u64>) -> Option<Self> {
         let keys = map.keys().copied().filter(|&key| key != ZERO_KEY);
         let low = i32::from(keys.clone().min()?);
         let high = i32::from(keys.max()?);
@@ -318,7 +382,7 @@ impl Dense {
             low,
             counts: vec![0; (high - low + 1) as usize],
             populated: 0,
-            rest: KeyMap::default(),
+            rest: HashMap::default(),
         };
         for (key, count) in map.drain() {
             dense.add(key, count);
@@ -364,7 +428,7 @@ impl Histogram {
             Self::Empty => *self = Self::Single(key, count),
             Self::Single(old_key, old_count) if *old_key == key => *old_count += count,
             Self::Single(old_key, old_count) => {
-                let mut map = KeyMap::with_capacity_and_hasher(2, Default::default());
+                let mut map = HashMap::with_capacity_and_hasher(2, Default::default());
                 map.insert(*old_key, *old_count);
                 map.insert(key, count);
                 *self = Self::Multiple(map);
@@ -1105,7 +1169,7 @@ impl Engine {
             SLOTS_PER_HOUR
         };
         let mut time_keys: Vec<u32> = Vec::new();
-        let mut time_ids: HashMap<u32, u32> = HashMap::new();
+        let mut time_ids: HashMap<u32, u32> = HashMap::default();
         let time_groups = self
             .times
             .iter()
@@ -1168,7 +1232,7 @@ impl Engine {
             }
         }
         let errors = self.error_map(totals.errors, groups, &mut endpoints);
-        let mut any_status = HashMap::new();
+        let mut any_status = HashMap::default();
         for (id, count) in totals.any_status.into_iter().enumerate() {
             if count > 0 {
                 let endpoint = hash_bytes(groups.text(id as u32).as_bytes());
@@ -1222,7 +1286,7 @@ impl Engine {
                 .clients
                 .push(hash_bytes(client.as_bytes()));
         }
-        let mut map: HashMap<_, ErrorAcc> = HashMap::new();
+        let mut map: HashMap<_, ErrorAcc> = HashMap::default();
         for (status, group, acc) in accs {
             let endpoint = endpoints.id(groups.text(group).as_bytes());
             map.entry((status, endpoint)).or_default().merge(acc);
@@ -1338,11 +1402,12 @@ impl Partial {
             let fine = if step > 0 {
                 coarser(&self.times, step)
             } else {
-                HashMap::new()
+                HashMap::default()
             };
             (step, fine, coarser(&self.times, SLOTS_PER_HOUR))
         } else {
-            (0, HashMap::new(), self.times)
+            // A shard with only a few of the days still kept them in slots.
+            (0, HashMap::default(), coarser(&self.times, SLOTS_PER_HOUR))
         };
         let daily = coarser(&hourly, SLOTS_PER_DAY);
         let (sites, site_count) = sites(&self.referrers, &filters.source_sort);
@@ -1522,7 +1587,7 @@ fn fine_step(times: &HashMap<u32, Metrics>) -> Option<u32> {
 
 /// Merges time keys into steps of `width` slots.
 fn coarser(times: &HashMap<u32, Metrics>, width: u32) -> HashMap<u32, Metrics> {
-    let mut out: HashMap<u32, Metrics> = HashMap::new();
+    let mut out: HashMap<u32, Metrics> = HashMap::default();
     for (key, metrics) in times {
         out.entry(key / width * width)
             .or_default()
@@ -1578,7 +1643,7 @@ fn breakdown<'a>(
 
 /// The highest ranked sites, and how many there are.
 fn sites(referrers: &Table<Counts>, sort: &str) -> (Vec<Site>, usize) {
-    let mut totals: HashMap<&str, (Counts, usize)> = HashMap::new();
+    let mut totals: HashMap<&str, (Counts, usize)> = HashMap::default();
     for (referrer, counts) in referrers.iter() {
         let (total, pages) = totals.entry(site(referrer)).or_default();
         total.add_counts(counts);

@@ -1,4 +1,4 @@
-import init, { RarSegmentDecoder } from "../wasm/pkg_rar/rar_core.js";
+import { rarCore, type RarSegmentDecoder } from "../wasm/rarCore";
 
 /** Whole blocks of one RAR5 member, then padding; `id` numbers the segment. */
 export type RarSegmentJob = { id: number; buffer: ArrayBuffer; length: number; version: number };
@@ -21,8 +21,9 @@ let memory: WebAssembly.Memory;
 // Decodes segments into tapes for `rarSegments.ts`, which applies them in order.
 self.onmessage = async ({ data }) => {
   if ("module" in data) {
-    memory = (await init({ module_or_path: data.module })).memory;
-    decoder = new RarSegmentDecoder();
+    const rar = await rarCore.open(data.module);
+    memory = rar.memory;
+    decoder = new rar.RarSegmentDecoder();
     self.postMessage({ ready: true });
     return;
   }

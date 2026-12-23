@@ -1,0 +1,6 @@
+[package]
+name = "js-core"
+version = "0.1.0"
+edition = "2024"
+description = "Calls between the Wasm cores and JavaScript"
+license = "MIT"

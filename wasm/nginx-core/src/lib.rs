@@ -10,8 +10,7 @@ mod wire;
 pub use aggregate::{Filters, Partial, Report, merge_partials};
 pub use parse::is_access_line;
 
-use hashbrown::HashMap;
-use simd_core::{index_bytes, same_bytes};
+use simd_core::{HashMap, find_byte, hash_bytes, index_bytes, same_bytes};
 use std::borrow::Cow;
 
 /// Raw-byte values in one arena. Values are canonicalized to UTF-8 text only when
@@ -84,49 +83,6 @@ impl Intern {
         }
         self.slots = slots;
     }
-}
-
-/// Four lanes of xor and multiply take 32 bytes at a time, and the last read overlaps the one
-/// before instead of handling a remainder. Wasm has no 64x64->128-bit multiply, which the
-/// folded-multiply hashes (rapidhash, foldhash) need.
-fn hash_bytes(bytes: &[u8]) -> u64 {
-    const K: u64 = 0x9E37_79B9_7F4A_7C15;
-    fn words<const N: usize>(bytes: &[u8; N]) -> impl Iterator<Item = u64> {
-        bytes
-            .as_chunks()
-            .0
-            .iter()
-            .map(|&word| u64::from_le_bytes(word))
-    }
-    let mut lanes = [bytes.len() as u64, K, !K, K.rotate_left(32)];
-    let mut mix = |lane: usize, word: u64| {
-        lanes[lane] = (lanes[lane] ^ word).wrapping_mul(K).rotate_left(31);
-    };
-    if let Some(end) = bytes.last_chunk::<32>() {
-        for part in bytes.as_chunks::<32>().0 {
-            words(part)
-                .enumerate()
-                .for_each(|(lane, word)| mix(lane, word));
-        }
-        words(end)
-            .enumerate()
-            .for_each(|(lane, word)| mix(lane, word));
-    } else if let (Some(start), Some(end)) = (bytes.first_chunk::<16>(), bytes.last_chunk::<16>()) {
-        let all = words(start).chain(words(end));
-        all.enumerate().for_each(|(lane, word)| mix(lane, word));
-    } else if let (Some(&start), Some(&end)) = (bytes.first_chunk::<8>(), bytes.last_chunk::<8>()) {
-        mix(0, u64::from_le_bytes(start));
-        mix(1, u64::from_le_bytes(end));
-    } else {
-        let word = bytes
-            .iter()
-            .fold(0, |word, &byte| word << 8 | u64::from(byte));
-        mix(0, word);
-    }
-    let [a, b, c, d] = lanes;
-    let hash = (a ^ b.rotate_left(17)).wrapping_mul(K) ^ (c ^ d.rotate_left(17)).rotate_left(29);
-    let hash = (hash ^ hash >> 32).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
-    hash ^ hash >> 32
 }
 
 /// The 32 hash bits an intern slot keeps.
@@ -305,7 +261,7 @@ impl Engine {
     pub fn feed_slice(&mut self, bytes: &[u8]) {
         let mut start = 0;
         if !self.carry.is_empty() {
-            if let Some(end) = memchr::memchr(b'\n', bytes) {
+            if let Some(end) = find_byte(bytes, b'\n') {
                 let mut line = std::mem::take(&mut self.carry);
                 line.extend_from_slice(&bytes[..end]);
                 self.accept_line(&line);

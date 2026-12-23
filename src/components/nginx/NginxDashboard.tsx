@@ -1,6 +1,5 @@
 import { For, lazy, Loading, Match, Show, Switch } from "solid-js";
-import AlertTriangle from "@lucide/solid/icons/triangle-exclamation-point";
-import ChevronDown from "@lucide/solid/icons/chevron-down";
+import { AlertTriangle, ChevronDown } from "../ui/icons";
 import type { NginxResult } from "../../nginx/types";
 import { nginxState } from "../../store/nginxStore";
 import { cn } from "../../utils/cn";

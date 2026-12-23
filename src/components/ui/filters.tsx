@@ -1,8 +1,7 @@
 /** The pieces the MongoDB and Nginx filter bars are built from. */
 import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import RotateCcw from "@lucide/solid/icons/rotate-ccw";
-import X from "@lucide/solid/icons/x";
+import { RotateCcw, X } from "./icons";
 import type { AppMode } from "../../store/appModeStore";
 import { ariaBool } from "../../utils/aria";
 import { cn } from "../../utils/cn";

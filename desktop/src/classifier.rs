@@ -1,5 +1,4 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LogCategory {
     Pm2,
     Mongo,
@@ -9,6 +8,12 @@ pub enum LogCategory {
     Archive,
     Skip,
     Unknown,
+}
+
+impl json_core::ToJson for LogCategory {
+    fn write(&self, json: &mut json_core::Json) {
+        format!("{self:?}").to_ascii_lowercase().write(json);
+    }
 }
 
 pub fn classify_name(name: &str) -> LogCategory {

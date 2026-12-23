@@ -1,11 +1,6 @@
 import { archiveSuffix, isArchiveName } from "../utils/archiveFormats";
-import { compileZipCoreModule } from "../wasm/loadZipCore";
-import init, {
-  classify_log_name_or_content,
-  crc32,
-  extract_archive_stream,
-  inspect_tar_blob,
-} from "../wasm/pkg_zip/zip_core.js";
+import type { ReadCallback } from "../wasm/core";
+import { type ZipCore, zipCore } from "../wasm/zipCore";
 import type { RarHelper } from "./rarSegments";
 import type { ZipWorkerResponse } from "./zipExtractWorker";
 
@@ -64,6 +59,9 @@ declare const self: {
   postMessage: (message: ArchiveWorkerResponse, transfer?: Transferable[]) => void;
 };
 
+/** Set when a message arrives. */
+let zip: ZipCore;
+
 /** Numbers entries in archive order across whole and streamed results. */
 let entrySeq = 0;
 
@@ -87,17 +85,17 @@ function sendEntry(
   id = ++entrySeq,
 ): void {
   if (checksums) {
-    checksums.push([id, storedCrc ?? crc32(data, 0)]);
+    checksums.push([id, storedCrc ?? zip.crc32(data, 0)]);
     return;
   }
-  const checksum = storedCrc ?? (data.length <= SMALL_ENTRY ? crc32(data, 0) : undefined);
+  const checksum = storedCrc ?? (data.length <= SMALL_ENTRY ? zip.crc32(data, 0) : undefined);
   const name = path.replace(/\\/g, "/").split("/").pop() || path;
   // SAFETY: the Rust streaming adapter and parallel 7z decoder allocate standalone output arrays.
   const buffer = data.buffer as ArrayBuffer;
   const suffix = archiveSuffix(data);
   const nested = suffix !== null || isArchiveName(name);
   const cleanName = suffix && !isArchiveName(name) ? name + suffix : name;
-  const sniffed = classify_log_name_or_content(name, data.subarray(0, 4096));
+  const sniffed = zip.classify_log_name_or_content(name, data.subarray(0, 4096));
   self.postMessage(
     {
       type: "ENTRY_RESULT",
@@ -151,7 +149,7 @@ function createEntrySink(stream: boolean, reportProgress: boolean): EntrySink {
     const head = window.subarray(0, filled);
     const nested = archiveSuffix(head) !== null || isArchiveName(name);
     if (!nested) {
-      const sniffed = classify_log_name_or_content(name, head.subarray(0, 4096));
+      const sniffed = zip.classify_log_name_or_content(name, head.subarray(0, 4096));
       self.postMessage({
         type: "STREAM_BEGIN",
         payload: {
@@ -159,7 +157,8 @@ function createEntrySink(stream: boolean, reportProgress: boolean): EntrySink {
           name,
           category: sniffed === "mongo" ? "mongo" : sniffed === "nginx" ? "nginx" : "pm2",
           size,
-          crc32: checksum ?? (filled === size && size <= SMALL_ENTRY ? crc32(head, 0) : undefined),
+          crc32:
+            checksum ?? (filled === size && size <= SMALL_ENTRY ? zip.crc32(head, 0) : undefined),
         },
       });
       return "stream";
@@ -204,7 +203,7 @@ function createEntrySink(stream: boolean, reportProgress: boolean): EntrySink {
       if (mode === "skip") return;
       if (mode === "checksum") {
         // Copied first: the view may be in the memory that this call can grow.
-        checksum = crc32(view.slice(), checksum!);
+        checksum = zip.crc32(view.slice(), checksum!);
         return;
       }
       if (mode === "whole") {
@@ -264,7 +263,7 @@ function createEntrySink(stream: boolean, reportProgress: boolean): EntrySink {
 
 function entryInfo(path: string, size: number, isFile = true): ArchiveEntryInfo {
   const name = path.replace(/\\/g, "/").split("/").pop() || path;
-  const category = classify_log_name_or_content(name, new Uint8Array());
+  const category = zip.classify_log_name_or_content(name, new Uint8Array());
   return {
     name,
     size,
@@ -325,27 +324,20 @@ let warmHelper: RarHelper | undefined;
 
 /** Compiles the decoders and runs the RAR one, so the next archive starts at full speed. */
 async function warmUp(): Promise<void> {
-  const [
-    { compileRarCoreModule },
-    { default: initRar, RarExtractor },
-    { warmUpRar },
-    { startRarHelper },
-  ] = await Promise.all([
-    import("../wasm/loadRarCore"),
-    import("../wasm/pkg_rar/rar_core.js"),
+  const [{ rarCore }, { warmUpRar }, { startRarHelper }, openedZip] = await Promise.all([
+    import("../wasm/rarCore"),
     import("./rarWarmUp"),
     import("./rarSegments"),
-    compileZipCoreModule().then((module) => init({ module_or_path: module })),
+    zipCore.open(),
   ]);
-  const module = await compileRarCoreModule();
+  const module = await rarCore.compile();
   if (uploadArrived) return;
   warmHelper = startRarHelper(module);
-  const rar = await initRar({ module_or_path: module });
+  const rar = await rarCore.open();
   if (uploadArrived) return;
   await warmUpRar(
-    RarExtractor,
-    rar.memory,
-    (bytes) => crc32(bytes, 0),
+    rar,
+    (bytes) => openedZip.crc32(bytes, 0),
     () => uploadArrived,
   );
 }
@@ -362,10 +354,11 @@ self.onmessage = async ({ data }) => {
   onlyIds = pass?.only && new Set(pass.only);
   checksums = pass?.checksums ? [] : undefined;
   try {
-    const [header, wasm] = await Promise.all([
+    const [header, openedZip] = await Promise.all([
       file.slice(0, 512).arrayBuffer(),
-      compileZipCoreModule().then((module) => init({ module_or_path: module })),
+      zipCore.open(),
     ]);
+    zip = openedZip;
     const suffix = archiveSuffix(new Uint8Array(header));
     if (suffix === ".7z" && file.size < 32) throw new Error("Truncated 7z archive header");
     const skipped: string[] = [];
@@ -377,29 +370,24 @@ self.onmessage = async ({ data }) => {
     };
     let totalBytes: number | undefined;
     if (suffix === ".rar" || /\.rar$/i.test(file.name)) {
-      const [{ compileRarCoreModule }, { default: initRar, RarExtractor }, rarSegments] =
-        await Promise.all([
-          import("../wasm/loadRarCore"),
-          import("../wasm/pkg_rar/rar_core.js"),
-          // Only this first decoder gets a helper, as it holds the largest member.
-          !members && decoderWorkers > 1 && file.size >= HELPER_MIN_FILE_BYTES
-            ? import("./rarSegments")
-            : undefined,
-        ]);
-      const module = await compileRarCoreModule();
-      const rar = await initRar({ module_or_path: module });
-      let helper = rarSegments && (warmHelper ?? rarSegments.startRarHelper(module));
+      const [{ rarCore }, rarSegments] = await Promise.all([
+        import("../wasm/rarCore"),
+        // Only this first decoder gets a helper, as it holds the largest member.
+        !members && decoderWorkers > 1 && file.size >= HELPER_MIN_FILE_BYTES
+          ? import("./rarSegments")
+          : undefined,
+      ]);
+      const rar = await rarCore.open();
+      let helper =
+        rarSegments && (warmHelper ?? rarSegments.startRarHelper(await rarCore.compile()));
       if (!rarSegments) warmHelper?.worker.terminate();
       warmHelper = undefined;
       const reader = new FileReaderSync();
-      const extractor = new RarExtractor(
-        file.size,
-        (offset: number, pointer: number, length: number) => {
-          const bytes = reader.readAsArrayBuffer(file.slice(offset, offset + length));
-          if (bytes.byteLength !== length) throw new Error("Truncated RAR input");
-          new Uint8Array(rar.memory.buffer, pointer, length).set(new Uint8Array(bytes));
-        },
-      );
+      const extractor = new rar.RarExtractor(file.size, (offset, target) => {
+        const bytes = reader.readAsArrayBuffer(file.slice(offset, offset + target.length));
+        if (bytes.byteLength !== target.length) throw new Error("Truncated RAR input");
+        target.set(new Uint8Array(bytes));
+      });
       try {
         // SAFETY: Rust serializes validated RAR entry names, sizes and file types.
         const entries = JSON.parse(extractor.manifest()) as RarManifestEntry[];
@@ -446,9 +434,9 @@ self.onmessage = async ({ data }) => {
           // Ids follow the manifest, so entries keep archive order across decoders.
           entrySeq = index;
           sink.begin(entry.name, entry.size, entry.crc32);
-          const write = (pointer: number, length: number) => {
-            sink.write(new Uint8Array(rar.memory.buffer, pointer, length));
-            progressDone += length;
+          const write = (bytes: Uint8Array) => {
+            sink.write(bytes);
+            progressDone += bytes.length;
             const percent = Math.floor((progressDone * 100) / progressTotal);
             if (percent !== lastPercent) {
               lastPercent = percent;
@@ -460,7 +448,16 @@ self.onmessage = async ({ data }) => {
           };
           const range = helper ? extractor.split_range(index) : [];
           if (rarSegments && helper && range.length > 0 && entry.size >= SEGMENTS_MIN_BYTES) {
-            await rarSegments.decodeRarSegments(file, extractor, helper, index, range, write);
+            const padding = rar.rar_segment_padding();
+            await rarSegments.decodeRarSegments(
+              file,
+              extractor,
+              helper,
+              index,
+              range,
+              padding,
+              write,
+            );
           } else extractor.extract(index, write);
           totalBytes += entry.size;
           sink.end();
@@ -474,6 +471,7 @@ self.onmessage = async ({ data }) => {
       const { extractSevenZip } = await import("./sevenZipExtractor");
       totalBytes = await extractSevenZip(
         file,
+        zip,
         sendEntry,
         (path) => skipped.push(path),
         (path) => entryInfo(path, 1).category === "skip",
@@ -485,7 +483,7 @@ self.onmessage = async ({ data }) => {
       const { extractXzTar } = await import("./xzExtractor");
       totalBytes = await extractXzTar(
         file,
-        wasm.memory,
+        zip,
         sendEntry,
         (path) => skipped.push(path),
         decoderWorkers,
@@ -493,14 +491,14 @@ self.onmessage = async ({ data }) => {
     }
     if (totalBytes === undefined) {
       const reader = new FileReaderSync();
-      const read = (offset: number, pointer: number, length: number) => {
-        const bytes = reader.readAsArrayBuffer(file.slice(offset, offset + length));
-        if (bytes.byteLength !== length) throw new Error("Truncated archive input");
-        new Uint8Array(wasm.memory.buffer, pointer, length).set(new Uint8Array(bytes));
+      const read: ReadCallback = (offset, target) => {
+        const bytes = reader.readAsArrayBuffer(file.slice(offset, offset + target.length));
+        if (bytes.byteLength !== target.length) throw new Error("Truncated archive input");
+        target.set(new Uint8Array(bytes));
       };
       if (suffix === ".tar" || (suffix === null && /\.tar$/i.test(file.name))) {
         // SAFETY: Rust's TAR reader validates metadata, entry offsets and input bounds.
-        const entries = JSON.parse(inspect_tar_blob(file.size, read)) as TarEntry[];
+        const entries = JSON.parse(zip.inspect_tar_blob(file.size, read)) as TarEntry[];
         onManifest(entries);
         totalBytes = 0;
         let next = 0;
@@ -531,23 +529,22 @@ self.onmessage = async ({ data }) => {
         const { extractBzipTar } = await import("./bzipExtractor");
         totalBytes = await extractBzipTar(
           file,
-          wasm.memory,
+          zip,
           sendEntry,
           (path) => skipped.push(path),
           decoderWorkers,
         );
       } else {
         const sink = createEntrySink(stream, true);
-        totalBytes = extract_archive_stream(
+        totalBytes = zip.extract_archive_stream(
           file.size,
           suffix?.slice(1) ?? (/\.rar$/i.test(file.name) ? "rar" : "tar"),
           read,
-          (path: string, size: number) => sink.begin(path, size),
-          (pointer: number, length: number) =>
-            sink.write(new Uint8Array(wasm.memory.buffer, pointer, length)),
+          (path, size) => sink.begin(path, size),
+          (bytes) => sink.write(bytes),
           () => sink.end(),
-          (path: string) => skipped.push(path),
-          (json: string) => {
+          (path) => skipped.push(path),
+          (json) => {
             // SAFETY: Rust serializes validated archive entries using this exact structure.
             onManifest(JSON.parse(json) as ManifestEntry[]);
           },
@@ -567,13 +564,6 @@ self.onmessage = async ({ data }) => {
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    self.postMessage({
-      type: "ERROR",
-      payload: {
-        message: message.includes("AES256_SHA256")
-          ? "Password-protected archives are not supported"
-          : message,
-      },
-    });
+    self.postMessage({ type: "ERROR", payload: { message } });
   }
 };

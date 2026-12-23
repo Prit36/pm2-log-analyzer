@@ -3,8 +3,7 @@
 
 use super::{Interner, Row, ShapeEntry};
 use crate::parse::flag;
-use hashbrown::{HashMap, HashSet};
-use rapidhash::v3::rapidhash_v3;
+use simd_core::{HashMap, HashSet, hash_bytes};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::sync::{Arc, Mutex};
@@ -59,7 +58,7 @@ impl Records {
         let key = |row: &Row| {
             let (namespace, shape) = shape_key(row, shapes);
             let namespace = namespaces.name(namespace);
-            (rapidhash_v3(namespace.as_bytes()), shape)
+            (hash_bytes(namespace.as_bytes()), shape)
         };
         let mut found = self.0.lock().unwrap();
         for line in &*pending {
@@ -172,8 +171,8 @@ impl Samples {
         let pending = self.pending.iter().map(|line| line.row);
         let mut order: Vec<u32> = self.lines.keys().copied().chain(pending).collect();
         order.sort_unstable_by_key(|&index| (Reverse(duration(index)), index));
-        let mut led = HashSet::new();
-        let mut keep = HashSet::new();
+        let mut led: HashSet<_> = HashSet::default();
+        let mut keep: HashSet<_> = HashSet::default();
         for (rank, &index) in order.iter().enumerate() {
             let row = &rows[index as usize];
             if led.insert(shape_key(row, shapes)) || rank < SLOWEST {

@@ -68,15 +68,23 @@ pub(super) struct IssueTotals {
 
 impl IssueTotals {
     pub fn add(&mut self, row: &Row, issues: u8) {
-        let count = |total: &mut (u32, u64)| {
-            total.0 += 1;
-            total.1 += u64::from(row.duration_ms);
-        };
-        count(&mut self.all);
+        self.all.0 += 1;
+        self.all.1 += u64::from(row.duration_ms);
         for (index, total) in self.each.iter_mut().enumerate() {
-            if issues & (1 << index) != 0 {
-                count(total);
-            }
+            let found = u32::from(issues >> index & 1);
+            total.0 += found;
+            total.1 += u64::from(found * row.duration_ms);
+        }
+    }
+
+    pub fn merge(&mut self, other: &Self) {
+        let others = std::iter::once(&other.all).chain(&other.each);
+        for (total, more) in std::iter::once(&mut self.all)
+            .chain(&mut self.each)
+            .zip(others)
+        {
+            total.0 += more.0;
+            total.1 += more.1;
         }
     }
 }

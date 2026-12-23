@@ -2,7 +2,7 @@
 //! mostly markup seen one row or one cell earlier, so the row writer names the positions to
 //! match against, and only cell text is searched for repeats.
 
-use crate::crc;
+use simd_core::crc32;
 
 const MAX_DISTANCE: u32 = 32 * 1024;
 const MAX_LENGTH: usize = 258;
@@ -123,20 +123,10 @@ impl Deflater {
         self.len += len;
     }
 
-    /// Appends up to 32 bytes.
+    /// Appends what `fill` puts at the start of the bytes it gets, up to the length it returns.
     #[inline(always)]
-    pub fn extend_short(&mut self, bytes: &[u8]) {
-        let out = &mut self.data[self.len..][..32];
-        // Two overlapping copies cover every length from one block to two.
-        if !copy_ends::<16>(out, bytes)
-            && !copy_ends::<8>(out, bytes)
-            && !copy_ends::<4>(out, bytes)
-        {
-            for (to, &byte) in out.iter_mut().zip(bytes) {
-                *to = byte;
-            }
-        }
-        self.len += bytes.len();
+    pub fn write<const N: usize>(&mut self, fill: impl FnOnce(&mut [u8; N]) -> usize) {
+        self.len += fill(self.data[self.len..].first_chunk_mut().unwrap());
     }
 
     /// Whether a match that starts at the next byte could copy from `from`.
@@ -261,7 +251,7 @@ impl Deflater {
         self.add_literals(self.position());
         self.coded = self.position();
         let block = &self.data[self.block..self.len];
-        self.crc = crc::update(self.crc, block);
+        self.crc = crc32(block, self.crc);
         self.size = self.size.wrapping_add(block.len() as u32);
 
         let tokens = &self.tokens[..self.token_count];
@@ -474,16 +464,6 @@ fn length_histogram(symbols: &[(u32, usize)], max_bits: usize) -> [usize; 16] {
         used -= 1;
     }
     per_length
-}
-
-#[inline(always)]
-fn copy_ends<const N: usize>(out: &mut [u8], bytes: &[u8]) -> bool {
-    let (Some(first), Some(last)) = (bytes.first_chunk::<N>(), bytes.last_chunk::<N>()) else {
-        return false;
-    };
-    *out.first_chunk_mut().unwrap() = *first;
-    *out[bytes.len() - N..].first_chunk_mut().unwrap() = *last;
-    true
 }
 
 /// The token of each match length.

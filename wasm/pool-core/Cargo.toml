@@ -1,0 +1,8 @@
+[package]
+name = "pool-core"
+version = "0.1.0"
+edition = "2024"
+description = "Threads for parallel work that may contain more parallel work"
+
+[lib]
+path = "src/lib.rs"

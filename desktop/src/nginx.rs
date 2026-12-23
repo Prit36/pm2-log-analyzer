@@ -1,4 +1,5 @@
 use super::*;
+use json_core::to_json;
 use std::sync::atomic::AtomicBool;
 
 #[derive(Default)]
@@ -8,13 +9,15 @@ pub struct NginxState {
     pub logs: Vec<Arc<LogContent>>,
 }
 
-#[derive(serde::Serialize, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub struct ParseResult {
     pub payload: Option<PayloadRef>,
     pub parse_wall_ms: u64,
     pub hit_count: usize,
     pub shard_count: usize,
 }
+
+to_json!(snake_case ParseResult { payload, parse_wall_ms, hit_count, shard_count });
 
 pub(super) struct Ingest<'a> {
     pub options: &'a nginx_core::Filters,
@@ -84,21 +87,14 @@ impl<'a> Ingest<'a> {
         if !self.current() {
             return Err("Nginx import cancelled".into());
         }
-        let mut partials: Vec<_> = incoming
-            .par_iter_mut()
-            .map(|engine| engine.aggregate(self.options))
-            .collect();
-        if !self.replace {
-            partials.extend(
-                state
-                    .shards
-                    .par_iter_mut()
-                    .map(|engine| engine.aggregate(self.options))
-                    .collect::<Vec<_>>(),
-            );
-        }
-        let json = serde_json::to_string(&nginx_core::merge_partials(partials, self.options))
-            .map_err(|error| error.to_string())?;
+        let retained: &mut [_] = if self.replace {
+            &mut []
+        } else {
+            &mut state.shards
+        };
+        let engines: Vec<_> = incoming.iter_mut().chain(retained).collect();
+        let partials = pool_core::map(engines, |engine| engine.aggregate(self.options));
+        let json = json_core::to_string(&nginx_core::merge_partials(partials, self.options));
         if !self.current() {
             return Err("Nginx import cancelled".into());
         }
@@ -134,49 +130,31 @@ impl<'a> Ingest<'a> {
     }
 }
 
-/// Align complete lines once, including lines longer than the normal lookahead.
-pub(super) fn parse_slice(
-    data: &[u8],
+/// Parse a log on all threads.
+pub(super) fn parse_log(
+    log: LogBytes,
     progress: &SharedProgress<'_>,
     cpus: usize,
 ) -> Vec<nginx_core::Engine> {
     if progress.nginx.is_some_and(|context| !context.prepare()) {
         return Vec::new();
     }
-    let plan = pm2_shard_plan(data.len(), cpus.min(16));
-    let mut boundaries = Vec::with_capacity(plan.len() + 1);
-    boundaries.push(0);
-    for &(start, _) in plan.iter().skip(1) {
-        let end = if data[start - 1] == b'\n' {
-            start
-        } else {
-            data[start..]
-                .iter()
-                .position(|byte| *byte == b'\n')
-                .map_or(data.len(), |offset| start + offset + 1)
-        };
-        if boundaries.last() != Some(&end) {
-            boundaries.push(end);
-        }
-    }
-    if boundaries.last() != Some(&data.len()) {
-        boundaries.push(data.len());
-    }
-    boundaries
-        .par_windows(2)
-        .filter_map(|range| {
-            let mut engine = nginx_core::Engine::new();
-            for bytes in data[range[0]..range[1]].chunks(16 * 1024 * 1024) {
-                if progress.nginx.is_some_and(|context| !context.current()) {
-                    return None;
+    let ranges = log.line_ranges(pm2_shard_plan(log.len(), cpus.min(16)));
+    let engines = pool_core::map(ranges, |range| {
+        let mut engine = nginx_core::Engine::new();
+        let cancelled = || progress.nginx.is_some_and(|context| !context.current());
+        log.read(range, |bytes| {
+            for bytes in bytes.chunks(16 * 1024 * 1024) {
+                if !cancelled() {
+                    engine.feed_slice(bytes);
+                    progress.add(bytes.len() as u64);
                 }
-                engine.feed_slice(bytes);
-                progress.add(bytes.len() as u64);
             }
-            engine.end_source();
-            Some(engine)
-        })
-        .collect()
+        });
+        engine.end_source();
+        (!cancelled()).then_some(engine)
+    });
+    engines.into_iter().flatten().collect()
 }
 
 pub fn reaggregate_nginx(
@@ -189,13 +167,8 @@ pub fn reaggregate_nginx(
     if nginx.shards.is_empty() {
         return Err("Nginx engine is not initialized".into());
     }
-    let partials = nginx
-        .shards
-        .par_iter_mut()
-        .map(|engine| engine.aggregate(&options))
-        .collect();
-    let json = serde_json::to_string(&nginx_core::merge_partials(partials, &options))
-        .map_err(|error| error.to_string())?;
+    let partials = pool_core::map(nginx.shards.iter_mut(), |engine| engine.aggregate(&options));
+    let json = json_core::to_string(&nginx_core::merge_partials(partials, &options));
     Ok(Pm2ReaggResult {
         payload: publish_payload(json),
         reagg_wall_ms: started.elapsed().as_millis() as u64,
@@ -219,7 +192,7 @@ pub fn ingest_nginx_text(
     let context = Ingest::new(&options, state, generation, true);
     let mut progress = SharedProgress::new(Some(&app), text.len() as u64);
     progress.nginx = Some(&context);
-    let shards = parse_slice(text.as_bytes(), &progress, available_parallelism());
+    let shards = parse_log(text.as_bytes().into(), &progress, pool_core::threads());
     context
         .finish(shards, Vec::new(), started)?
         .ok_or_else(|| "No Nginx log text provided".into())

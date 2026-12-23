@@ -18,12 +18,7 @@ use super::lz::block_reader::{BitCursor, cursor_read_bits, cursor_refill};
 use super::lz::huffman::HuffmanTable;
 use super::lz::window::Window;
 use crate::error::{RarError, RarResult};
-use ppmd_turbo::{
-    ErrorKind as PpmErrorKind, Params as PpmParams, RarPpmd, RarStatus, Symbol as PpmSymbol,
-};
-
-/// Coder initialization bytes at the start of a PPMd block.
-const PPM_INIT_BYTES: usize = 4;
+use archive_core::{RarPpmd, Stop};
 
 /// The input for one [`RarPpmd`] step: the reader's own buffered bytes from
 /// the cursor, lent in place ([`BitRead::byte_span`]), and whether they run
@@ -41,7 +36,7 @@ const PPM_INIT_BYTES: usize = 4;
 /// fills out whole bytes.
 #[inline]
 fn ppm_input<'r, R: BitRead>(reader: &'r mut R, ppm: &RarPpmd) -> RarResult<(&'r [u8], bool)> {
-    match reader.byte_span(ppm.max_input_per_symbol() + PPM_INIT_BYTES)? {
+    match reader.byte_span(ppm.wanted_input())? {
         Some(span) => Ok(span),
         None => Err(RarError::CorruptArchive {
             detail: "RAR4: PPMd data is not byte-aligned".into(),
@@ -50,97 +45,23 @@ fn ppm_input<'r, R: BitRead>(reader: &'r mut R, ppm: &RarPpmd) -> RarResult<(&'r
 }
 
 /// Reads one model symbol, as `SafePPMDecodeChar` does for the command
-/// bytes after an escape. `Ok(None)` is unrar's `-1`: the model's end
-/// marker, which the caller answers with CleanUp. `symbols` counts the
-/// symbols decoded since the block started, as the decoder does.
-fn ppm_symbol<R: BitRead>(
-    ppm: &mut RarPpmd,
-    symbols: &mut u64,
-    reader: &mut R,
-    output_size: u64,
-) -> RarResult<Option<u8>> {
+/// bytes after an escape. `None` is unrar's `-1`: the model's end marker or
+/// a corrupt symbol, after which there is no model any more.
+fn ppm_symbol<R: BitRead>(ppm: &mut RarPpmd, reader: &mut R) -> RarResult<Option<u8>> {
     loop {
         let (input, input_is_last) = ppm_input(reader, ppm)?;
-        let offered = input.len();
-        match ppm.next_symbol(input, input_is_last) {
-            Ok((consumed, symbol)) => {
-                reader.consume_byte_span(consumed);
-                match symbol {
-                    PpmSymbol::Byte(byte) => {
-                        *symbols += 1;
-                        return Ok(Some(byte));
-                    }
-                    PpmSymbol::ModelEnd => return Ok(None),
-                    // Only the block's init bytes went; go again with the
-                    // symbol's worth `ppm_input` offers after them.
-                    PpmSymbol::NeedInput if consumed != 0 => {}
-                    PpmSymbol::NeedInput => {
-                        return Err(RarError::CorruptArchive {
-                            detail: format!(
-                                "RAR4: PPMd decode stalled at output offset {output_size}"
-                            ),
-                        });
-                    }
-                }
-            }
-            Err(err) => {
-                ppm_fault(ppm, err, output_size)?;
-                reader.consume_byte_span(offered);
-                return Ok(None);
-            }
+        let mut symbol = [0];
+        let (consumed, produced, stop) = ppm.run(input, !input_is_last, &mut symbol, None);
+        reader.consume_byte_span(consumed);
+        if produced != 0 {
+            return Ok(Some(symbol[0]));
+        }
+        // `ppm_input` offers more than a symbol takes, so there is either a
+        // symbol or the end.
+        if stop == Stop::End || consumed == 0 {
+            return Ok(None);
         }
     }
-}
-
-/// Sorts a [`RarPpmd`] error for `Unpack29`.
-///
-/// `Ok(())` is unrar's `-1` from `DecodeChar`: the model's end marker met on
-/// the zeros the coder reads past the last input, which the decoder reports
-/// as truncation while the padding is within its allowance. The coder then
-/// took the whole input it was offered.
-///
-/// Past the allowance it is the error a stream running on into invented
-/// zeros has always raised; see [`PPM_MAX_ZERO_BYTES_PAST_EOF`]. Everything
-/// else is [`ppm_error`].
-#[cold]
-fn ppm_fault(ppm: &RarPpmd, err: ppmd_turbo::Error, output_size: u64) -> RarResult<()> {
-    if !matches!(err.kind, PpmErrorKind::Truncated) {
-        return Err(ppm_error(err));
-    }
-    let padding = ppm.padding_used();
-    if padding <= PPM_MAX_ZERO_BYTES_PAST_EOF {
-        return Ok(());
-    }
-    Err(RarError::CorruptArchive {
-        detail: format!(
-            "RAR4 PPMd stream ran {padding} bytes past the end of the packed data \
-             at output offset {output_size}"
-        ),
-    })
-}
-
-/// A PPMd model refused for its memory is a resource limit; any other model
-/// or coder fault is a corrupt archive. Converted here rather than through
-/// `From`, so `ppmd-turbo` stays out of the public API.
-#[cold]
-fn ppm_error(err: ppmd_turbo::Error) -> RarError {
-    match err.kind {
-        PpmErrorKind::MemoryLimit { .. } | PpmErrorKind::AllocationFailed { .. } => {
-            RarError::ResourceLimit {
-                detail: format!("RAR4: {err}"),
-            }
-        }
-        _ => RarError::CorruptArchive {
-            detail: format!("RAR4: {err}"),
-        },
-    }
-}
-
-/// A PPMd decoder with RAR's padding allowance.
-fn new_ppm() -> RarPpmd {
-    let mut ppm = RarPpmd::new();
-    ppm.set_padding_allowance(PPM_MAX_ZERO_BYTES_PAST_EOF);
-    ppm
 }
 
 /// RAR4 Huffman table sizes.
@@ -187,18 +108,6 @@ const MAX3_INC_LZ_MATCH: usize = 0x104;
 
 /// Maximum number of bytes to accumulate before flushing decoded output.
 const UNPACK_MAX_WRITE: usize = 0x400000;
-
-/// Zero bytes the PPMd range decoder may be fed past the end of the input
-/// before the member is called corrupt.
-///
-/// The range decoder is fed zeros past the end of its input (the range-coder
-/// convention), which keeps the decoder producing plausible symbols forever;
-/// unrar tolerates a single such byte at the tail of a well-formed member.
-/// The allowance here is deliberately far above that — the range coder carries
-/// four bytes of lookahead and normalization can pull a few more while the
-/// last real symbols drain — because the point is only to make an endless
-/// stream of invented input terminate, not to police the tail byte-exactly.
-const PPM_MAX_ZERO_BYTES_PAST_EOF: u32 = 64;
 
 /// Consecutive `esc,3` (VM code) escapes that may pass without the PPMd loop
 /// emitting a single output byte.
@@ -750,9 +659,6 @@ pub struct Rar4LzDecoder {
     /// declared (0 without a model). A model continued across a member
     /// boundary is checked against the limit in force for the new member.
     ppm_arena_declared: u64,
-    /// Symbols decoded since the PPMd block started, counted as `ppm` counts
-    /// them for its error positions.
-    ppm_block_symbols: u64,
     /// PPMd escape character (default 2).
     ppm_esc_char: u8,
     /// Whether the RAR3 Huffman tables have been read.
@@ -842,10 +748,9 @@ impl Rar4LzDecoder {
             low_dist_rep_count: 0,
             prev_low_dist: 0,
             block_type: BlockType::Lz,
-            ppm: new_ppm(),
+            ppm: RarPpmd::default(),
             ppm_arena_limit: crate::limits::RAR_PPMD_MAX_ARENA_SIZE,
             ppm_arena_declared: 0,
-            ppm_block_symbols: 0,
             ppm_esc_char: 2,
             tables_read: false,
             vm_filters: Vec::new(),
@@ -1061,7 +966,7 @@ impl Rar4LzDecoder {
             return None;
         }
 
-        match (code.len(), crc32fast::hash(code)) {
+        match (code.len(), simd_core::crc32(code, 0)) {
             (53, 0xAD57_6887) => Some(Rar4StandardFilter::E8),
             (57, 0x3CD7_E57E) => Some(Rar4StandardFilter::E8E9),
             (120, 0x3769_893F) => Some(Rar4StandardFilter::Itanium),
@@ -2488,26 +2393,24 @@ impl Rar4LzDecoder {
             let mem_mb = max_mb + 1;
             let arena = (mem_mb as u64) << 20;
             if arena > self.ppm_arena_limit {
-                // Checked before `start_block`, which is where the arena is
-                // allocated. Drop the model, as a failed restart poisons
-                // `RarPpmd`, so that no later block continues it.
+                // Checked before `start`, which is where the arena is
+                // allocated. Drop the model, so that no later block continues it.
                 return Err(self.reject_ppm_arena("block declares", arena));
             }
             self.ppm_arena_declared = arena;
-            Some(PpmParams::rar(order as u32, mem_mb as u32).map_err(ppm_error)?)
+            Some((order as u32, arena as u32))
         } else {
             None
         };
-        self.ppm_block_symbols = 0;
-        self.ppm.start_block(params).map_err(ppm_error)?;
-
-        Ok(())
+        self.ppm.start(params).map_err(|_| RarError::ResourceLimit {
+            detail: "RAR4: not enough memory for the PPMd model".into(),
+        })
     }
 
     /// Drop the PPMd model, so that no later block continues it, and build
     /// the limit error for a `arena`-byte model arena.
     fn reject_ppm_arena(&mut self, what: &str, arena: u64) -> RarError {
-        self.ppm.forget();
+        self.ppm.drop_model();
         self.ppm_arena_declared = 0;
         self.ppm_resume = false;
         RarError::ResourceLimit {
@@ -2610,39 +2513,18 @@ impl Rar4LzDecoder {
             }
 
             let (input, input_is_last) = ppm_input(reader, ppm)?;
-            let offered = input.len();
-            let step = match ppm.decode(input, input_is_last, &mut literals[..room], esc) {
-                Ok(step) => step,
-                Err(err) => {
-                    ppm_fault(ppm, err, output_size)?;
-                    // The end marker on the zeros past the last input: the
-                    // coder took all of it, and the literals before the
-                    // marker stand.
-                    reader.consume_byte_span(offered);
-                    // What the coder wrote before the marker is the front of
-                    // the span it was given, and never more than that span.
-                    let written = err.at.output.saturating_sub(self.ppm_block_symbols) as usize;
-                    let span = &literals[..room];
-                    let kept = span.get(..written).unwrap_or(span);
-                    self.window.put_bytes(kept);
-                    output_size += kept.len() as u64;
+            let (consumed, produced, stop) =
+                ppm.run(input, !input_is_last, &mut literals[..room], Some(esc));
+            reader.consume_byte_span(consumed);
+            self.window.put_bytes(&literals[..produced]);
+            output_size += produced as u64;
+            match stop {
+                Stop::Escape => {}
+                Stop::End => {
                     ppm_corrupt = true;
                     break;
                 }
-            };
-            reader.consume_byte_span(step.consumed);
-            if step.produced != 0 {
-                self.window.put_bytes(&literals[..step.produced]);
-                output_size += step.produced as u64;
-                self.ppm_block_symbols += step.produced as u64;
-            }
-            match step.status {
-                RarStatus::Escape => self.ppm_block_symbols += 1,
-                RarStatus::ModelEnd => {
-                    ppm_corrupt = true;
-                    break;
-                }
-                _ if step.consumed == 0 && step.produced == 0 => {
+                _ if consumed == 0 && produced == 0 => {
                     // `ppm_input` always offers a whole symbol's worth of
                     // input, so a call that does nothing cannot recur.
                     return Err(RarError::CorruptArchive {
@@ -2653,8 +2535,7 @@ impl Rar4LzDecoder {
             }
 
             // Escape sequence — decode the command byte.
-            let Some(next_ch) = ppm_symbol(ppm, &mut self.ppm_block_symbols, reader, output_size)?
-            else {
+            let Some(next_ch) = ppm_symbol(ppm, reader)? else {
                 ppm_corrupt = true;
                 break;
             };
@@ -2708,9 +2589,7 @@ impl Rar4LzDecoder {
                     let mut length: u32 = 0;
                     let mut failed = false;
                     for i in 0..4 {
-                        let Some(b) =
-                            ppm_symbol(ppm, &mut self.ppm_block_symbols, reader, output_size)?
-                        else {
+                        let Some(b) = ppm_symbol(ppm, reader)? else {
                             failed = true;
                             break;
                         };
@@ -2730,9 +2609,7 @@ impl Rar4LzDecoder {
                     output_size += copy_len as u64;
                 }
                 5 => {
-                    let Some(len_byte) =
-                        ppm_symbol(ppm, &mut self.ppm_block_symbols, reader, output_size)?
-                    else {
+                    let Some(len_byte) = ppm_symbol(ppm, reader)? else {
                         ppm_corrupt = true;
                         break;
                     };
@@ -2755,9 +2632,8 @@ impl Rar4LzDecoder {
             // and fall back to the more fail-proof LZ mode. The oracle's
             // caller then breaks out of the unpack loop, so the member ends
             // with the output decoded so far instead of an error.
-            ppm.cleanup().map_err(ppm_error)?;
-            // `cleanup` restarts the model over a one-MiB arena.
-            self.ppm_arena_declared = 1 << 20;
+            // The model is gone, so a later block has to bring its own.
+            self.ppm_arena_declared = 0;
             self.block_type = BlockType::Lz;
             self.member_decode_done = true;
         }
@@ -2768,12 +2644,11 @@ impl Rar4LzDecoder {
             // output byte is consumed before its decode ends. Consume it
             // here when the loop stopped on exact output completion.
             if !end_marker_seen && output_size >= self.current_file_unpacked_size {
-                let symbols = &mut self.ppm_block_symbols;
-                if let Ok(Some(ch)) = ppm_symbol(ppm, symbols, reader, output_size) {
+                if let Ok(Some(ch)) = ppm_symbol(ppm, reader) {
                     if ch == esc {
                         // Subcode 2 = end of file; anything else only
                         // occurs in malformed streams.
-                        let _ = ppm_symbol(ppm, symbols, reader, output_size);
+                        let _ = ppm_symbol(ppm, reader);
                     }
                 }
             }
@@ -2802,9 +2677,8 @@ impl Rar4LzDecoder {
         output_size: u64,
     ) -> RarResult<bool> {
         let corrupt = std::cell::Cell::new(false);
-        let symbols = &mut self.ppm_block_symbols;
-        let mut read_model_byte = |ppm: &mut RarPpmd, reader: &mut R| -> RarResult<u8> {
-            match ppm_symbol(ppm, symbols, reader, output_size)? {
+        let read_model_byte = |ppm: &mut RarPpmd, reader: &mut R| -> RarResult<u8> {
+            match ppm_symbol(ppm, reader)? {
                 Some(byte) => Ok(byte),
                 None => {
                     corrupt.set(true);

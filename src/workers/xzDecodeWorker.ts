@@ -1,10 +1,9 @@
-import init, { XzBlockDecoder } from "../wasm/pkg_zip/zip_core.js";
+import { type XzBlockDecoder, zipCore } from "../wasm/zipCore";
 
 export type XzJob = {
   file: File;
   start: number;
   size: number;
-  unpadded: number;
   uncompressed: number;
   check: number;
 };
@@ -22,9 +21,9 @@ let memory: WebAssembly.Memory;
 let ready: Promise<void>;
 self.onmessage = async ({ data }) => {
   if ("module" in data) {
-    ready = init({ module_or_path: data.module }).then((output) => {
-      memory = output.memory;
-      decoder = new XzBlockDecoder();
+    ready = zipCore.open(data.module).then((zip) => {
+      memory = zip.memory;
+      decoder = new zip.XzBlockDecoder();
     });
     return;
   }
@@ -33,8 +32,8 @@ self.onmessage = async ({ data }) => {
     const input = new Uint8Array(
       await data.file.slice(data.start, data.start + data.size).arrayBuffer(),
     );
-    const pointer = decoder.decode(input, data.check, data.unpadded, data.uncompressed);
-    const buffer = memory.buffer.slice(pointer, pointer + decoder.output_len());
+    const pointer = decoder.decode(input, data.check, data.uncompressed);
+    const buffer = memory.buffer.slice(pointer, pointer + data.uncompressed);
     self.postMessage({ buffer }, [buffer]);
   } catch (error) {
     self.postMessage({

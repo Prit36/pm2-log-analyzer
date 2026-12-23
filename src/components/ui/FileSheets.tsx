@@ -1,5 +1,5 @@
 import { For } from "solid-js";
-import ArrowUp from "@lucide/solid/icons/arrow-up";
+import { ArrowUp } from "./icons";
 import { cn } from "../../utils/cn";
 import type { ModeTheme } from "./theme";
 

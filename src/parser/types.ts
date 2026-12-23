@@ -109,6 +109,39 @@ export type EndpointTimeline = {
   hourlyStats: HourlyBucket[];
 };
 
+/** One endpoint's filtered requests with one status code. */
+export type EndpointStatus = {
+  status: number;
+  count: number;
+  avgMs: number;
+  minMs: number;
+  p50Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+  maxMs: number;
+};
+
+/** The exact paths behind one endpoint, busiest first: one entry per path in each column. */
+export type EndpointPaths = {
+  path: string[];
+  count: ArrayLike<number>;
+  clientErrors: ArrayLike<number>;
+  serverErrors: ArrayLike<number>;
+  avgMs: ArrayLike<number>;
+  minMs: ArrayLike<number>;
+  maxMs: ArrayLike<number>;
+  /** `YYYYMMDD * 32 + hour` of the first and last dated request; 0 when none had a date. */
+  firstSeen: ArrayLike<number>;
+  lastSeen: ArrayLike<number>;
+};
+
+/** One endpoint's filtered requests by status code and exact path; its hours are an `EndpointTimeline`. */
+export type EndpointDetail = {
+  /** Busiest first. */
+  statuses: EndpointStatus[];
+  paths: EndpointPaths;
+};
+
 export type CronEventCompact = {
   ts?: string | undefined;
   event: "start" | "done" | "fail";

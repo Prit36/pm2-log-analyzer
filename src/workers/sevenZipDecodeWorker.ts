@@ -1,9 +1,8 @@
-import init, { FastDecompressor } from "../wasm/pkg_zip/zip_core.js";
+import { type FastDecompressor, zipCore } from "../wasm/zipCore";
 
 export type SevenZipPart = { offset: number; length: number };
 export type SevenZipJob = {
   input: Blob;
-  dictionary: number;
   size: number;
   parts: SevenZipPart[];
 };
@@ -21,16 +20,16 @@ let ready: Promise<void> | undefined;
 
 self.onmessage = async ({ data }) => {
   if ("module" in data) {
-    ready = init({ module_or_path: data.module }).then((output) => {
-      memory = output.memory;
-      decoder = new FastDecompressor();
+    ready = zipCore.open(data.module).then((zip) => {
+      memory = zip.memory;
+      decoder = new zip.FastDecompressor();
     });
     return;
   }
   try {
     await ready;
     const compressed = new Uint8Array(await data.input.arrayBuffer());
-    const pointer = decoder!.decompress_lzma2(compressed, data.dictionary, data.size);
+    const pointer = decoder!.decompress_lzma2(compressed, data.size);
     const checksums = data.parts.map((part) => decoder!.output_crc(part.offset, part.length));
     const buffer = memory!.buffer.slice(pointer, pointer + data.size);
     self.postMessage({ buffer, checksums }, [buffer]);

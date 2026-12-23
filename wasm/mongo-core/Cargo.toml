@@ -9,16 +9,12 @@ license = "MIT"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-hashbrown = { version = "0.17", default-features = false, features = [
-  "default-hasher",
-  "inline-more",
-] }
-rapidhash = "4"
-memchr = "2.8"
+js-core = { path = "../js-core" }
+json-core = { path = "../json-core" }
 simd-core = { path = "../simd-core" }
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-wasm-bindgen = "=0.2.130"
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+pool-core = { path = "../pool-core" }
 
 [profile.release]
 opt-level = 3

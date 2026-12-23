@@ -10,6 +10,7 @@
     "lint": "oxlint && tsc --noEmit",
     "lint:fix": "oxlint --fix && tsc --noEmit",
     "typecheck": "tsc --noEmit",
+    "check:classes": "vite build && node scripts/check-classes.mjs",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
     "clean": "cargo clean --manifest-path desktop/Cargo.toml && cargo clean --manifest-path wasm/pm2-core/Cargo.toml && cargo clean --manifest-path wasm/mongo-core/Cargo.toml && cargo clean --manifest-path wasm/nginx-core/Cargo.toml && cargo clean --manifest-path wasm/zip-core/Cargo.toml && cargo clean --manifest-path wasm/rar-core/Cargo.toml && cargo clean --manifest-path wasm/xlsx-core/Cargo.toml",
@@ -29,18 +30,14 @@
     "build:exe": "vite build && cargo build --release --manifest-path desktop/Cargo.toml"
   },
   "dependencies": {
-    "@lucide/solid": "1.91.0",
     "@solidjs/web": "2.0.5",
-    "flag-icons": "7.8.0",
-    "solid-js": "2.0.5",
-    "tailwind-merge": "3.7.3"
+    "solid-js": "2.0.5"
   },
   "devDependencies": {
     "@solidjs/vite-plugin": "3.0.1",
     "@tailwindcss/vite": "4.3.5",
     "oxfmt": "^0.82.0",
     "oxlint": "^1.97.0",
-    "playwright-core": "^1.66.0",
     "tailwindcss": "4.3.5",
     "typescript": "7.0.2",
     "vite": "8.4.2"

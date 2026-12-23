@@ -4,7 +4,9 @@ pub use decoded::{
     decode_pm2_partial, merge_decoded_partials, merge_two_decoded, DecodedEndpoint,
     DecodedPartial, DecodedSummary,
 };
-pub use timeline::{encode_timeline, TimelineBucket};
+pub use timeline::{
+    EndpointDetail, PathStat, StatusStat, TimelineBucket, encode_detail, encode_timeline,
+};
 pub use wire::{
     encode_cron_vec, encode_daily_vec, encode_dates_vec, encode_hourly_vec, encode_unmatched_vec,
     merge_pm2_columns, merge_pm2_partials,
@@ -20,7 +22,8 @@ mod wire;
 use crate::normalize::NormalizeMode;
 use crate::relhist::RelHist;
 use aggregate::{compact_hist_key, SettledEndpoints, SummaryRecord};
-use hashbrown::HashTable;
+use simd_core::{HashSet, hash_bytes};
+use std::hash::{Hash, Hasher};
 use wire::PartialWire;
 
 pub(super) const LINE_EXTEND: usize = 256 * 1024;
@@ -38,24 +41,51 @@ pub(super) const UNDATED: (u8, u16) = (u8::MAX, 0);
 pub(super) const UNMATCHED_SAMPLE_LIMIT: usize = 40;
 pub(super) const UNMATCHED_SAMPLE_LEN: usize = 500;
 
-#[inline(always)]
-pub(super) fn hash_bytes(bytes: &[u8]) -> u64 {
-    rapidhash::v3::rapidhash_v3(bytes)
-}
-
-/// Path-table entry. Carries a 96-bit fingerprint (hash + length + head) so a probe
-/// never has to touch the path arena: the arena is only read when interning a new path.
+/// Path-table entry. Equal to any other with the same 96-bit fingerprint (hash + length +
+/// head), so a probe never has to touch the path arena.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PathSlot {
     pub(super) hash: u64,
     pub(super) id: u32,
     pub(super) len: u16,
-    pub(super) head: u16,
+    head: u16,
 }
 
-#[inline(always)]
-pub(super) fn path_head16(path: &[u8]) -> u16 {
-    u16::from_le_bytes([path[0], path.get(1).copied().unwrap_or(0)])
+impl PathSlot {
+    /// Of no path.
+    pub(super) const EMPTY: Self = Self {
+        hash: 0,
+        id: u32::MAX,
+        len: 0,
+        head: 0,
+    };
+
+    #[inline(always)]
+    pub(super) fn new(path: &[u8], id: u32) -> Self {
+        let byte = |index| path.get(index).copied().unwrap_or(0);
+        Self {
+            hash: hash_bytes(path),
+            id,
+            len: path.len() as u16,
+            head: u16::from_le_bytes([byte(0), byte(1)]),
+        }
+    }
+}
+
+impl PartialEq for PathSlot {
+    #[inline(always)]
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash && self.len == other.len && self.head == other.head
+    }
+}
+
+impl Eq for PathSlot {}
+
+impl Hash for PathSlot {
+    #[inline(always)]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
+    }
 }
 
 #[repr(C)]
@@ -250,7 +280,7 @@ pub struct Engine {
     pub(super) path_bytes: Vec<u8>,
     pub(super) path_off: Vec<u32>,
     pub(super) path_len: Vec<u16>,
-    pub(super) path_table: HashTable<PathSlot>,
+    pub(super) path_table: HashSet<PathSlot>,
 
     pub(super) entries: Vec<PackedEntry>,
     /// Cached RelHist bucket keys; avoids recomputing duration.ln() on each filter pass.
@@ -269,7 +299,7 @@ pub struct Engine {
     pub(super) norm_bytes: [Vec<u8>; 3],
     pub(super) norm_off: [Vec<u32>; 3],
     pub(super) norm_len: [Vec<u16>; 3],
-    pub(super) norm_table: [HashTable<u32>; 3],
+    pub(super) norm_table: [HashSet<PathSlot>; 3],
     pub(super) path_to_norm: [Vec<u32>; 3],
     pub(super) mode_ready: [bool; 3],
 
@@ -283,7 +313,7 @@ pub struct Engine {
     pub(super) skip_partial: bool,
     parsing: bool,
     pub(super) last_path_id: Option<u32>,
-    pub(super) path_cache: [(u64, u32, u16, u16); PATH_CACHE_SLOTS],
+    pub(super) path_cache: [PathSlot; PATH_CACHE_SLOTS],
     pub(super) streams: Vec<StreamCursor>,
     /// Default-view endpoints folded by `settle_streams`, taken by the next reaggregate.
     settled: Option<SettledEndpoints>,
@@ -298,7 +328,7 @@ impl Engine {
             path_bytes: Vec::new(),
             path_off: Vec::new(),
             path_len: Vec::new(),
-            path_table: HashTable::new(),
+            path_table: HashSet::default(),
             entries: Vec::new(),
             hist_keys: Vec::new(),
             dates: Vec::new(),
@@ -311,7 +341,7 @@ impl Engine {
             norm_bytes: [Vec::new(), Vec::new(), Vec::new()],
             norm_off: [Vec::new(), Vec::new(), Vec::new()],
             norm_len: [Vec::new(), Vec::new(), Vec::new()],
-            norm_table: [HashTable::new(), HashTable::new(), HashTable::new()],
+            norm_table: Default::default(),
             path_to_norm: [Vec::new(), Vec::new(), Vec::new()],
             mode_ready: [false; 3],
             hours: Vec::new(),
@@ -322,7 +352,7 @@ impl Engine {
             skip_partial: false,
             parsing: false,
             last_path_id: None,
-            path_cache: [(0, u32::MAX, 0, 0); PATH_CACHE_SLOTS],
+            path_cache: [PathSlot::EMPTY; PATH_CACHE_SLOTS],
             streams: Vec::new(),
             settled: None,
         }
@@ -436,20 +466,6 @@ impl Engine {
             days[cell.date_id as usize - 1].absorb(cell);
         }
         encode_daily_vec(&days)
-    }
-
-    /// Summary wire for coordinator cache (same fields as PM2P summary block).
-    pub fn summary_wire(&self) -> Vec<u8> {
-        let (_, summary) = self.summarize(0);
-        let mut out = Vec::new();
-        out.extend_from_slice(&summary.sum.to_le_bytes());
-        out.extend_from_slice(&summary.max.to_le_bytes());
-        out.extend_from_slice(&summary.errors.to_le_bytes());
-        out.extend_from_slice(&summary.slow.to_le_bytes());
-        let wire = summary.sketch.to_wire();
-        out.extend_from_slice(&(wire.len() as u32).to_le_bytes());
-        out.extend_from_slice(&wire);
-        out
     }
 
     /// The path arena that carries `mode`'s normalized paths.

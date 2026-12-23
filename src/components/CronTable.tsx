@@ -1,13 +1,16 @@
 import { createMemo, createRoot, For, Show } from "solid-js";
 import { Dynamic } from "@solidjs/web";
-import ArrowDown from "@lucide/solid/icons/arrow-down";
-import ArrowUpDown from "@lucide/solid/icons/arrow-up-down";
-import Copy from "@lucide/solid/icons/copy";
+import { ArrowDown, ArrowUpDown, Copy } from "./ui/icons";
 import type { CronAggregated } from "../parser";
-import { EMPTY_CRON, analysisState, analysisStore, type CronSortKey } from "../store/analysisStore";
+import {
+  EMPTY_CRON,
+  analysisState,
+  analysisStore,
+  type CronSortKey,
+  type SortDirection,
+} from "../store/analysisStore";
 import { reaggregate } from "../hooks/useParserWorker";
 import { formatDuration, formatMs, formatNum } from "../utils/format";
-import { buildCronTsv, sortCronJobs } from "../utils/exportSpreadsheet";
 import { cn } from "../utils/cn";
 import { EmptyNote, ghostButtonClass, MinMsField, SearchInput } from "./ui/primitives";
 import { VirtualList } from "./ui/VirtualList";
@@ -17,6 +20,55 @@ const GRID =
   "grid grid-cols-[minmax(0,1.2fr)_56px_56px_56px_64px_64px_64px_64px_64px] items-center gap-2 px-4";
 
 const ROW_HEIGHT = 36;
+
+function sortCronJobs(
+  rows: CronAggregated[],
+  sortKey: CronSortKey,
+  sortDir: SortDirection = "desc",
+): CronAggregated[] {
+  return [...rows].sort((a, b) => {
+    if (sortKey === "name")
+      return sortDir === "asc" ? a.name.localeCompare(b.name) : b.name.localeCompare(a.name);
+    const valA = a[sortKey] ?? (sortDir === "asc" ? Infinity : -Infinity);
+    const valB = b[sortKey] ?? (sortDir === "asc" ? Infinity : -Infinity);
+    const cmp = valA - valB;
+    return sortDir === "asc" ? cmp : -cmp;
+  });
+}
+
+function buildCronTsv(rows: CronAggregated[]): string {
+  const h = [
+    "Cron Job",
+    "Runs",
+    "Starts",
+    "Fails",
+    "Avg",
+    "p95",
+    "p99",
+    "Max",
+    "Min",
+    "Last Run",
+    "Last Duration",
+  ];
+  return [
+    h.join("\t"),
+    ...rows.map((r) =>
+      [
+        r.name,
+        formatNum(r.runs),
+        formatNum(r.starts),
+        formatNum(r.fails),
+        formatMs(r.avgMs),
+        formatMs(r.p95Ms),
+        formatMs(r.p99Ms),
+        formatMs(r.maxMs),
+        formatMs(r.minMs),
+        r.lastRunTs ?? "-",
+        r.lastDurationMs !== undefined ? formatMs(r.lastDurationMs) : "-",
+      ].join("\t"),
+    ),
+  ].join("\r\n");
+}
 
 /** Cron jobs in table order. */
 export const cronRows = createRoot(() =>

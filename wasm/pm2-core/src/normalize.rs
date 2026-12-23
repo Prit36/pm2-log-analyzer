@@ -19,7 +19,7 @@
 //! The rules read only the segment itself, so every shard, worker and import of a log
 //! maps a path to the same endpoint without knowing the other paths.
 
-use simd_core::{any_mask, block_at, equal_mask, within_mask};
+use simd_core::{any_mask, block_at, equal_mask, find_byte, within_mask};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -250,7 +250,7 @@ pub fn normalize_into<'a>(
 
 /// Drop the query string (`?…`) when the mode keeps the path at all.
 fn strip_query(path: &[u8]) -> &[u8] {
-    match memchr::memchr(b'?', path) {
+    match find_byte(path, b'?') {
         Some(query_start) => &path[..query_start],
         None => path,
     }

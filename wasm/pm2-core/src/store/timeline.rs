@@ -6,8 +6,10 @@
 //! range. Day totals and the hour-of-day profile are merges of these buckets, made by the
 //! caller after merging shards.
 
+use simd_core::HashMap;
+
 use super::aggregate::{status_bounds, SummaryRecord};
-use super::{hash_bytes, path_head16, Engine, HOURS_PER_DATE, INVALID_RELHIST_KEY};
+use super::{Engine, HOURS_PER_DATE, INVALID_RELHIST_KEY, PathSlot};
 use crate::normalize::NormalizeMode;
 use crate::relhist::{EndpointHist, RelHist};
 
@@ -84,6 +86,179 @@ pub fn encode_timeline(buckets: &[TimelineBucket]) -> Vec<u8> {
     out
 }
 
+/// One endpoint's hits with one status code.
+pub struct StatusStat {
+    pub status: u16,
+    pub count: u32,
+    pub sum: f64,
+    pub min: f32,
+    pub max: f32,
+    pub sketch: EndpointHist,
+}
+
+impl StatusStat {
+    fn new(status: u16) -> Self {
+        Self {
+            status,
+            count: 0,
+            sum: 0.0,
+            min: f32::INFINITY,
+            max: 0.0,
+            sketch: EndpointHist::new(),
+        }
+    }
+
+    #[inline(always)]
+    fn record(&mut self, duration: f32, hist_key: i16) {
+        self.count += 1;
+        self.sum += duration as f64;
+        self.min = self.min.min(duration);
+        self.max = self.max.max(duration);
+        if hist_key != INVALID_RELHIST_KEY {
+            self.sketch.accept_key(hist_key);
+        }
+    }
+}
+
+/// One endpoint's hits on one exact path. `first` and `last` are `YYYYMMDD * 32 + hour`
+/// of its earliest and latest dated hit, 0 when no hit had a date.
+pub struct PathStat {
+    path_id: u32,
+    /// Where the path's text sits in [`EndpointDetail::path_text`].
+    pub start: u32,
+    pub len: u32,
+    pub count: u32,
+    pub client_errors: u32,
+    pub server_errors: u32,
+    pub sum: f64,
+    pub min: f32,
+    pub max: f32,
+    pub first: u32,
+    pub last: u32,
+}
+
+impl PathStat {
+    fn new(path_id: u32) -> Self {
+        Self {
+            path_id,
+            start: 0,
+            len: 0,
+            count: 0,
+            client_errors: 0,
+            server_errors: 0,
+            sum: 0.0,
+            min: f32::INFINITY,
+            max: 0.0,
+            first: 0,
+            last: 0,
+        }
+    }
+
+    #[inline(always)]
+    fn record(&mut self, duration: f32, status: u16, seen: u32) {
+        self.count += 1;
+        self.sum += duration as f64;
+        self.min = self.min.min(duration);
+        self.max = self.max.max(duration);
+        self.client_errors += (400..500).contains(&status) as u32;
+        self.server_errors += (status >= 500) as u32;
+        if seen > 0 {
+            if self.first == 0 || seen < self.first {
+                self.first = seen;
+            }
+            self.last = self.last.max(seen);
+        }
+    }
+}
+
+/// See [`Engine::endpoint_detail`].
+pub struct EndpointDetail {
+    /// In first-hit order (a sort here would cost kilobytes of Wasm; callers sort merged).
+    pub statuses: Vec<StatusStat>,
+    /// In first-hit order.
+    pub paths: Vec<PathStat>,
+    /// Text of every path in `paths`, one after another.
+    pub path_text: Vec<u8>,
+}
+
+/// `YYYYMMDD` of a `YYYY-MM-DD` date (the parser only stores dates made of digits).
+fn day_number(date: &[u8; 10]) -> u32 {
+    let digits = |range: std::ops::Range<usize>| {
+        date[range].iter().fold(0u32, |n, &b| n * 10 + (b - b'0') as u32)
+    };
+    digits(0..4) * 10_000 + digits(5..7) * 100 + digits(8..10)
+}
+
+/// Encode a detail for JS: `[u32 n]` and per status `[u16 status][u16 0][u32 count]
+/// [f64 sum][f32 min][f32 max][u32 sketch length][sketch]`, then `[u32 n][u32 ascii]`, per
+/// path `[u32 count][u32 4xx][u32 5xx][f64 sum][f32 min][f32 max][u32 first][u32 last]
+/// [u32 length]`, and the text of every path after the last. `ascii` (1 when the text is all
+/// ASCII) lets JS decode the text at once and cut it at byte offsets.
+pub fn encode_detail(detail: &EndpointDetail) -> Vec<u8> {
+    let mut out = Vec::with_capacity(
+        12 + detail.statuses.len() * 48 + detail.paths.len() * 40 + detail.path_text.len(),
+    );
+    out.extend_from_slice(&(detail.statuses.len() as u32).to_le_bytes());
+    for stat in &detail.statuses {
+        out.extend_from_slice(&stat.status.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&stat.count.to_le_bytes());
+        out.extend_from_slice(&stat.sum.to_le_bytes());
+        out.extend_from_slice(&stat.min.to_le_bytes());
+        out.extend_from_slice(&stat.max.to_le_bytes());
+        stat.sketch.write_wire(&mut out);
+    }
+    out.extend_from_slice(&(detail.paths.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(detail.path_text.is_ascii() as u32).to_le_bytes());
+    for stat in &detail.paths {
+        out.extend_from_slice(&stat.count.to_le_bytes());
+        out.extend_from_slice(&stat.client_errors.to_le_bytes());
+        out.extend_from_slice(&stat.server_errors.to_le_bytes());
+        out.extend_from_slice(&stat.sum.to_le_bytes());
+        out.extend_from_slice(&stat.min.to_le_bytes());
+        out.extend_from_slice(&stat.max.to_le_bytes());
+        out.extend_from_slice(&stat.first.to_le_bytes());
+        out.extend_from_slice(&stat.last.to_le_bytes());
+        out.extend_from_slice(&stat.len.to_le_bytes());
+    }
+    out.extend_from_slice(&detail.path_text);
+    out
+}
+
+/// The raw path ids of one endpoint: the path itself in exact mode, else a bitset.
+enum PathSet {
+    One(u32),
+    Bits(Vec<u64>),
+}
+
+impl PathSet {
+    fn into_bits(self, path_count: usize) -> Vec<u64> {
+        match self {
+            Self::Bits(bits) => bits,
+            Self::One(id) => {
+                let mut bits = vec![0u64; path_count.div_ceil(64)];
+                bits[id as usize >> 6] |= 1 << (id & 63);
+                bits
+            }
+        }
+    }
+}
+
+#[inline(always)]
+fn has_path(bits: &[u64], path_id: u32) -> bool {
+    bits[(path_id >> 6) as usize] & (1 << (path_id & 63)) != 0
+}
+
+/// One endpoint (a path as `normalize_mode` shows it) and the filters of `reaggregate`.
+struct EndpointQuery<'a> {
+    normalize_mode: u8,
+    status_family: u8,
+    min_ms: f32,
+    date_filter: &'a [u8],
+    method: u8,
+    path: &'a [u8],
+}
+
 impl Engine {
     /// The hours (by date) in which `method` + `path` (a path as `normalize_mode` shows it)
     /// was hit, counting only hits that pass the same filters as `reaggregate`. Buckets come
@@ -97,49 +272,142 @@ impl Engine {
         method: u8,
         path: &[u8],
     ) -> Vec<TimelineBucket> {
-        self.ensure_mode(normalize_mode);
-        let mode = NormalizeMode::from_u8(normalize_mode) as usize;
-        let Some(norm_id) = self.norm_id_of(mode, path) else {
-            return Vec::new();
+        let mut buckets: Vec<TimelineBucket> = Vec::new();
+        // Slot → bucket index + 1 (0 = none yet); one entry per hour of each known date.
+        let mut index = vec![0u32; (self.dates.len() + 1) * HOURS_PER_DATE];
+        let query = EndpointQuery {
+            normalize_mode,
+            status_family,
+            min_ms,
+            date_filter,
+            method,
+            path,
         };
-        let filter = HitFilter::new(self, status_family, min_ms, date_filter, method);
-        let mut buckets = if mode == NormalizeMode::Exact as usize {
-            self.collect_buckets(&filter, |path_id| path_id == norm_id)
-        } else {
-            // Path ids that normalize to the endpoint, as a bitset small enough for L1/L2;
-            // the scan then never touches the larger path → norm table.
-            let map = &self.path_to_norm[mode];
-            let mut bits = vec![0u64; map.len().div_ceil(64)];
-            for (path_id, &id) in map.iter().enumerate() {
-                if id == norm_id {
-                    bits[path_id >> 6] |= 1 << (path_id & 63);
-                }
-            }
-            self.collect_buckets(&filter, |path_id| {
-                bits[(path_id >> 6) as usize] & (1 << (path_id & 63)) != 0
-            })
+        let Some((filter, paths)) = self.endpoint_paths(&query) else {
+            return buckets;
         };
+        let record = |entry_index| self.record_hit(entry_index, &mut index, &mut buckets);
+        match paths {
+            PathSet::One(id) => self.scan(&filter, |path_id| path_id == id, record),
+            PathSet::Bits(bits) => self.scan(&filter, |path_id| has_path(&bits, path_id), record),
+        }
         buckets.sort_unstable_by_key(|bucket| bucket.slot);
         buckets
     }
 
-    /// One pass over the entries, folding every hit of the endpoint into its hour bucket.
-    /// The path test comes first: it rejects almost every entry, so the branch predicts well.
+    /// Totals per status code and per exact path of one endpoint's filtered hits, in one
+    /// pass. Its hours come from [`Self::endpoint_timeline`].
+    pub fn endpoint_detail(
+        &mut self,
+        normalize_mode: u8,
+        status_family: u8,
+        min_ms: f32,
+        date_filter: &[u8],
+        method: u8,
+        path: &[u8],
+    ) -> EndpointDetail {
+        let mut statuses: Vec<StatusStat> = Vec::new();
+        // Status (10 bits in an entry) → index + 1 into `statuses`.
+        let mut status_index = vec![0u16; 1 << 10];
+        let mut paths: Vec<PathStat> = Vec::new();
+        let mut path_index: HashMap<u32, u32> = HashMap::default();
+        // Date id → `YYYYMMDD`, so first and last seen compare across shards.
+        let days: Vec<u32> = std::iter::once(0)
+            .chain(self.dates.iter().map(day_number))
+            .collect();
+        let query = EndpointQuery {
+            normalize_mode,
+            status_family,
+            min_ms,
+            date_filter,
+            method,
+            path,
+        };
+        let Some((filter, endpoint)) = self.endpoint_paths(&query) else {
+            return EndpointDetail {
+                statuses,
+                paths,
+                path_text: Vec::new(),
+            };
+        };
+        // One scan for both modes: an export is rare, so it is not worth a second copy.
+        let bits = endpoint.into_bits(self.path_count());
+        let engine = &*self;
+        engine.scan(&filter, |path_id| has_path(&bits, path_id), |entry_index| {
+            let entry = engine.entries[entry_index];
+            let hist_key = engine.hist_keys[entry_index];
+            let status = entry.status();
+            let slot = &mut status_index[status as usize];
+            if *slot == 0 {
+                statuses.push(StatusStat::new(status));
+                *slot = statuses.len() as u16;
+            }
+            statuses[*slot as usize - 1].record(entry.duration, hist_key);
+            let at = *path_index.entry(entry.path_id).or_insert_with(|| {
+                paths.push(PathStat::new(entry.path_id));
+                paths.len() as u32 - 1
+            });
+            let seen = match days.get(entry.date_id() as usize) {
+                Some(&day) if day > 0 => day * HOURS_PER_DATE as u32 + entry.hour() as u32,
+                _ => 0,
+            };
+            paths[at as usize].record(entry.duration, status, seen);
+        });
+        let mut path_text = Vec::new();
+        for stat in &mut paths {
+            let text = self.path_slice(stat.path_id as usize);
+            stat.start = path_text.len() as u32;
+            stat.len = text.len() as u32;
+            path_text.extend_from_slice(text);
+        }
+        EndpointDetail {
+            statuses,
+            paths,
+            path_text,
+        }
+    }
+
+    /// The filter and path ids of one endpoint, or None when no path shows as it.
+    fn endpoint_paths(&mut self, query: &EndpointQuery) -> Option<(HitFilter, PathSet)> {
+        self.ensure_mode(query.normalize_mode);
+        let mode = NormalizeMode::from_u8(query.normalize_mode) as usize;
+        let norm_id = self.norm_id_of(mode, query.path)?;
+        let filter = HitFilter::new(
+            self,
+            query.status_family,
+            query.min_ms,
+            query.date_filter,
+            query.method,
+        );
+        if mode == NormalizeMode::Exact as usize {
+            return Some((filter, PathSet::One(norm_id)));
+        }
+        // Path ids that normalize to the endpoint, as a bitset small enough for L1/L2;
+        // the scan then never touches the larger path → norm table.
+        let map = &self.path_to_norm[mode];
+        let mut bits = vec![0u64; map.len().div_ceil(64)];
+        for (path_id, &id) in map.iter().enumerate() {
+            if id == norm_id {
+                bits[path_id >> 6] |= 1 << (path_id & 63);
+            }
+        }
+        Some((filter, PathSet::Bits(bits)))
+    }
+
+    /// One pass over the entries. The path test comes first: it rejects almost every entry,
+    /// so the branch predicts well.
     #[inline(always)]
-    fn collect_buckets(
+    fn scan(
         &self,
         filter: &HitFilter,
         is_endpoint: impl Fn(u32) -> bool,
-    ) -> Vec<TimelineBucket> {
-        let mut buckets: Vec<TimelineBucket> = Vec::new();
-        // Slot → bucket index + 1 (0 = none yet); one entry per hour of each known date.
-        let mut index = vec![0u32; (self.dates.len() + 1) * HOURS_PER_DATE];
+        mut visit: impl FnMut(usize),
+    ) {
         for (entry_index, &entry) in self.entries.iter().enumerate() {
             if is_endpoint(entry.path_id) && filter.accepts(entry) {
-                self.record_hit(entry_index, &mut index, &mut buckets);
+                visit(entry_index);
             }
         }
-        buckets
     }
 
     /// Fold one hit into its hour bucket, opening the bucket on its first hit.
@@ -167,26 +435,17 @@ impl Engine {
         if path.is_empty() || path.len() > u16::MAX as usize {
             return None;
         }
-        let hash = hash_bytes(path);
-        if mode == NormalizeMode::Exact as usize {
-            let (length, head) = (path.len() as u16, path_head16(path));
-            return self
-                .path_table
-                .find(hash, |slot| {
-                    slot.hash == hash
-                        && slot.len == length
-                        && slot.head == head
-                        && self.path_slice(slot.id as usize) == path
-                })
-                .map(|slot| slot.id);
-        }
-        let (bytes, off, len) = (&self.norm_bytes[mode], &self.norm_off[mode], &self.norm_len[mode]);
-        self.norm_table[mode]
-            .find(hash, |&id| {
-                let start = off[id as usize] as usize;
-                &bytes[start..start + len[id as usize] as usize] == path
-            })
-            .copied()
+        let slot = PathSlot::new(path, 0);
+        let exact = mode == NormalizeMode::Exact as usize;
+        let table = if exact { &self.path_table } else { &self.norm_table[mode] };
+        let id = table.get(&slot)?.id;
+        let known = if exact {
+            self.path_slice(id as usize)
+        } else {
+            let start = self.norm_off[mode][id as usize] as usize;
+            &self.norm_bytes[mode][start..start + path.len()]
+        };
+        (known == path).then_some(id)
     }
 }
 

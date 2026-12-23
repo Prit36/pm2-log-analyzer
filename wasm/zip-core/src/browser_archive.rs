@@ -1,251 +1,229 @@
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
-use wasm_bindgen::prelude::*;
+//! Archives that are read from a browser file, through a callback that fills a buffer.
+
+use archive_core::{Bzip2Decoder, Reader, XzDecoder, sevenz, tar};
+use inflate_core::Gunzip;
+use js_core::Function;
+use json_core::to_json;
+use std::io::{self, BufRead, BufReader, Read};
 
 const WINDOW: usize = 1024 * 1024;
 
-struct BlobReader {
-    position: u64,
-    length: u64,
-    read: js_sys::Function,
+/// A browser file.
+pub(crate) struct Blob {
+    pub length: u64,
+    /// Gets an offset and the bytes to fill.
+    pub read: Function,
 }
 
-impl Read for BlobReader {
+impl Blob {
+    fn stream(&self, start: u64, length: u64) -> impl BufRead {
+        let end = start.saturating_add(length).min(self.length);
+        BufReader::with_capacity(
+            WINDOW,
+            BlobReader {
+                blob: self,
+                at: start,
+                end,
+            },
+        )
+    }
+}
+
+struct BlobReader<'a> {
+    blob: &'a Blob,
+    at: u64,
+    end: u64,
+}
+
+impl Read for BlobReader<'_> {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
-        let count = self
-            .length
-            .saturating_sub(self.position)
-            .min(output.len() as u64) as usize;
-        if count == 0 {
-            return Ok(0);
+        let count = self.end.saturating_sub(self.at).min(output.len() as u64) as usize;
+        if count != 0 {
+            self.blob.read.read(self.at, &mut output[..count])?;
+            self.at += count as u64;
         }
-        self.read
-            .call3(
-                &JsValue::NULL,
-                &JsValue::from_f64(self.position as f64),
-                &JsValue::from_f64(output.as_mut_ptr() as usize as f64),
-                &JsValue::from_f64(count as f64),
-            )
-            .map_err(js_error)?;
-        self.position += count as u64;
         Ok(count)
     }
 }
 
-impl Seek for BlobReader {
-    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
-        let position = match from {
-            SeekFrom::Start(value) => Some(value),
-            SeekFrom::End(value) => self.length.checked_add_signed(value),
-            SeekFrom::Current(value) => self.position.checked_add_signed(value),
-        }
-        .filter(|value| *value <= self.length)
-        .ok_or(io::ErrorKind::InvalidInput)?;
-        self.position = position;
-        Ok(position)
+struct TarEntry {
+    name: String,
+    size: u64,
+    offset: u64,
+    directory: bool,
+}
+
+to_json!(snake_case TarEntry { name, size, offset, directory });
+
+js_core::export! {
+    /// Lists the entries of an uncompressed TAR archive.
+    pub fn inspect_tar_blob(length: f64, read: Function) -> io::Result<String> {
+        // Small files are close to each other, so their headers come with one read.
+        const PIECE: u64 = 64 * 1024;
+        let blob = Blob {
+            length: length as u64,
+            read,
+        };
+        let (mut piece, mut piece_at) = (Vec::new(), 0);
+        let entries = tar::list(blob.length, |at, bytes| {
+            let end = at + bytes.len() as u64;
+            if at < piece_at || end > piece_at + piece.len() as u64 {
+                piece_at = at;
+                piece.resize(
+                    PIECE.max(bytes.len() as u64).min(blob.length - at) as usize,
+                    0,
+                );
+                blob.read.read(at, &mut piece)?;
+            }
+            bytes.copy_from_slice(&piece[(at - piece_at) as usize..][..bytes.len()]);
+            Ok(())
+        });
+        let entry = |(entry, offset): (tar::Entry, u64)| TarEntry {
+            name: entry.name,
+            size: entry.size,
+            offset,
+            directory: !entry.is_file,
+        };
+        let entries: Vec<_> = entries?
+            .into_iter()
+            .map(entry)
+            .collect();
+        Ok(json_core::to_string(&entries))
     }
 }
 
-fn js_error(value: JsValue) -> io::Error {
-    io::Error::other(
-        value
-            .as_string()
-            .unwrap_or_else(|| "Archive I/O callback failed".into()),
-    )
+/// Where the entries of an archive go.
+pub(crate) struct Output {
+    /// Gets an entry's name and size, then `chunk` gets its bytes.
+    pub begin: Function,
+    pub chunk: Function,
+    pub commit: Function,
+    /// Gets the name of an entry that holds no log.
+    pub skipped: Function,
+    pub total: u64,
 }
 
-#[wasm_bindgen]
-pub fn inspect_tar_blob(length: f64, read: js_sys::Function) -> Result<String, JsValue> {
-    let source = BufReader::with_capacity(
-        4096,
-        BlobReader {
-            position: 0,
-            length: length as u64,
-            read,
-        },
-    );
-    let result = super::tar_archive::inspect_tar(source, length as u64)
-        .and_then(|entries| serde_json::to_string(&entries).map_err(io::Error::other));
-    result.map_err(|e| JsValue::from_str(&e.to_string()))
-}
-
-struct Output<'a> {
-    begin: &'a js_sys::Function,
-    chunk: &'a js_sys::Function,
-    commit: &'a js_sys::Function,
-    skipped: &'a js_sys::Function,
-    scratch: Vec<u8>,
-    written: u64,
-    total: u64,
-}
-
-impl Output<'_> {
-    fn start(&mut self, name: &str, size: u64) -> io::Result<()> {
-        if size > 0x7fffffff {
+impl Output {
+    pub fn begin(&self, name: &str, size: u64) -> io::Result<()> {
+        if size > 0x7fff_ffff {
             return Err(io::Error::other(format!(
                 "Archive entry exceeds the browser size limit: {name}"
             )));
         }
-        self.written = 0;
-        self.begin
-            .call2(
-                &JsValue::NULL,
-                &name.into(),
-                &JsValue::from_f64(size as f64),
-            )
-            .map_err(js_error)?;
+        self.begin.text(name, size)
+    }
+
+    pub fn chunk(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.chunk.bytes(bytes)?;
+        self.total += bytes.len() as u64;
         Ok(())
     }
 
-    fn finish(&mut self, size: u64) -> io::Result<()> {
-        if self.written != size {
-            return Err(io::Error::other("Incomplete archive entry"));
-        }
-        self.commit.call0(&JsValue::NULL).map_err(js_error)?;
-        self.total += size;
-        Ok(())
+    pub fn commit(&self) -> io::Result<()> {
+        self.commit.call()
     }
 
-    fn skip(&self, name: &str) -> io::Result<()> {
-        self.skipped
-            .call1(&JsValue::NULL, &name.into())
-            .map_err(js_error)?;
-        Ok(())
+    pub fn skip(&self, name: &str) -> io::Result<()> {
+        self.skipped.text(name, 0)
     }
 
-    fn entry(
-        &mut self,
-        name: &str,
-        size: u64,
-        is_file: bool,
-        reader: &mut dyn Read,
-    ) -> io::Result<()> {
-        if !is_file || size == 0 || should_skip(name) {
-            self.skip(name)?;
-            // Solid 7z entries must be consumed even when their output is skipped.
-            loop {
-                if reader.read(&mut self.scratch)? == 0 {
-                    return Ok(());
-                }
-            }
-        }
-        self.start(name, size)?;
+    fn entry(&mut self, name: &str, size: u64, reader: &mut dyn BufRead) -> io::Result<()> {
+        self.begin(name, size)?;
         loop {
-            let count = reader.read(&mut self.scratch)?;
+            let bytes = reader.fill_buf()?;
+            let count = bytes.len();
             if count == 0 {
-                break;
+                return self.commit();
             }
-            self.chunk
-                .call2(
-                    &JsValue::NULL,
-                    &JsValue::from_f64(self.scratch.as_ptr() as usize as f64),
-                    &JsValue::from_f64(count as f64),
-                )
-                .map_err(js_error)?;
-            self.written += count as u64;
+            self.chunk(bytes)?;
+            reader.consume(count);
         }
-        self.finish(size)
     }
 }
 
-fn should_skip(name: &str) -> bool {
-    name.starts_with("__MACOSX/") || super::classify_by_name(name) == Some("skip")
+/// Whether an entry may hold a log.
+pub(crate) fn is_wanted(name: &str, size: u64) -> bool {
+    size != 0 && !name.starts_with("__MACOSX/") && super::classify_by_name(name) != Some("skip")
 }
 
-#[derive(serde::Serialize)]
-struct ManifestEntry<'a> {
-    name: &'a str,
+struct ManifestEntry {
+    name: String,
     size: u64,
     directory: bool,
 }
 
-fn manifest(entries: &[ManifestEntry<'_>], callback: &js_sys::Function) -> io::Result<()> {
-    let json = serde_json::to_string(entries)?;
-    callback
-        .call1(&JsValue::NULL, &json.into())
-        .map_err(js_error)?;
-    Ok(())
+to_json!(snake_case ManifestEntry { name, size, directory });
+
+fn extract_7z(blob: &Blob, output: &mut Output, on_manifest: &Function) -> io::Result<()> {
+    let archive = sevenz::Archive::read(blob.length, |at, bytes| blob.read.read(at, bytes))?;
+    let entry = |file: &sevenz::File| ManifestEntry {
+        name: file.name.clone(),
+        size: file.size,
+        directory: file.folder.is_none(),
+    };
+    let manifest: Vec<_> = archive.files.iter().map(entry).collect();
+    on_manifest.text(&json_core::to_string(&manifest), 0)?;
+
+    let wanted =
+        |file: &sevenz::File| is_wanted(&file.name, file.size) && !archive.is_executable(file);
+    for file in archive.files.iter().filter(|file| !wanted(file)) {
+        output.skip(&file.name)?;
+    }
+    archive.visit(
+        wanted,
+        |folder| folder.decode(blob.stream(folder.start, folder.packed)),
+        |_, file, reader| output.entry(&file.name, file.size, reader),
+    )
 }
 
-fn extract(
-    length: u64,
-    format: &str,
-    read: js_sys::Function,
-    output: &mut Output<'_>,
-    on_manifest: &js_sys::Function,
-) -> Result<(), String> {
-    let source = BufReader::with_capacity(
-        WINDOW,
-        BlobReader {
-            position: 0,
-            length,
-            read,
-        },
-    );
-    if format == "7z" {
-        let mut archive = sevenz_rust2::ArchiveReader::new(source, Default::default())
-            .map_err(|e| e.to_string())?;
-        manifest(
-            &archive
-                .archive()
-                .files
-                .iter()
-                .map(|entry| ManifestEntry {
-                    name: &entry.name,
-                    size: entry.size,
-                    directory: entry.is_directory || entry.is_anti_item,
-                })
-                .collect::<Vec<_>>(),
-            on_manifest,
-        )
-        .map_err(|e| e.to_string())?;
-        archive
-            .for_each_entries(|entry, reader| {
-                output.entry(
-                    &entry.name,
-                    entry.size,
-                    !entry.is_directory && !entry.is_anti_item,
-                    reader,
-                )?;
-                Ok(true)
-            })
-            .map_err(|e| e.to_string())?;
-    } else {
-        let reader: Box<dyn Read> = match format {
-            "gz" => Box::new(flate2::read::MultiGzDecoder::new(source)),
-            "bz2" => Box::new(super::bzip_reader::BzipReader::new(source)),
-            "xz" => Box::new(lzma_rust2::XzReader::new(source, true)),
-            _ => Box::new(source),
-        };
-        super::tar_archive::visit_tar(reader, |name, size, is_file, reader| {
-            output.entry(name, size, is_file, reader)
-        })
-        .map_err(|e| e.to_string())?;
+fn extract_tar(blob: &Blob, format: &str, output: &mut Output) -> io::Result<()> {
+    let source = blob.stream(0, blob.length);
+    let reader: Box<dyn BufRead> = match format {
+        "gz" => Box::new(Reader::new(source, Gunzip::new(), u64::MAX)),
+        "bz2" => Box::new(Reader::new(source, Bzip2Decoder::new(), u64::MAX)),
+        "xz" => Box::new(Reader::new(source, XzDecoder::new(), u64::MAX)),
+        _ => Box::new(source),
+    };
+    let mut archive = tar::Tar::new(reader);
+    while let Some(entry) = archive.next_entry()? {
+        if entry.is_file && is_wanted(&entry.name, entry.size) {
+            output.entry(&entry.name, entry.size, &mut archive)?;
+        } else {
+            output.skip(&entry.name)?;
+        }
     }
     Ok(())
 }
 
-#[wasm_bindgen]
-pub fn extract_archive_stream(
-    length: f64,
-    format: &str,
-    read: js_sys::Function,
-    begin: &js_sys::Function,
-    chunk: &js_sys::Function,
-    commit: &js_sys::Function,
-    skipped: &js_sys::Function,
-    on_manifest: &js_sys::Function,
-) -> Result<f64, JsValue> {
-    let mut output = Output {
-        begin,
-        chunk,
-        commit,
-        skipped,
-        scratch: vec![0; WINDOW],
-        written: 0,
-        total: 0,
-    };
-    let result = extract(length as u64, format, read, &mut output, on_manifest);
-    result
-        .map(|()| output.total as f64)
-        .map_err(|e| JsValue::from_str(&e))
+js_core::export! {
+    /// Decodes a whole 7z archive, or a TAR one that may be compressed. Returns how many bytes
+    /// its logs have.
+    #[allow(clippy::too_many_arguments)]
+    pub fn extract_archive_stream(
+        length: f64,
+        format: &str,
+        read: Function,
+        begin: Function,
+        chunk: Function,
+        commit: Function,
+        skipped: Function,
+        on_manifest: Function,
+    ) -> io::Result<f64> {
+        let blob = Blob {
+            length: length as u64,
+            read,
+        };
+        let mut output = Output {
+            begin,
+            chunk,
+            commit,
+            skipped,
+            total: 0,
+        };
+        match format {
+            "7z" => extract_7z(&blob, &mut output, &on_manifest),
+            _ => extract_tar(&blob, format, &mut output),
+        }?;
+        Ok(output.total as f64)
+    }
 }

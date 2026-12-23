@@ -1,6 +1,7 @@
 import type { LinePiece } from "../utils/lineCutter";
+import { readRange } from "../utils/readRange";
 import { FEED_BYTES, freeChunk } from "../utils/wasmFeed";
-import init, { NginxEngine } from "../wasm/pkg_nginx/nginx_core.js";
+import { nginxCore, type NginxCore, type NginxEngine } from "../wasm/nginxCore";
 
 export type NginxShardSource =
   | { kind: "file"; file: File; start: number; end: number }
@@ -29,13 +30,12 @@ declare const self: {
   postMessage: (message: NginxShardResponse, transfer?: Transferable[]) => void;
 };
 
-// Small windows keep the Wasm ingest buffer and in-flight Blob reads cheap per worker;
-// several reads in flight hide Blob read latency behind parsing.
+/** Bytes parsed between two progress messages. */
 const WINDOW = 8 * 1024 * 1024;
-const READ_AHEAD = 3;
 // Buffer sources yield to the event loop at this cadence (nested timers clamp to 4 ms).
 const YIELD_BYTES = 32 * 1024 * 1024;
-let memory: WebAssembly.Memory;
+/** Set at INIT, the first message. */
+let nginx: NginxCore;
 let committed: NginxEngine[] = [];
 let pending: NginxEngine | null = null;
 let cancelledEpoch = -1;
@@ -60,7 +60,7 @@ function feed(engine: NginxEngine, bytes: Uint8Array): void {
   for (let offset = 0; offset < bytes.byteLength; offset += FEED_BYTES) {
     const part = bytes.subarray(offset, offset + FEED_BYTES);
     const pointer = engine.ingest_ptr(part.byteLength);
-    new Uint8Array(memory.buffer, pointer, part.byteLength).set(part);
+    new Uint8Array(nginx.memory.buffer, pointer, part.byteLength).set(part);
     engine.feed(part.byteLength);
   }
 }
@@ -69,45 +69,31 @@ async function parseSources(message: Extract<NginxShardRequest, { type: "PARSE" 
   if (message.replace) clearEngines();
   else discardPending();
   checkCancelled(message.epoch);
-  pending = new NginxEngine();
+  pending = new nginx.NginxEngine();
   let processed = 0;
-  let unyielded = 0;
+  let reported = 0;
+  let warm = false;
   try {
     for (const source of message.sources) {
       const start = source.kind === "file" ? source.start : 0;
       const end = source.kind === "file" ? source.end : source.buffer.byteLength;
-      const buffer = source.kind === "buffer" ? new Uint8Array(source.buffer) : null;
-      const reads: Promise<ArrayBuffer>[] = [];
-      let nextRead = start;
-      const readAhead = () => {
-        while (source.kind === "file" && reads.length < READ_AHEAD && nextRead < end) {
-          reads.push(source.file.slice(nextRead, Math.min(end, nextRead + WINDOW)).arrayBuffer());
-          nextRead += WINDOW;
-        }
-      };
-      readAhead();
-      for (let offset = start; offset < end; offset += WINDOW) {
-        checkCancelled(message.epoch);
-        const take = Math.min(WINDOW, end - offset);
-        const bytes = buffer
-          ? buffer.subarray(offset, offset + take)
-          : new Uint8Array(await reads.shift()!);
-        readAhead();
+      const chunks =
+        source.kind === "file" ? readRange(source.file, start, end) : windows(source.buffer);
+      let offset = start;
+      for await (const bytes of chunks) {
         checkCancelled(message.epoch);
         feed(pending, bytes);
+        offset += bytes.length;
+        processed += bytes.length;
         freeChunk(bytes);
+        if (processed - reported < WINDOW && offset < end) continue;
+        reported = processed;
         // The runtime only switches a function to optimized code on a later call. One
         // throwaway aggregate while more input remains lets that compile finish in the
         // background, so the real first aggregate does not run in the baseline tier.
-        if (processed === 0 && offset + take < end) pending.partial("{}");
-        processed += take;
-        unyielded += take;
+        if (!warm && offset < end) pending.partial("{}");
+        warm = true;
         self.postMessage({ type: "PROGRESS", epoch: message.epoch, processed });
-        // Let cancellation and new requests reach the worker between bounded windows.
-        if (buffer && unyielded >= YIELD_BYTES) {
-          unyielded = 0;
-          await new Promise<void>((resolve) => setTimeout(resolve, 0));
-        }
       }
       checkCancelled(message.epoch);
       pending.end_source();
@@ -115,6 +101,16 @@ async function parseSources(message: Extract<NginxShardRequest, { type: "PARSE" 
   } catch (error) {
     discardPending();
     throw error;
+  }
+}
+
+/** The windows of a log in memory. Cancellation and new requests get through in between. */
+async function* windows(buffer: ArrayBuffer): AsyncGenerator<Uint8Array<ArrayBuffer>, void> {
+  for (let offset = 0; offset < buffer.byteLength; offset += WINDOW) {
+    if (offset > 0 && offset % YIELD_BYTES === 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+    yield new Uint8Array(buffer, offset, Math.min(WINDOW, buffer.byteLength - offset));
   }
 }
 
@@ -150,13 +146,13 @@ async function handleMessage(
   }
   try {
     if (message.type === "INIT") {
-      memory = (await init({ module_or_path: message.module })).memory;
+      nginx = await nginxCore.open(message.module);
     } else if (message.type === "PARSE") {
       await parseSources(message);
     } else if (message.type === "BEGIN") {
       discardPending();
       checkCancelled(message.epoch);
-      pending = new NginxEngine();
+      pending = new nginx.NginxEngine();
       streamProcessed = 0;
       streamError = null;
     } else if (message.type === "END") {
@@ -171,7 +167,7 @@ async function handleMessage(
       const engines = message.pending && pending ? [...committed, pending] : committed;
       const buffers = engines.map((engine) => {
         const bytes = engine.partial(message.filters);
-        // SAFETY: wasm-bindgen copies Vec<u8> results into owned ArrayBuffer-backed arrays.
+        // SAFETY: `core.ts` copies results into arrays of their own.
         return bytes.buffer as ArrayBuffer;
       });
       self.postMessage({ type: "PARTIALS", id: message.id, buffers }, buffers);

@@ -1,9 +1,9 @@
 //! Decoded PM2 partials: Rust-side accumulators for the native finalize path.
 
-use super::hash_bytes;
 use super::wire::{WireReader, PARTIAL_MAGIC, WIRE_VERSION};
 use crate::relhist::{EndpointHist, RelHist};
-use hashbrown::HashMap;
+use simd_core::{HashMap, hash_bytes};
+use std::collections::hash_map::Entry;
 
 #[derive(Clone, Debug)]
 pub struct DecodedEndpoint {
@@ -113,10 +113,10 @@ fn insert_endpoint(
 ) {
     let (method, path, accumulator) = into_accumulator(endpoint);
     match map.entry((method, path)) {
-        hashbrown::hash_map::Entry::Vacant(slot) => {
+        Entry::Vacant(slot) => {
             slot.insert(accumulator);
         }
-        hashbrown::hash_map::Entry::Occupied(mut slot) => slot.get_mut().absorb(accumulator),
+        Entry::Occupied(mut slot) => slot.get_mut().absorb(accumulator),
     }
 }
 
@@ -156,7 +156,8 @@ pub fn merge_two_decoded(left: DecodedPartial, right: DecodedPartial) -> Decoded
     }
     let mode = if left.mode != 0 { left.mode } else { right.mode };
     let summary = merge_summaries(left.summary, right.summary);
-    let mut endpoints = HashMap::with_capacity(left.endpoints.len() + right.endpoints.len());
+    let mut endpoints = HashMap::default();
+    endpoints.reserve(left.endpoints.len() + right.endpoints.len());
     for endpoint in left.endpoints {
         insert_endpoint(&mut endpoints, endpoint);
     }
@@ -199,14 +200,8 @@ impl MergedDecoded {
             slow: 0,
             has_summary: false,
             sketch: RelHist::new(),
-            maps: [
-                HashMap::with_capacity((total_endpoints / 2).max(4096)),
-                HashMap::with_capacity(1024),
-                HashMap::with_capacity(512),
-                HashMap::with_capacity(256),
-                HashMap::with_capacity(256),
-                HashMap::with_capacity(256),
-            ],
+            maps: [(total_endpoints / 2).max(4096), 1024, 512, 256, 256, 256]
+                .map(|capacity| HashMap::with_capacity_and_hasher(capacity, Default::default())),
         }
     }
 
@@ -229,10 +224,10 @@ impl MergedDecoded {
             let (_, path, accumulator) = into_accumulator(endpoint);
             let map = &mut self.maps[method_index];
             match map.entry(path) {
-                hashbrown::hash_map::Entry::Vacant(slot) => {
+                Entry::Vacant(slot) => {
                     slot.insert(accumulator);
                 }
-                hashbrown::hash_map::Entry::Occupied(mut slot) => {
+                Entry::Occupied(mut slot) => {
                     slot.get_mut().absorb(accumulator);
                 }
             }

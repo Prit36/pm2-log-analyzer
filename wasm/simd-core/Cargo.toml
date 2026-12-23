@@ -2,8 +2,5 @@
 name = "simd-core"
 version = "0.1.0"
 edition = "2024"
-description = "Byte scanning shared by the log cores: AVX2 or SSE2 natively, SIMD128 in Wasm"
+description = "Byte scanning, hashing and checksums shared by all cores"
 license = "MIT"
-
-[dependencies]
-crc32fast = "1.5.6"

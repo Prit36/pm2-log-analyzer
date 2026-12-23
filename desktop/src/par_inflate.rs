@@ -19,11 +19,12 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Condvar, Mutex};
 
-use inflate_core::{Decoded, Decoder, Start, WINDOW, decode, speculate};
+use inflate_core::{Decoded, Decoder, Start, Symbols, WINDOW, decode, speculate};
+use simd_core::{crc32, crc32_combine, rfind_byte};
 
 /// Compressed bytes per chunk: small enough for a chunk's output to stay in its core's cache.
 const CHUNK_BYTES: usize = 40 * 1024;
-/// Below this much compressed input libdeflate alone finishes in a few ms.
+/// Less compressed input than this takes one thread a few ms.
 const MIN_INPUT: usize = 4 * 1024 * 1024;
 /// A longer unfinished line is left to the sequential decoder.
 const MAX_LINE: usize = 64 * 1024 * 1024;
@@ -114,7 +115,8 @@ struct State {
     /// Workers that are busy, and ones that wait for the others.
     working: usize,
     sleeping: usize,
-    crcs: BTreeMap<usize, crc32fast::Hasher>,
+    /// The checksum and length of every chunk that was taken.
+    crcs: BTreeMap<usize, (u32, u64)>,
     failed: bool,
 }
 
@@ -133,7 +135,7 @@ struct Job<'a, O: Output> {
 
 /// What follows the last newline of `bytes`; `None` when they hold none.
 fn after_newline(bytes: &[u8]) -> Option<&[u8]> {
-    memchr::memrchr(b'\n', bytes).map(|at| &bytes[at + 1..])
+    rfind_byte(bytes, b'\n').map(|at| &bytes[at + 1..])
 }
 
 impl Ready {
@@ -141,27 +143,12 @@ impl Ready {
         self.buffers.wide.get(WINDOW..).unwrap_or(&[])
     }
 
-    /// Write the chunk's bytes; `lut` maps every symbol to its byte.
-    fn resolve(&self, lut: &[u8; 256 + WINDOW], out: &mut [u8]) {
+    /// Write the chunk's bytes; `symbols` must read from the chunk's window.
+    fn resolve(&self, symbols: &Symbols, out: &mut [u8]) {
         let wide = self.wide();
         let (head, tail) = out.split_at_mut(wide.len());
-        let byte = |v: u16| lut.get(usize::from(v)).copied().unwrap_or(0);
-        let (outs, out_rest) = head.as_chunks_mut::<16>();
-        let (ins, in_rest) = wide.as_chunks::<16>();
-        for (o, i) in outs.iter_mut().zip(ins) {
-            if i.iter().fold(0u16, |a, &v| a | v) < 256 {
-                for (slot, &v) in o.iter_mut().zip(i) {
-                    *slot = v as u8;
-                }
-            } else {
-                for (slot, &v) in o.iter_mut().zip(i) {
-                    *slot = byte(v);
-                }
-            }
-        }
-        for (slot, &v) in out_rest.iter_mut().zip(in_rest) {
-            *slot = byte(v);
-        }
+        // SAFETY: `head` is as long as `wide`.
+        unsafe { symbols.resolve(wide.as_ptr(), head.as_mut_ptr(), wide.len()) };
         tail.copy_from_slice(&self.buffers.narrow[self.narrow_from..]);
     }
 
@@ -175,11 +162,6 @@ impl Ready {
         self.long_line.iter().for_each(|piece| line.extend_from_slice(piece));
         line.into()
     }
-}
-
-/// A symbol table whose markers read from `window`.
-fn set_window(lut: &mut [u8; 256 + WINDOW], window: &[u8; WINDOW]) {
-    lut[256..].copy_from_slice(window);
 }
 
 impl<O: Output> Job<'_, O> {
@@ -204,12 +186,9 @@ impl<O: Output> Job<'_, O> {
         }
         let mut own = self.output.worker();
         let mut decoder = Decoder::new();
-        let mut lut = Box::new([0u8; 256 + WINDOW]);
-        for (i, slot) in lut[..256].iter_mut().enumerate() {
-            *slot = i as u8;
-        }
+        let mut symbols = Symbols::default();
         // Decoding ahead of a slow chunk takes memory, so only so far.
-        let ahead = rayon::current_num_threads() + 1;
+        let ahead = pool_core::threads() + 1;
         let mut latest = usize::MAX;
         let mut state = self.state.lock().unwrap();
         state.working += 1;
@@ -217,11 +196,18 @@ impl<O: Output> Job<'_, O> {
             if state.failed {
                 return None;
             }
+            if state.working > 1 && pool_core::is_crowded() {
+                state.working -= 1;
+                drop(state);
+                pool_core::make_room();
+                state = self.state.lock().unwrap();
+                state.working += 1;
+            }
             // The chunk this worker decoded last is still in its cache.
             let ready = state.ready.remove(&latest).or_else(|| state.ready.pop_first().map(|(_, ready)| ready));
             if let Some(ready) = ready {
                 drop(state);
-                let crc = self.finish(&mut own, &mut lut, &ready);
+                let crc = self.finish(&mut own, &mut symbols, &ready);
                 state = self.state.lock().unwrap();
                 state.crcs.insert(ready.index, crc);
                 state.free.push(ready.buffers);
@@ -261,7 +247,7 @@ impl<O: Output> Job<'_, O> {
                             break;
                         }
                         drop(state);
-                        let Some((ready, after)) = self.extend(linked, link, next, &mut decoder, &mut lut) else {
+                        let Some((ready, after)) = self.extend(linked, link, next, &mut decoder, &mut symbols) else {
                             self.fail();
                             return None;
                         };
@@ -311,7 +297,7 @@ impl<O: Output> Job<'_, O> {
         link: Link,
         chunk: Speculated,
         decoder: &mut Decoder,
-        lut: &mut [u8; 256 + WINDOW],
+        symbols: &mut Symbols,
     ) -> Option<(Ready, Link)> {
         let Speculated { decoded, mut buffers, .. } = chunk;
         let stop = self.stop(index);
@@ -354,13 +340,13 @@ impl<O: Output> Job<'_, O> {
 
         // The window after this chunk: the last 32 KiB of (window ++ output).
         let Buffers { wide, narrow } = &ready.buffers;
-        set_window(lut, &ready.window);
+        symbols.set_window(&ready.window);
         let mut after = [0u8; WINDOW];
         if narrow.len() >= WINDOW {
             after.copy_from_slice(&narrow[narrow.len() - WINDOW..]);
         } else if !wide.is_empty() {
             for (slot, &v) in after.iter_mut().zip(&wide[wide.len() - WINDOW..]) {
-                *slot = lut[usize::from(v)];
+                *slot = symbols.byte(v);
             }
         } else {
             // A first chunk shorter than a window follows the zero window.
@@ -369,7 +355,7 @@ impl<O: Output> Job<'_, O> {
         let mut long_line = LongLine::new();
         if O::LINES && offset + len > WINDOW && after_newline(&after).is_none() {
             let mut bytes = vec![0; len];
-            ready.resolve(lut, &mut bytes);
+            ready.resolve(symbols, &mut bytes);
             if let Some(line) = after_newline(&bytes) {
                 long_line.push(Arc::new(line.to_vec()));
             } else {
@@ -389,8 +375,8 @@ impl<O: Output> Job<'_, O> {
     }
 
     /// Hand a chunk to the output and return its checksum.
-    fn finish(&self, own: &mut O::Worker, lut: &mut [u8; 256 + WINDOW], ready: &Ready) -> crc32fast::Hasher {
-        let mut crc = crc32fast::Hasher::new();
+    fn finish(&self, own: &mut O::Worker, symbols: &mut Symbols, ready: &Ready) -> (u32, u64) {
+        let mut crc = 0;
         // The stream's last chunk ends the line even when it is empty.
         let ends_line = O::LINES && (ready.last || ready.len > 0 && !ready.inside_line);
         let unfinished = if ends_line { ready.unfinished() } else { Cow::default() };
@@ -402,11 +388,11 @@ impl<O: Output> Job<'_, O> {
             unfinished: &unfinished,
         };
         self.output.take(own, chunk, &mut |out| {
-            set_window(lut, &ready.window);
-            ready.resolve(lut, out);
-            crc.update(out);
+            symbols.set_window(&ready.window);
+            ready.resolve(symbols, out);
+            crc = crc32(out, 0);
         });
-        crc
+        (crc, ready.len as u64)
     }
 }
 
@@ -446,8 +432,8 @@ fn inflate<O: Output>(data: &[u8], expected: usize, chunk_bytes: usize, output: 
         abort: AtomicBool::new(false),
     };
     let workers = Mutex::new(Vec::new());
-    rayon::scope(|scope| {
-        for _ in 0..rayon::current_num_threads().min(count) {
+    pool_core::scope(|scope| {
+        for _ in 0..pool_core::threads().min(count) {
             scope.spawn(|_| {
                 let worker = job.work();
                 workers.lock().unwrap().extend(worker);
@@ -460,16 +446,13 @@ fn inflate<O: Output>(data: &[u8], expected: usize, chunk_bytes: usize, output: 
     if !link.last || link.offset != expected || link.end.div_ceil(8) != data.len() {
         return None;
     }
-    let mut crc = crc32fast::Hasher::new();
-    for part in state.crcs.values() {
-        crc.combine(part);
-    }
-    Some((workers.into_inner().unwrap(), crc.finalize()))
+    let crc = state.crcs.into_values().fold(0, |crc, (part, len)| crc32_combine(crc, part, len));
+    Some((workers.into_inner().unwrap(), crc))
 }
 
-/// Whether a stream of `len` bytes is worth splitting over the rayon threads.
+/// Whether a stream of `len` bytes is worth splitting over all threads.
 pub fn is_large(len: usize) -> bool {
-    len >= MIN_INPUT && rayon::current_num_threads() >= 4
+    len >= MIN_INPUT && pool_core::threads() >= 4
 }
 
 /// Chunks `data` is decoded in.
@@ -477,7 +460,7 @@ pub fn chunk_count(data: &[u8]) -> usize {
     data.len().div_ceil(CHUNK_BYTES)
 }
 
-/// Inflate a large raw deflate stream on all rayon threads straight into `output`. The
+/// Inflate a large raw deflate stream on all threads straight into `output`. The
 /// workers are only returned if the stream is exactly `expected` bytes and matches `crc`;
 /// callers drop what `output` holds and decode sequentially otherwise.
 pub fn inflate_into<O: Output>(data: &[u8], expected: usize, crc: u32, output: &O) -> Option<Vec<O::Worker>> {
@@ -510,7 +493,7 @@ impl Output for Whole {
     }
 }
 
-/// Inflate a large raw deflate stream on all rayon threads. Returns the output
+/// Inflate a large raw deflate stream on all threads. Returns the output
 /// only if it is exactly `expected` bytes and matches `crc`; callers decode
 /// sequentially otherwise.
 pub fn inflate_verified(data: &[u8], expected: usize, crc: u32) -> Option<Vec<u8>> {

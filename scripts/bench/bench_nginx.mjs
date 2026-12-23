@@ -1,7 +1,7 @@
-import { spawn, execFile, execFileSync } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
-import { chromium } from "playwright-core";
+import { launch, processTreeMB } from "./browser.mjs";
 
 const args = process.argv.slice(2).filter((arg) => arg !== "--");
 const take = (flag, fallback) => {
@@ -21,22 +21,6 @@ const fileBytes = statSync(filePath).size;
 const log = (...values) => console.error("[nginx-bench]", ...values);
 let server;
 let browser;
-
-async function rssMB() {
-  if (process.platform !== "win32") return null;
-  const script =
-    "$p = Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(chrome|chrome-headless-shell|headless_shell|chromium)\\.exe$' -and ($_.CommandLine -match 'ms-playwright|playwright_chromium') }; if ($p) { ($p | Measure-Object WorkingSetSize -Sum).Sum } else { 0 }";
-  const output = await new Promise((resolvePromise, reject) =>
-    execFile(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-Command", script],
-      { encoding: "utf8", windowsHide: true },
-      (error, stdout) => (error ? reject(error) : resolvePromise(stdout)),
-    ),
-  );
-  const value = Number(output.trim());
-  return Number.isFinite(value) ? value / 1024 / 1024 : null;
-}
 
 try {
   if (!skipBuild)
@@ -75,22 +59,21 @@ try {
     }
     if (!ready) throw new Error("Preview did not start");
   }
-  browser = await chromium.launch({ headless: true });
   const results = [];
   for (let index = 0; index < runs; index++) {
-    const context = await browser.newContext();
-    const page = await context.newPage();
+    browser = await launch();
+    const { page, pid } = browser;
     const errors = [];
-    page.on("pageerror", (error) => errors.push(error.message));
+    page.onError((message) => errors.push(message));
     await page.goto(base);
-    await page.getByTestId("app-switcher-nginx").click();
-    await page.getByTestId("nginx-file-input").waitFor({ state: "attached" });
-    const beforeRssMB = await rssMB();
+    await page.click('[data-testid="app-switcher-nginx"]');
+    await page.waitForSelector('[data-testid="nginx-file-input"]', { attached: true });
+    const beforeRssMB = await processTreeMB(pid);
     const memory = [];
     let sampling = true;
     const sampler = (async () => {
       while (sampling) {
-        memory.push(await rssMB());
+        memory.push(await processTreeMB(pid));
         await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
       }
     })();
@@ -113,11 +96,9 @@ try {
       requestAnimationFrame(frame);
     });
     log(`run ${index + 1}/${runs}: ${filePath}`);
-    await page.getByTestId("nginx-file-input").setInputFiles(filePath);
-    await page.waitForFunction(() => (window.__NGINX_BENCH__?.parseWallMs ?? 0) > 0, null, {
-      timeout: 600_000,
-    });
-    await page.getByTestId("nginx-kpi-row").waitFor();
+    await page.setInputFiles('[data-testid="nginx-file-input"]', filePath);
+    await page.waitForFunction(() => (window.__NGINX_BENCH__?.parseWallMs ?? 0) > 0, null, 600_000);
+    await page.waitForSelector('[data-testid="nginx-kpi-row"]');
     const measured = await page.evaluate(
       () =>
         new Promise((resolvePromise) =>
@@ -140,13 +121,10 @@ try {
     measured.rssBeforeMB = beforeRssMB;
     const rssSamples = memory.filter((sample) => sample !== null);
     measured.rssPeakMB = rssSamples.length ? Math.max(...rssSamples) : null;
-    measured.rssAfterMB = await rssMB();
+    measured.rssAfterMB = await processTreeMB(pid);
     for (const label of ["5xx", "All status"]) {
       const previous = await page.evaluate(() => window.__NGINX_BENCH__.reaggTimes.length);
-      await page
-        .getByTestId("nginx-filter-status")
-        .getByRole("button", { name: label, exact: true })
-        .click();
+      await page.click(`[data-testid="nginx-filter-status"] [aria-label="${label}"]`);
       await page.waitForFunction(
         (length) => window.__NGINX_BENCH__.reaggTimes.length > length,
         previous,
@@ -158,7 +136,7 @@ try {
     log(
       `ready ${measured.uiReadyMs.toFixed(0)}ms, parse ${measured.parseWallMs}ms, ${measured.requestCount} requests, RSS peak ${measured.rssPeakMB?.toFixed(0) ?? "unavailable"} MiB`,
     );
-    await context.close();
+    await browser.close();
   }
   const best = Math.min(...results.map((result) => result.uiReadyMs));
   console.log(

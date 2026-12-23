@@ -4,7 +4,7 @@ import { basename, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { createServer } from "node:net";
 import { performance } from "node:perf_hooks";
-import { chromium } from "playwright-core";
+import { launch, Page } from "./browser.mjs";
 
 const DEFAULT_FILES = [
   "monday-14-09.zip",
@@ -61,13 +61,11 @@ const log = (...values) => console.error("[batch-bench]", ...values);
 const nativeLine =
   /\[native\] ui ready in ([\d.]+)ms \(invoke ([\d.]+)ms, assemble ([\d.]+)ms, native ([\d.]+)ms\)/;
 
-function startRssSampler(kind, rootPid) {
+function startRssSampler(rootPid) {
   if (process.platform !== "win32") {
     return { samples: [], ready: Promise.resolve(), stop: async () => {} };
   }
-  const script =
-    kind === "native"
-      ? `
+  const script = `
 $ErrorActionPreference = 'SilentlyContinue'
 $root = [uint32]${rootPid}
 $procs = @(Get-CimInstance Win32_Process)
@@ -84,14 +82,6 @@ while ($changed) {
   }
 }
 $processIds = [int[]]@($ids | ForEach-Object { [int]$_ })
-`
-      : `
-$ErrorActionPreference = 'SilentlyContinue'
-$procs = @(Get-CimInstance Win32_Process | Where-Object {
-  $_.Name -match '^(chrome|chrome-headless-shell|headless_shell|chromium)\\.exe$' -and
-  ($_.CommandLine -match 'ms-playwright' -or $_.CommandLine -match 'playwright_chromium')
-})
-$processIds = [int[]]@($procs | ForEach-Object { [int]$_.ProcessId })
 `;
   const child = spawn(
     "powershell.exe",
@@ -199,113 +189,21 @@ async function freePort(start) {
   throw new Error(`No free debugging port near ${start}`);
 }
 
-async function waitForCdp(port) {
-  const base = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 120; i++) {
-    try {
-      const response = await fetch(`${base}/json/version`, { signal: AbortSignal.timeout(1000) });
-      if (response.ok) return base;
-    } catch {
-      await sleep(250);
-    }
-  }
-  throw new Error(`WebView2 did not open remote debugging port ${port}`);
-}
-
-class Cdp {
-  constructor(socket) {
-    this.socket = socket;
-    this.id = 0;
-    this.pending = new Map();
-    this.consoleLines = [];
-    socket.onmessage = (event) => {
-      const message = JSON.parse(event.data);
-      if (message.method === "Runtime.consoleAPICalled") {
-        const text = (message.params.args ?? []).map((arg) => arg.value ?? "").join(" ");
-        if (text.includes("[native]")) this.consoleLines.push(text);
-      }
-      const resolvePending = this.pending.get(message.id);
-      if (resolvePending) {
-        this.pending.delete(message.id);
-        resolvePending(message);
-      }
-    };
-  }
-
-  static async connect(base) {
-    let target;
-    let lastTargets = [];
-    for (let i = 0; i < 120; i++) {
-      lastTargets = await (await fetch(`${base}/json`)).json();
-      target = lastTargets.find((item) => item.type === "page" && item.url.startsWith("http"));
-      if (target) break;
-      await sleep(250);
-    }
-    if (!target) throw new Error(`No WebView2 page target found: ${JSON.stringify(lastTargets)}`);
-    const socket = new WebSocket(target.webSocketDebuggerUrl);
-    await new Promise((resolvePromise, reject) => {
-      socket.onopen = resolvePromise;
-      socket.onerror = reject;
-    });
-    const cdp = new Cdp(socket);
-    await cdp.send("Runtime.enable");
-    return cdp;
-  }
-
-  send(method, params = {}) {
-    return new Promise((resolvePromise) => {
-      const id = ++this.id;
-      this.pending.set(id, resolvePromise);
-      this.socket.send(JSON.stringify({ id, method, params }));
-    });
-  }
-
-  async evaluate(expression) {
-    const response = await this.send("Runtime.evaluate", {
-      expression,
-      returnByValue: true,
-      awaitPromise: false,
-    });
-    if (response.result?.exceptionDetails) {
-      throw new Error(
-        `WebView evaluation failed: ${JSON.stringify(response.result.exceptionDetails)}`,
-      );
-    }
-    return response.result?.result?.value;
-  }
-
-  latestNativeTiming() {
-    for (let i = this.consoleLines.length - 1; i >= 0; i--) {
-      const match = nativeLine.exec(this.consoleLines[i]);
-      if (match) {
-        return {
-          uiReadyMs: Number(match[1]),
-          invokeMs: Number(match[2]),
-          assembleMs: Number(match[3]),
-          nativeMs: Number(match[4]),
-        };
-      }
-    }
-    return null;
-  }
+function latestTiming(lines) {
+  const match = lines.map((line) => nativeLine.exec(line)).findLast(Boolean);
+  if (!match) return null;
+  const [uiReadyMs, invokeMs, assembleMs, nativeMs] = match.slice(1).map(Number);
+  return { uiReadyMs, invokeMs, assembleMs, nativeMs };
 }
 
 async function runBrowser() {
-  const browser = await chromium.launch({
-    headless: true,
-    args: ["--disable-dev-shm-usage", "--enable-precise-memory-info"],
-  });
-  const context = await browser.newContext();
-  const page = await context.newPage();
-  page.setDefaultTimeout(15 * 60 * 1000);
+  const { page, pid, close } = await launch();
+  page.timeout = 15 * 60 * 1000;
   const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  const cdp = await context.newCDPSession(page);
-  await cdp.send("Performance.enable");
+  page.onError((message) => errors.push(message));
   const heapSamples = [];
   const captureHeap = async (label) => {
-    const { metrics } = await cdp.send("Performance.getMetrics");
-    const map = Object.fromEntries(metrics.map((metric) => [metric.name, metric.value]));
+    const map = await page.metrics();
     heapSamples.push({
       label,
       at: performance.now(),
@@ -318,15 +216,15 @@ async function runBrowser() {
   let sampling = false;
   let sampler = Promise.resolve();
   try {
-    await page.goto("http://127.0.0.1:4175", { waitUntil: "load", timeout: 30_000 });
-    await page.waitForSelector('[data-testid="log-file-input"]', { state: "attached" });
+    await page.goto("http://127.0.0.1:4175");
+    await page.waitForSelector('[data-testid="log-file-input"]', { attached: true });
     await page.evaluate(() => {
       delete window.__PM2_BENCH__;
       delete window.__MONGO_BENCH__;
       delete window.__NGINX_BENCH__;
       delete window.__ZIP_BENCH__;
     });
-    rssSampler = startRssSampler("browser");
+    rssSampler = startRssSampler(pid);
     await rssSampler.ready;
     await captureHeap("before");
     sampling = true;
@@ -342,18 +240,14 @@ async function runBrowser() {
       '[data-testid="log-file-input"]',
       inputs.map((file) => file.path),
     );
-    await page.waitForFunction(
-      (expect) => {
-        const pm2 = (window.__PM2_BENCH__?.parseWallMs ?? 0) > 0;
-        const mongo = (window.__MONGO_BENCH__?.parseWallMs ?? 0) > 0;
-        const nginx = (window.__NGINX_BENCH__?.parseWallMs ?? 0) > 0;
-        if (expect === "nginx") return nginx;
-        if (expect === "all") return pm2 && mongo && nginx;
-        return (expect === "mongo" || pm2) && (expect === "pm2" || mongo);
-      },
-      options.expect,
-      { timeout: 15 * 60 * 1000 },
-    );
+    await page.waitForFunction((expect) => {
+      const pm2 = (window.__PM2_BENCH__?.parseWallMs ?? 0) > 0;
+      const mongo = (window.__MONGO_BENCH__?.parseWallMs ?? 0) > 0;
+      const nginx = (window.__NGINX_BENCH__?.parseWallMs ?? 0) > 0;
+      if (expect === "nginx") return nginx;
+      if (expect === "all") return pm2 && mongo && nginx;
+      return (expect === "mongo" || pm2) && (expect === "pm2" || mongo);
+    }, options.expect);
     await page.waitForFunction(
       () =>
         Boolean(
@@ -362,7 +256,7 @@ async function runBrowser() {
           ),
         ),
       undefined,
-      { timeout: 30_000 },
+      30_000,
     );
     await page.evaluate(
       () =>
@@ -377,7 +271,7 @@ async function runBrowser() {
       nginx: window.__NGINX_BENCH__ ?? null,
       archive: window.__ZIP_BENCH__ ?? null,
     }));
-    const activeText = await page.locator("body").innerText();
+    const activeText = await page.evaluate("document.body.innerText");
     if (errors.length > 0) throw new Error(`Browser page errors: ${errors.join(" | ")}`);
     sampling = false;
     await sampler;
@@ -424,7 +318,7 @@ async function runBrowser() {
     sampling = false;
     await sampler;
     await rssSampler?.stop();
-    await browser.close();
+    await close();
   }
 }
 
@@ -446,14 +340,15 @@ async function runNative(portStart) {
   const appPid = child.pid;
   if (!appPid) throw new Error("Failed to launch the desktop app");
 
-  let cdp;
+  let page;
+  const nativeLines = [];
   let rssSampler;
   try {
-    const base = await waitForCdp(port);
-    cdp = await Cdp.connect(base);
+    page = await Page.connect(`http://127.0.0.1:${port}`);
+    page.onConsole((_type, text) => nativeLines.push(text));
     for (let i = 0; i < 30; i++) {
       try {
-        await cdp.evaluate(
+        await page.evaluate(
           'localStorage.setItem("pm2-native-bench","1"); localStorage.removeItem("app-analyzer-mode"); location.reload()',
         );
         break;
@@ -464,33 +359,33 @@ async function runNative(portStart) {
     }
     for (let i = 0; i < 120; i++) {
       await sleep(250);
-      if (await cdp.evaluate('typeof window.__nativeUpload === "function"')) break;
+      if (await page.evaluate('typeof window.__nativeUpload === "function"')) break;
       if (i === 119) throw new Error("Native benchmark hook did not load after reload");
     }
 
-    await cdp.evaluate("delete window.__benchErr; delete window.__MONGO_BENCH__;");
-    await cdp.evaluate(UI_PROBE_INSTALL_JS);
-    rssSampler = startRssSampler("native", appPid);
+    await page.evaluate("delete window.__benchErr; delete window.__MONGO_BENCH__;");
+    await page.evaluate(UI_PROBE_INSTALL_JS);
+    rssSampler = startRssSampler(appPid);
     await rssSampler.ready;
     const startedPerf = performance.now();
     const startedAt = Date.now();
-    await cdp.evaluate(
+    await page.evaluate(
       `window.__nativeUpload(${JSON.stringify(inputs.map((file) => file.path))}).catch(error => { window.__benchErr = String(error) })`,
     );
     let timing = null;
     while (Date.now() - startedAt < 15 * 60 * 1000) {
       await sleep(100);
-      const error = await cdp.evaluate("window.__benchErr ?? null");
+      const error = await page.evaluate("window.__benchErr ?? null");
       if (error) throw new Error(`Native ingest failed: ${error}`);
-      timing = cdp.latestNativeTiming();
+      timing = latestTiming(nativeLines);
       if (timing) break;
     }
     if (!timing) throw new Error("Timed out waiting for native UI-ready timing");
-    const ui = await cdp.evaluate(UI_PROBE_READ_JS);
-    const toast = await cdp.evaluate(
+    const ui = await page.evaluate(UI_PROBE_READ_JS);
+    const toast = await page.evaluate(
       'document.querySelector("[data-testid=toast]")?.textContent ?? null',
     );
-    const mongo = await cdp.evaluate("window.__MONGO_BENCH__ ?? null");
+    const mongo = await page.evaluate("window.__MONGO_BENCH__ ?? null");
     await rssSampler.stop();
     const rssSamples = rssSampler.samples;
     return {
@@ -511,7 +406,7 @@ async function runNative(portStart) {
     };
   } finally {
     await rssSampler?.stop();
-    cdp?.socket.close();
+    page?.close();
     try {
       if (process.platform === "win32") {
         execFileSync("taskkill", ["/PID", String(appPid), "/T", "/F"], { stdio: "ignore" });

@@ -1,5 +1,6 @@
 import {
   aggregateCron,
+  EndpointDetailMerge,
   finalizeDailyStats,
   finalizeHourlyStats,
   mergeDailyPartials,
@@ -8,6 +9,7 @@ import {
   type AggregatedResult,
   type CronEventCompact,
   type DaySummary,
+  type EndpointDetail,
   type EndpointTimeline,
   type LogSummary,
   type NormalizeMode,
@@ -19,6 +21,7 @@ import {
   decodeCronWire,
   decodeDailyWire,
   decodeDatesWire,
+  decodeEndpointDetailWire,
   decodeHourlyWire,
   decodeTimelineWire,
   decodeUnmatchedWire,
@@ -29,8 +32,7 @@ import {
   methodsFromMask,
   normalizeModeCode,
 } from "../wasm/decodePartial";
-import { compilePm2CoreModule } from "../wasm/loadPm2Core";
-import initPm2Core, { merge_pm2_columns } from "../wasm/pkg/pm2_core.js";
+import { pm2Core, type Pm2Core } from "../wasm/pm2Core";
 import type {
   ShardError,
   ShardChunkDone,
@@ -56,7 +58,9 @@ export type {
   ParseOptions,
   StatusFamily,
 } from "../parser";
-import { freeChunk } from "../utils/wasmFeed";
+import { FEED_BYTES, freeChunk } from "../utils/wasmFeed";
+import { sampleLog, warmUp } from "./sampleLogs";
+import { reportShard } from "./shardReport";
 
 /** Parse pipeline stages (max across parallel shards where noted). */
 export type ParsePerfStages = {
@@ -87,6 +91,11 @@ export type ReaggPerfStages = {
 };
 
 export type WorkerMessage =
+  /**
+   * Get ready for the first import, while there is none. Answered by a SAMPLE, unless one
+   * arrives; with `sampleOnly`, that is all it is for.
+   */
+  | { type: "WARM_UP"; payload: { sampleOnly: boolean } }
   | { type: "PARSE_FILE"; payload: { file: File; options: ParseOptions } }
   | { type: "PARSE_FILES"; payload: { files: File[]; options: ParseOptions } }
   | { type: "PARSE_TEXT"; payload: { text: string; options: ParseOptions } }
@@ -123,6 +132,11 @@ export type WorkerMessage =
       type: "ENDPOINT_TIMELINE";
       payload: { id: number; options: ParseOptions; method: string; path: string };
     }
+  /** Everything stored about one endpoint; answered by an `ENDPOINT_DETAIL` response. */
+  | {
+      type: "ENDPOINT_DETAIL";
+      payload: { id: number; options: ParseOptions; method: string; path: string };
+    }
   | { type: "CLEAR" }
   | { type: "CANCEL" };
 
@@ -135,10 +149,10 @@ const EMPTY_WORKER_RESULT: WorkerResult = (({ api: _api, ...rest }) => ({
 }))(EMPTY_RESULT);
 
 /** Post a result, transferring the API columns' buffers. */
-function postResult(result: WorkerResult) {
+function postResult(result: WorkerResult, type: "RESULT" | "SAMPLE" = "RESULT") {
   const { methods, numbers, bins } = result.apiColumns;
   const transfer = methods.byteLength > 0 ? [methods.buffer, numbers.buffer, bins.buffer] : [];
-  self.postMessage({ type: "RESULT", payload: result } satisfies WorkerResponse, { transfer });
+  self.postMessage({ type, payload: result } satisfies WorkerResponse, { transfer });
 }
 
 export type WorkerResponse =
@@ -152,11 +166,17 @@ export type WorkerResponse =
       };
     }
   | { type: "RESULT"; payload: WorkerResult }
+  /** The report of a made-up log. */
+  | { type: "SAMPLE"; payload: WorkerResult }
   | { type: "PERF"; payload: ParsePerfStages | ReaggPerfStages }
   | { type: "ERROR"; payload: { message: string } }
   | {
       type: "ENDPOINT_TIMELINE";
       payload: { id: number; timeline: EndpointTimeline | null; error?: string };
+    }
+  | {
+      type: "ENDPOINT_DETAIL";
+      payload: { id: number; detail: EndpointDetail | null; error?: string };
     }
   | {
       type: "DONE";
@@ -168,6 +188,8 @@ let cancelled = false;
 let epoch = 0;
 let shardPool: Worker[] = [];
 let wasmModule: WebAssembly.Module | null = null;
+/** This thread's own instance, which merges the shard partials. */
+let pm2: Pm2Core;
 let shardsReady = false;
 /** Whether an import used the whole pool, whose workers keep the Wasm memory it grew. */
 let poolGrown = false;
@@ -196,6 +218,18 @@ let lastParsePartial:
     > & { workerWasmHeapMB?: number; paths?: number })
   | null = null;
 let parseWallOrigin = 0;
+
+/** What an import shows first. */
+const firstOptions = (normalizeMode: NormalizeMode): ParseOptions => ({
+  normalizeMode,
+  statusFamily: "all",
+  minMs: 0,
+  methodFilter: null,
+  cronQuery: "",
+  cronMinMs: 0,
+  cronShowFailedOnly: false,
+  dateFilter: null,
+});
 
 function poolSize(): number {
   const hc = globalThis.navigator?.hardwareConcurrency ?? 4;
@@ -248,9 +282,8 @@ async function startShardPool(n: number): Promise<PoolStart> {
 
   if (!wasmModule) {
     const t0 = performance.now();
-    wasmModule = await compilePm2CoreModule();
-    // The coordinator's own instance merges the shard partials.
-    await initPm2Core({ module_or_path: wasmModule });
+    wasmModule = await pm2Core.compile();
+    pm2 = await pm2Core.open();
     wasmCompileMs = performance.now() - t0;
   }
   // A small log runs on part of an unused pool; after a large import, a new worker frees memory.
@@ -287,7 +320,7 @@ function clearShards(ep: number) {
 
 function runShardParsed(
   worker: Worker,
-  req: Extract<ShardRequest, { type: "PARSE_SHARD" | "PARSE_BYTES" | "PARSE_SHARD_BUFFER" }>,
+  req: Extract<ShardRequest, { type: "PARSE_SHARD" | "PARSE_BYTES" }>,
 ): Promise<ShardParsed> {
   return new Promise((resolve, reject) => {
     const onMsg = (e: MessageEvent<ShardParsed | ShardError>) => {
@@ -301,7 +334,7 @@ function runShardParsed(
       resolve(data);
     };
     worker.addEventListener("message", onMsg);
-    if (req.type === "PARSE_BYTES" || req.type === "PARSE_SHARD_BUFFER") {
+    if (req.type === "PARSE_BYTES") {
       worker.postMessage(req, [req.buf]);
     } else {
       worker.postMessage(req);
@@ -358,10 +391,33 @@ async function endpointTimeline(
   method: string,
   path: string,
 ): Promise<EndpointTimeline> {
+  const wires = await endpointWires(options, method, path, false);
+  return mergeTimelineBuckets(wires.flatMap((wire) => decodeTimelineWire(new Uint8Array(wire))));
+}
+
+/** Every shard's buckets, statuses and paths for one endpoint, merged. */
+async function endpointDetail(
+  options: ParseOptions,
+  method: string,
+  path: string,
+): Promise<EndpointDetail> {
+  const wires = await endpointWires(options, method, path, true);
+  const merge = new EndpointDetailMerge();
+  for (const wire of wires) decodeEndpointDetailWire(new Uint8Array(wire), merge);
+  return merge.finish();
+}
+
+/** Each shard's answer to one endpoint query (`detail`: `store::encode_detail`). */
+async function endpointWires(
+  options: ParseOptions,
+  method: string,
+  path: string,
+  detail: boolean,
+): Promise<ArrayBuffer[]> {
   const requestId = ++timelineRequestId;
   const methodIndex = METHODS.findIndex((m) => m === method);
   if (methodIndex < 0) throw new Error(`Unknown method ${method}`);
-  const wires = await Promise.all(
+  return Promise.all(
     shardPool.slice(0, activeShardCount).map((worker, shardIndex) =>
       runShardTimeline(worker, {
         type: "ENDPOINT_TIMELINE",
@@ -374,10 +430,10 @@ async function endpointTimeline(
         dateFilter: options.dateFilter,
         method: methodIndex,
         path,
+        detail,
       }),
     ),
   );
-  return mergeTimelineBuckets(wires.flatMap((wire) => decodeTimelineWire(new Uint8Array(wire))));
 }
 
 /** Prewarm normalize map; overlaps sibling shard feeds when kicked per SHARD_PARSED. */
@@ -473,7 +529,7 @@ function mergeApiColumns(partials: Uint8Array[]): Uint8Array {
     all.set(partial, offset);
     offset += partial.byteLength;
   }
-  return merge_pm2_columns(all, lengths, METHODS.length, METHODS.indexOf("GET"));
+  return pm2.merge_pm2_columns(all, lengths, METHODS.length, METHODS.indexOf("GET"));
 }
 
 async function reaggregateShards(
@@ -630,18 +686,12 @@ async function parseFilesSharded(input: File | File[], normalizeMode: NormalizeM
 
   try {
     if (cancelled) throw new Error("Cancelled");
-    const defaultOptions: ParseOptions = {
-      normalizeMode,
-      statusFamily: "all",
-      minMs: 0,
-      methodFilter: null,
-      cronQuery: "",
-      cronMinMs: 0,
-      cronShowFailedOnly: false,
-      dateFilter: null,
-    };
     const prekickedTasks: Promise<ShardPartial>[] = Array.from({ length: ranges.length });
-    prekickedPartials = { epoch: ep, options: defaultOptions, tasks: prekickedTasks };
+    prekickedPartials = {
+      epoch: ep,
+      options: firstOptions(normalizeMode),
+      tasks: prekickedTasks,
+    };
 
     const results = await Promise.all(
       ranges.map(async (r, i) => {
@@ -1026,15 +1076,7 @@ async function finishStreams(normalizeMode: NormalizeMode) {
   activeShardCount = results.length;
   prekickedPartials = {
     epoch: ep,
-    options: {
-      normalizeMode,
-      statusFamily: "all",
-      minMs: 0,
-      methodFilter: null,
-      cronQuery: "",
-      cronMinMs: 0,
-      cronShowFailedOnly: false,
-    },
+    options: firstOptions(normalizeMode),
     tasks: results.map((parsed) =>
       Promise.resolve<ShardPartial>({
         type: "SHARD_PARTIAL",
@@ -1076,6 +1118,68 @@ function buildParsePerf(reagg: ReaggTiming): ParsePerfStages {
     firstReaggMs: reagg.totalMs,
     totalParseMs: performance.now() - parseWallOrigin,
   };
+}
+
+/** Whether an import arrived, which a warm-up makes way for. */
+let importArrived = false;
+
+/** Starts the shards, and runs their code and this worker's on a made-up log. */
+async function warmUpParser(sampleOnly: boolean): Promise<void> {
+  if (sampleOnly) pm2 = await pm2Core.open();
+  else await ensureShardPool(poolSize());
+  if (importArrived) return;
+  const log = sampleLog("pm2");
+  const mode = normalizeModeCode("collapseIds");
+  const engine = new pm2.Pm2Engine();
+  const feed = (call: (length: number, offset: number) => void) => {
+    for (let offset = 0; offset < log.length; offset += FEED_BYTES) {
+      const part = log.subarray(offset, offset + FEED_BYTES);
+      const pointer = engine.ingest_ptr(part.length);
+      new Uint8Array(pm2.memory.buffer).set(part, pointer);
+      call(part.length, offset);
+    }
+  };
+  let shard: ShardParsed | undefined;
+  const pass = () => {
+    // As a log of an archive, and as a file.
+    engine.clear();
+    engine.begin_stream(1, 0, log.length, log.length);
+    feed((length, offset) => engine.feed_stream(1, length, offset));
+    engine.end_stream(1);
+    engine.settle_streams(mode);
+    engine.finish_streams();
+    engine.clear();
+    engine.begin_shard(0, log.length, log.length);
+    feed((length, offset) => engine.feed(length, offset));
+    engine.end_shard();
+    const timing = { readMs: 0, copyIngestMs: 0, feedMs: 0, endShardMs: 0 };
+    [shard] = reportShard(engine, pm2.memory, { shardIndex: 0, epoch }, timing, mode);
+  };
+  if (sampleOnly) pass();
+  else await warmUp(pass, () => importArrived);
+  engine.free();
+  if (importArrived || !shard) return;
+
+  // Nothing here waits for a message, so no import can come in between.
+  absorbMeta([shard]);
+  activeShardCount = 1;
+  const options = firstOptions("collapseIds");
+  prekickedPartials = {
+    epoch,
+    options,
+    tasks: [
+      Promise.resolve({
+        type: "SHARD_PARTIAL",
+        shardIndex: 0,
+        epoch,
+        partial: shard.partialWire!,
+        reaggMs: 0,
+      }),
+    ],
+  };
+  const { result } = await reaggregateShards(options);
+  resetMeta();
+  postResult(result, "SAMPLE");
 }
 
 type StreamMessage = Extract<
@@ -1145,6 +1249,12 @@ let streamChain = Promise.resolve();
 
 self.onmessage = async (e: MessageEvent<WorkerMessage>) => {
   const msg = e.data;
+  if (msg.type === "WARM_UP") {
+    // An import that needs something which failed to start reports it.
+    await warmUpParser(msg.payload.sampleOnly).catch(() => {});
+    return;
+  }
+  importArrived = true;
   if (
     msg.type === "STREAMS_PREWARM" ||
     msg.type === "STREAMS_START" ||
@@ -1178,6 +1288,25 @@ self.onmessage = async (e: MessageEvent<WorkerMessage>) => {
       self.postMessage({
         type: "ENDPOINT_TIMELINE",
         payload: { id, timeline: null, error: err instanceof Error ? err.message : String(err) },
+      } satisfies WorkerResponse);
+    }
+    return;
+  }
+  if (msg.type === "ENDPOINT_DETAIL") {
+    const { id, options, method, path } = msg.payload;
+    try {
+      const detail = await endpointDetail(options, method, path);
+      const transfer = Object.values(detail.paths).flatMap((column: unknown) =>
+        ArrayBuffer.isView(column) ? [column.buffer] : [],
+      );
+      self.postMessage(
+        { type: "ENDPOINT_DETAIL", payload: { id, detail } } satisfies WorkerResponse,
+        { transfer },
+      );
+    } catch (err) {
+      self.postMessage({
+        type: "ENDPOINT_DETAIL",
+        payload: { id, detail: null, error: err instanceof Error ? err.message : String(err) },
       } satisfies WorkerResponse);
     }
     return;

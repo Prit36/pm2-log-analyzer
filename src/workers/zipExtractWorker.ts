@@ -1,12 +1,5 @@
 import { archiveSuffix, isArchiveName } from "../utils/archiveFormats";
-import { compileZipCoreModule } from "../wasm/loadZipCore";
-import init, {
-  ChunkInflater,
-  classify_log_name_or_content,
-  crc32,
-  FastDecompressor,
-  InflateStream,
-} from "../wasm/pkg_zip/zip_core.js";
+import { type FastDecompressor, type ZipCore, zipCore } from "../wasm/zipCore";
 import { type ChunkDecodeJob, type DecodedChunk, decodeChunks } from "./chunkDecoder";
 
 export type ExtractedFileItem = {
@@ -118,15 +111,13 @@ interface WorkerGlobal {
 }
 declare const self: WorkerGlobal;
 
-let wasmMemory: WebAssembly.Memory | null = null;
-let decompressor: FastDecompressor | null = null;
+// Set by `ensureWasm`, which every message waits for.
+let zip: ZipCore;
+let decompressor: FastDecompressor | undefined;
 
 async function ensureWasm(): Promise<void> {
-  if (wasmMemory && decompressor) return;
-  const module = await compileZipCoreModule();
-  const initOutput = await init({ module_or_path: module });
-  wasmMemory = initOutput.memory;
-  decompressor = new FastDecompressor();
+  zip = await zipCore.open();
+  decompressor ??= new zip.FastDecompressor();
 }
 
 // Eagerly initialize Wasm when worker starts
@@ -151,7 +142,7 @@ function decompressToView(
   const decMs = performance.now() - tDec0;
 
   // SAFETY: Direct zero-copy view into Wasm linear memory. File constructor snapshots directly.
-  const view = new Uint8Array(wasmMemory!.buffer, ptr, len);
+  const view = new Uint8Array(zip.memory.buffer, ptr, len);
   return { view, decMs };
 }
 
@@ -181,7 +172,7 @@ async function handleExtractEntry(job: EntryExtractJob): Promise<void> {
   if (view[0] === 0x1f && view[1] === 0x8b) {
     const gzipBytes = view.slice();
     const ptr = decompressor!.decompress_gzip(gzipBytes);
-    view = new Uint8Array(wasmMemory!.buffer, ptr, decompressor!.output_len());
+    view = new Uint8Array(zip.memory.buffer, ptr, decompressor!.output_len());
   }
 
   let category = job.category;
@@ -190,7 +181,7 @@ async function handleExtractEntry(job: EntryExtractJob): Promise<void> {
     category = "archive";
   } else {
     const sample = view.subarray(0, Math.min(view.byteLength, 4096));
-    const sniffed = classify_log_name_or_content(job.name, sample);
+    const sniffed = zip.classify_log_name_or_content(job.name, sample);
     category = sniffed === "mongo" ? "mongo" : sniffed === "nginx" ? "nginx" : "pm2";
   }
 
@@ -203,7 +194,7 @@ async function handleExtractEntry(job: EntryExtractJob): Promise<void> {
           ? "nginx"
           : "pm2";
 
-  // SAFETY: view points to the decompressed output in wasmMemory.
+  // SAFETY: view points to the decompressed output in the Wasm memory.
   const standaloneBuf = view.slice().buffer;
   decompressor!.clear();
 
@@ -229,7 +220,7 @@ async function handleDecompressGz(
   let ptr = decompressor!.decompress_gzip(gzBytes);
   let len = decompressor!.output_len();
   // SAFETY: Single C++ native slice into transferable ArrayBuffer
-  let standaloneBuf = wasmMemory!.buffer.slice(ptr, ptr + len);
+  let standaloneBuf = zip.memory.buffer.slice(ptr, ptr + len);
   decompressor!.clear();
 
   let cleanName = fileName.replace(/\.gz$/i, "");
@@ -238,7 +229,7 @@ async function handleDecompressGz(
     const nestedGzip = view.slice();
     ptr = decompressor!.decompress_gzip(nestedGzip);
     len = decompressor!.output_len();
-    standaloneBuf = wasmMemory!.buffer.slice(ptr, ptr + len);
+    standaloneBuf = zip.memory.buffer.slice(ptr, ptr + len);
     decompressor!.clear();
     view = new Uint8Array(standaloneBuf);
     if (!cleanName.toLowerCase().endsWith(".gz")) cleanName += ".gz";
@@ -248,7 +239,10 @@ async function handleDecompressGz(
   const cat =
     suffix || isArchiveName(cleanName)
       ? "archive"
-      : classify_log_name_or_content(cleanName, view.subarray(0, Math.min(view.byteLength, 4096)));
+      : zip.classify_log_name_or_content(
+          cleanName,
+          view.subarray(0, Math.min(view.byteLength, 4096)),
+        );
 
   const durationMs = Math.round(performance.now() - t0);
   const finalCategory: "pm2" | "mongo" | "nginx" | "archive" =
@@ -362,7 +356,7 @@ async function decodeWindows(
     if (pending.length > 0) await onWindow(pending);
     return;
   }
-  const stream = new InflateStream(job.format === "gzip", OUTPUT_WINDOW);
+  const stream = new zip.InflateStream(job.format === "gzip", OUTPUT_WINDOW);
   try {
     let input: Uint8Array = new Uint8Array(0);
     let inputOffset = 0;
@@ -372,7 +366,7 @@ async function decodeWindows(
         if (inputOffset >= input.length) {
           const next = await pieces.next();
           if (next.done) {
-            if (!stream.end_input()) throw new Error(`Truncated compressed data: ${job.name}`);
+            stream.end_input();
             continue;
           }
           input = next.value;
@@ -381,7 +375,7 @@ async function decodeWindows(
         }
         const take = Math.min(INPUT_WINDOW, input.length - inputOffset);
         const pointer = stream.input_ptr(take);
-        new Uint8Array(wasmMemory!.buffer, pointer, take).set(
+        new Uint8Array(zip.memory.buffer, pointer, take).set(
           input.subarray(inputOffset, inputOffset + take),
         );
         inputOffset += take;
@@ -389,7 +383,7 @@ async function decodeWindows(
       }
       const length = stream.output_len();
       if (length > 0) {
-        await onWindow(new Uint8Array(wasmMemory!.buffer, stream.output_ptr(), length));
+        await onWindow(new Uint8Array(zip.memory.buffer, stream.output_ptr(), length));
       }
       stream.reset_output();
       if (status === 2) return;
@@ -412,7 +406,7 @@ function identifyLog(
       category: "archive",
     };
   }
-  const sniffed = classify_log_name_or_content(
+  const sniffed = zip.classify_log_name_or_content(
     name,
     head.subarray(0, Math.min(head.byteLength, 4096)),
   );
@@ -520,9 +514,9 @@ async function handleChunkDecode(
   job: ChunkDecodeJob & { name: string; cleanName: string },
 ): Promise<void> {
   await ensureWasm();
-  const inflater = new ChunkInflater();
+  const inflater = new zip.ChunkInflater();
   try {
-    await decodeChunks(job, inflater, wasmMemory!, (chunk) => {
+    await decodeChunks(job, inflater, zip.memory, (chunk) => {
       const log =
         chunk.index === 0
           ? { log: identifyLog(job.name, job.cleanName, new Uint8Array(chunk.buffer)) }
@@ -549,7 +543,7 @@ async function handleChecksum(file: Blob): Promise<void> {
     next = read(at + OUTPUT_WINDOW);
     // An unreadable next window fails when it is awaited.
     next.catch(() => {});
-    checksum = crc32(bytes, checksum);
+    checksum = zip.crc32(bytes, checksum);
   }
   self.postMessage({ type: "CHECKSUM", payload: { crc32: checksum } });
 }

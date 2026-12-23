@@ -50,23 +50,3 @@ export function p95Range(rows: AggregatedEndpoint[]): string {
     ),
   );
 }
-
-/** Upper bounds of the Excel report's ranges; each is a bin edge, so no bin is split. */
-const REPORT_EDGES_MS = [50, 100, 250, 500, 1_000, 2_500, Infinity];
-
-/** Requests per response-time range, over every endpoint in `rows`. */
-export function latencyDistribution(rows: AggregatedEndpoint[]) {
-  const ranges = [
-    "<50ms",
-    "50-100ms",
-    "100-250ms",
-    "250-500ms",
-    "500ms-1s",
-    "1s-2.5s",
-    "≥2.5s",
-  ].map((label) => ({ label, count: 0 }));
-  sumLatencyBins(rows).forEach((count, bin) => {
-    ranges[REPORT_EDGES_MS.findIndex((edge) => binStartMs(bin) < edge)]!.count += count;
-  });
-  return ranges;
-}

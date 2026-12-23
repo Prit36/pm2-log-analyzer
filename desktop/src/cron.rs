@@ -2,13 +2,12 @@
 
 use std::borrow::Cow;
 
-use hashbrown::HashMap;
+use json_core::to_json;
 use pm2_core::CronEv;
+use simd_core::HashMap;
 
 use crate::Pm2ParseOptions;
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
 pub(crate) struct CronRow {
     name: String,
     runs: usize,
@@ -21,14 +20,14 @@ pub(crate) struct CronRow {
     p99_ms: f64,
     max_ms: f64,
     min_ms: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
     last_run_ts: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     last_duration_ms: Option<f64>,
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+to_json!(CronRow {
+    name, runs, starts, fails, avg_ms, p50_ms, p90_ms, p95_ms, p99_ms, max_ms, min_ms,
+} optional { last_run_ts, last_duration_ms });
+
 pub(crate) struct CronSummary {
     starts: u32,
     dones: u32,
@@ -37,8 +36,14 @@ pub(crate) struct CronSummary {
     slowest_run: f64,
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+to_json!(CronSummary {
+    starts,
+    dones,
+    fails,
+    jobs,
+    slowest_run
+});
+
 struct CronBucket {
     name: String,
     starts: u32,
@@ -50,8 +55,8 @@ struct CronBucket {
 
 pub(crate) fn aggregate_cron(events: &[CronEv], options: &Pm2ParseOptions) -> Vec<CronRow> {
     let filter = CronFilter::new(options);
-    let mut buckets: HashMap<Vec<u8>, CronBucket> = HashMap::new();
-    let mut start_map: HashMap<Vec<u8>, Option<Vec<u8>>> = HashMap::new();
+    let mut buckets: HashMap<Vec<u8>, CronBucket> = HashMap::default();
+    let mut start_map: HashMap<Vec<u8>, Option<Vec<u8>>> = HashMap::default();
 
     for event in events {
         if !filter.accepts(event) {

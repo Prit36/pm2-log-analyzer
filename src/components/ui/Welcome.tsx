@@ -1,6 +1,5 @@
 import { onSettled, Show } from "solid-js";
-import ClipboardPaste from "@lucide/solid/icons/clipboard-paste";
-import FolderOpen from "@lucide/solid/icons/folder-open";
+import { ClipboardPaste, FolderOpen } from "./icons";
 import type { AppMode } from "../../store/appModeStore";
 import { analysisState } from "../../store/analysisStore";
 import { mongoState } from "../../store/mongoStore";

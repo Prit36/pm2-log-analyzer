@@ -3,7 +3,7 @@ import { invoke, listenProgress, onPathsDropped } from "./desktop";
 import { isDesktop } from "../utils/platform";
 import { formatNum, unreadMessage } from "../utils/format";
 import { LATENCY_BIN_COUNT } from "../utils/latencyBins";
-import type { AggregatedResult, EndpointTimeline } from "../parser/types";
+import type { AggregatedResult, EndpointDetail, EndpointTimeline } from "../parser/types";
 import { analysisStore, workerParseOptions } from "../store/analysisStore";
 import { mongoStore } from "../store/mongoStore";
 import { appModeStore } from "../store/appModeStore";
@@ -293,6 +293,15 @@ export async function reaggregatePm2Native(): Promise<void> {
 export function endpointTimelineNative(method: string, path: string): Promise<EndpointTimeline> {
   const options = workerParseOptions(analysisStore.getState().filters);
   return invoke<EndpointTimeline>("pm2_endpoint_timeline", { options, method, path });
+}
+
+/** Everything the native shard engines store about one endpoint. */
+export async function endpointDetailNative(method: string, path: string): Promise<EndpointDetail> {
+  const options = workerParseOptions(analysisStore.getState().filters);
+  const ref = await invoke<NativePayload | null>("pm2_endpoint_detail", { options, method, path });
+  const detail = await readPayload<EndpointDetail>(ref);
+  if (!detail) throw new Error("Endpoint detail unavailable");
+  return detail;
 }
 
 /** The bench fields read from a MongoDB result. */
