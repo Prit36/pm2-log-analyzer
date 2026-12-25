@@ -14,6 +14,10 @@ const KNOWN = [
     is: ({ title }) => title === "zip with only a damaged log",
   },
   {
+    why: "tasks.md: only the browser keeps the logs before the damage in an archive",
+    is: ({ title, path }) => title === "good copies beside a cut tar" && path.startsWith("pm2"),
+  },
+  {
     why: "ADR 2: only the browser takes unrecognized files in archives for PM2 logs",
     is: ({ path }) => /^pm2 (> .*)?(unmatched|unmatchedCount|fileNames|fileSize)$/.test(path),
   },
@@ -22,11 +26,6 @@ const KNOWN = [
 const folder = process.argv[2];
 const read = (target, name) =>
   JSON.parse(readFileSync(join(folder, `${target} ${name}.json`), "utf8"));
-
-/** The desktop rounds to two decimals. */
-const isClose = (a, b) =>
-  a === b ||
-  (typeof a === "number" && typeof b === "number" && Math.abs(a - b) <= 0.0051 + a * 1e-5);
 
 /** Typed arrays are dumped as objects. */
 function plain(value) {
@@ -38,7 +37,7 @@ function plain(value) {
 
 function* compare(browser, desktop, path) {
   const [a, b] = [plain(browser), plain(desktop)];
-  if (isClose(a, b)) return;
+  if (a === b) return;
   if (!a || !b || typeof a !== "object" || typeof b !== "object") {
     yield { path, a, b };
     return;
@@ -48,18 +47,11 @@ function* compare(browser, desktop, path) {
   }
 }
 
-/** The parts both have: rows in one order, and without what the page works out itself. */
-function comparable(mode, report) {
-  if (mode === "pm2") {
-    const sorted = (rows, name) => rows.toSorted((a, b) => (name(a) < name(b) ? -1 : 1));
-    const api = report.api.map(({ key: _key, latencyBins: _bins, ...row }) => row);
-    return {
-      ...report,
-      api: sorted(api, ({ method, path }) => `${method} ${path}`),
-      cron: sorted(report.cron, ({ name }) => name),
-    };
-  }
-  return report;
+/** The rows in one order: the page sorts them, and threads find them in another one each time. */
+function sorted(mode, report) {
+  if (mode !== "pm2" || !report) return report;
+  const by = (rows, name) => rows.toSorted((a, b) => (name(a) < name(b) ? -1 : 1));
+  return { ...report, api: by(report.api, (it) => it.key), cron: by(report.cron, (it) => it.name) };
 }
 
 let compared = 0;
@@ -79,14 +71,13 @@ for (const name of names) {
   for (const mode of ["pm2", "mongo", "nginx"]) {
     const { views = {}, ...shown } = desktop[mode];
     const { views: browserViews, ...browserShown } = browser[mode];
-    for (const state of [shown, browserShown]) state.report &&= comparable(mode, state.report);
+    for (const state of [shown, browserShown]) state.report = sorted(mode, state.report);
     check(name, mode, browserShown, shown);
     for (const [view, filtered] of Object.entries(views)) {
-      const reports = [browserViews[view], filtered].map((report) => comparable(mode, report));
-      check(`${name}, ${view}`, mode, ...reports);
+      check(`${name}, ${view}`, mode, sorted(mode, browserViews[view]), sorted(mode, filtered));
     }
   }
-  check(name, "toast", browser.toast, desktop.toast);
+  check(name, "messages", browser.messages, desktop.messages);
   if (desktop.details) check(name, "details", browser.details, desktop.details);
 }
 for (const [where, values] of problems) console.error(`${where}: ${values}`);

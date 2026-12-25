@@ -30,6 +30,8 @@ export class KindImport {
   readonly #logs = new Set<Log>();
   /** Failed logs of which the parser has yet to say whether it keeps them. */
   readonly #failing: Promise<void>[] = [];
+  /** The logs that could not be decoded to their end. */
+  readonly damaged: { order: LogOrder; content: LogContent }[] = [];
   /** Bytes that the parser expects of logs that are not open yet. */
   #expected = 0;
   #hasBegun = false;
@@ -86,6 +88,7 @@ export class KindImport {
       },
       fail: () => {
         if (this.#isOver) return;
+        this.damaged.push(log);
         const closed = this.#parser.close(id, true).then((isKept) => {
           if (!isKept) this.#logs.delete(log);
         });

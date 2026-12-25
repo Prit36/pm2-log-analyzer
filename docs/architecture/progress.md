@@ -3,6 +3,15 @@
 Newest first. Every entry is one or more commits, checked with what is now
 `pnpm check`, and names what was found on the way.
 
+## 9. Damaged logs
+
+- Contract tests of good copies of damaged logs, and an exact comparison of the reports of both
+  targets: it rounded the numbers before.
+- Found and fixed in the browser: when two logs were copies and the first was damaged, both were left
+  out. The files are now read again without the damaged one, like on the desktop.
+- Found and fixed in the browser: after a parser worker crashed, adding its logs again said that they
+  were already loaded.
+
 ## 8. Checks, tests and tools
 
 - `pnpm check` runs every check, and CI runs it on each push. `pnpm check:architecture` checks the

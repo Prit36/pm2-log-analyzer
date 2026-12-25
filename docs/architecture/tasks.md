@@ -4,10 +4,8 @@ Ordered by value. Finished ones are in [progress.md](progress.md).
 
 ## Known faults
 
-- [ ] Browser: if two logs are copies and the first turns out damaged, both are left out. The second
-      was dropped before the first failed.
-- [ ] Browser: after a parser worker crashed, the list of loaded contents still has its logs, so
-      adding them again says that they are already loaded.
+- [ ] Browser: after a parser worker crashed, its dashboard still names the logs that were lost,
+      also next to logs that are added later. No such crash is known: workers catch what they call.
 - [ ] Desktop: when `zip::unpack` decodes an entry on one thread it checks the length, not the
       CRC-32.
 
@@ -33,7 +31,8 @@ import the same files on both targets, which holds them together.
 - An archive with "error" in its name, such as `error-logs.zip`: the browser imports it, the
   desktop ignores it like an error log.
 - A damaged PM2 or Nginx log: the browser keeps what came before the damage and says so, the desktop
-  leaves the log out. For MongoDB both leave it out.
+  leaves the log out. For MongoDB both leave it out. In the same way, the browser keeps the logs
+  before the damage in a RAR, 7z or TAR archive, and the desktop leaves the whole archive out.
 - A chosen file that no rule knows: the browser takes it for the kind of the open dashboard, the
   desktop for a PM2 log.
 - [ADR 2](decisions/0002-unmatched-lines-of-unknown-files.md): should lines of unrecognized files

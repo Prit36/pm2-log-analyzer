@@ -1,6 +1,13 @@
 import { LOG_KINDS, type LogKind } from "../../logs/kind";
 import { tell } from "../../workers/rpc";
-import type { Filters, ImportOptions, LogEngine, LogSource, Reports } from "../engine";
+import type {
+  Filters,
+  ImportOptions,
+  ImportSummary,
+  LogEngine,
+  LogSource,
+  Reports,
+} from "../engine";
 import { readEndpointDetail } from "../pm2Report";
 import { readReport } from "../reports";
 import { warmUpArchives } from "./archives";
@@ -14,8 +21,8 @@ const importCode = () => import("./import");
 
 /** Parses in Web Workers, one for each kind of log and those it starts. */
 export class BrowserEngine implements LogEngine {
-  /** The contents of the loaded logs, which stand for them when an append is compared. */
-  readonly #loaded: Record<LogKind, LogContent[]> = { pm2: [], mongo: [], nginx: [] };
+  /** The contents of the loaded logs by the parser that has them, for comparing an append. */
+  readonly #loaded = new WeakMap<object, LogContent[]>();
   /** How often the logs of a kind were cleared. */
   readonly #clears: Record<LogKind, number> = { pm2: 0, mongo: 0, nginx: 0 };
   #lastImport = 0;
@@ -23,13 +30,13 @@ export class BrowserEngine implements LogEngine {
 
   async importFiles(sources: LogSource[], options: ImportOptions) {
     const files = sources.filter((source) => source instanceof File);
-    return (await this.#start(options))?.files(files);
+    return this.#import(options, (run) => run.files(files));
   }
 
   async importText(kind: LogKind, text: string, options: ImportOptions) {
     const { onReport } = options;
     const fileless: ImportOptions = { ...options, onReport: (own, it) => onReport(own, it, []) };
-    return (await this.#start(fileless))?.log(kind, new File([text], "Pasted text"));
+    return this.#import(fileless, (run) => run.log(kind, new File([text], "Pasted text")));
   }
 
   cancel(): void {
@@ -41,8 +48,9 @@ export class BrowserEngine implements LogEngine {
   clear(kind: LogKind): void {
     this.cancel();
     this.#clears[kind]++;
-    this.#loaded[kind] = [];
-    tell(parserOf(kind).call.clear());
+    const parser = parserOf(kind);
+    this.#loaded.delete(parser);
+    tell(parser.call.clear());
   }
 
   async report<Kind extends LogKind>(kind: Kind, filters: Filters[Kind]): Promise<Reports[Kind]> {
@@ -81,19 +89,42 @@ export class BrowserEngine implements LogEngine {
     return readReport(kind, report);
   }
 
-  async #start(options: ImportOptions): Promise<FileImport | undefined> {
+  /** Reads files, and does so again if there are good copies of logs that turn out damaged. */
+  async #import(
+    options: ImportOptions,
+    read: (run: FileImport) => ReturnType<FileImport["files"]>,
+  ): Promise<ImportSummary | undefined> {
+    const startedAt = performance.now();
+    const replaced = new Set<string>();
+    const unread: ImportSummary["unread"] = [];
+    for (;;) {
+      const run = await this.#start(options, replaced);
+      const found = run && (await read(run));
+      if (!found) return undefined;
+      const known = new Set(unread.map(({ name }) => name));
+      unread.push(...found.unread.filter(({ name }) => !known.has(name)));
+      if (run.replaceable.size === 0) {
+        return { unread, alreadyIn: found.alreadyIn, wallMs: performance.now() - startedAt };
+      }
+      for (const place of run.replaceable) replaced.add(place);
+    }
+  }
+
+  async #start(options: ImportOptions, replaced: Set<string>): Promise<FileImport | undefined> {
     this.cancel();
     const number = this.#lastImport;
     const { FileImport } = await importCode();
     if (number !== this.#lastImport) return undefined;
+    const contentsOf = (kind: LogKind) => this.#loaded.get(parserOf(kind)) ?? [];
+    const loaded = LOG_KINDS.flatMap((kind) =>
+      contentsOf(kind).map((content): [LogKind, LogContent] => [kind, content]),
+    );
     const { append } = options;
     const clears = { ...this.#clears };
-    const loaded = LOG_KINDS.flatMap((kind) =>
-      this.#loaded[kind].map((content): [LogKind, LogContent] => [kind, content]),
-    );
-    return (this.#running = new FileImport(options, append ? loaded : [], (kind, contents) => {
+    const onLoaded = (kind: LogKind, contents: LogContent[]) => {
       if (clears[kind] !== this.#clears[kind]) return;
-      this.#loaded[kind] = append ? [...this.#loaded[kind], ...contents] : contents;
-    }));
+      this.#loaded.set(parserOf(kind), append ? [...contentsOf(kind), ...contents] : contents);
+    };
+    return (this.#running = new FileImport(options, append ? loaded : [], replaced, onLoaded));
   }
 }

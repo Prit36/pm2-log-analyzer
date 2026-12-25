@@ -12,6 +12,8 @@ import type { ArchiveTask, EntryTask, Place } from "./tasks";
 export type Host = {
   claims: ContentClaims;
   signal: AbortSignal;
+  /** Whether a copy is read instead of the log at this place. */
+  isReplaced: (order: LogOrder) => boolean;
   /** Starts a log that comes in chunks. */
   openLog: (order: LogOrder, log: DecodedLog, content: LogContent) => LogStream;
   /** Adds the files in an archive that was in another one. */
@@ -186,6 +188,7 @@ export async function decodeArchiveTask(
     if (event.type === "chunk" || event.type === "end") return finds.bytes(event);
     const { id } = event;
     const place = [...order, id];
+    if (host.isReplaced(place)) return;
     if (event.type === "archive") {
       const content = contentOf(id, event.buffer.byteLength, event.crc32);
       return finds.archive(place, event, content, claims.claim(content));

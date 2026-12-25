@@ -59,10 +59,18 @@ export function writeFixtures() {
     damage(zip({ "api-2-out.log": half(pm2), "access.log": nginx }), nginx),
   );
   write("damaged-only.zip", damage(zip({ "api-out.log": pm2 }), pm2));
+  write(
+    "damaged-first.zip",
+    damage(zip({ "mongod.log": mongo, "copy/mongod.log": mongo, "api-out.log": pm2 }), mongo),
+  );
   write("cut.zip", zip(logs).subarray(0, 20_000));
   write("cut.log.gz", gzipSync(pm2).subarray(0, 20_000));
   write("logs.tar", tar(logs));
   write("logs.tar.gz", gzipSync(tar(logs)));
+  // Ends within the MongoDB log.
+  const packed = gzipSync(tar({ "api-2-out.log": half(pm2), "mongod.log": mongo }));
+  write("cut.tar.gz", packed.subarray(0, packed.length - 5000));
+  write("copy.zip", zip({ "few.log": half(nginx), "mongod.log": mongo }));
   cpSync(SAMPLES, join(folder, "samples"), { recursive: true });
   return folder;
 }

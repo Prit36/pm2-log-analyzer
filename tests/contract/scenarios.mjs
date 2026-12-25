@@ -25,6 +25,16 @@ export const IMPORTS = {
   "zip with a damaged access log": [{ files: ["damaged-access.zip"] }],
   "zip with only a damaged log": [{ files: ["damaged-only.zip"] }],
   "a log beside a damaged access log": [{ files: ["mongod.log", "damaged-access.zip"] }],
+  // Of files with the same bytes the first is read, and the next one only if that fails.
+  "a good copy of a damaged log": [{ files: ["damaged.zip", "logs.zip"] }],
+  "a good copy in a tar": [{ files: ["damaged.zip", "logs.tar.gz"] }],
+  "a good copy in the same zip": [{ files: ["damaged-first.zip"] }],
+  "good copies beside a cut tar": [{ files: ["cut.tar.gz", "copy.zip"] }],
+  "a good copy of a damaged log appended": [
+    { files: ["api-2-out.log"] },
+    { files: ["damaged.zip", "logs.zip"], append: true },
+  ],
+  "a good copy of a damaged access log": [{ files: ["damaged-access.zip", "logs.zip"] }],
   "cut zip": [{ files: ["cut.zip"] }],
   "a log beside a cut zip": [{ files: ["api-out.log", "cut.zip"] }],
   "cut gzip": [{ files: ["cut.log.gz"] }],

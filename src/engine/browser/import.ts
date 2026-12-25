@@ -23,6 +23,8 @@ import {
 
 const MAX_ARCHIVE_DEPTH = 8;
 
+type Found = Omit<ImportSummary, "wallMs">;
+
 /** One import of files. */
 export class FileImport {
   readonly #options: ImportOptions;
@@ -39,18 +41,29 @@ export class FileImport {
   readonly #queue: Task[] = [];
   readonly #running = new Set<Task>();
   readonly #unread: ImportSummary["unread"] = [];
+  /** Places of damaged logs that were read before; this import takes copies of them instead. */
+  readonly #replaced: ReadonlySet<string>;
+  /** Entries that could not be decoded, before it was known of which kind they are. */
+  readonly #damaged: { order: LogOrder; content: LogContent }[] = [];
+  /** Places of damaged logs that others were left out as copies of. A new import can read those. */
+  readonly replaceable = new Set<string>();
   #threadsPerArchive = 1;
 
   /** What the decoders find in archives. */
   readonly #host: Host;
 
-  /** `loaded` are the logs that new ones are compared with; `onLoaded` learns of the new ones. */
+  /**
+   * `loaded` are the logs that new ones are compared with, and `replaced` those from `replaceable`
+   * of earlier imports of the same files. `onLoaded` learns of the new logs.
+   */
   constructor(
     options: ImportOptions,
     loaded: [LogKind, LogContent][],
+    replaced: ReadonlySet<string>,
     onLoaded: (kind: LogKind, contents: LogContent[]) => void,
   ) {
     this.#options = options;
+    this.#replaced = replaced;
     this.#claims = new ContentClaims(loaded);
     this.#progress = new Progress((percent) => {
       if (!this.#abort.signal.aborted) options.onProgress(percent);
@@ -68,9 +81,8 @@ export class FileImport {
     this.#host = {
       claims: this.#claims,
       signal: this.#abort.signal,
-      openLog: (order, log, content) => {
-        return this.#kinds[log.kind].open(order, log, content);
-      },
+      isReplaced: (order) => this.#replaced.has(String(order)),
+      openLog: (order, log, content) => this.#kinds[log.kind].open(order, log, content),
       addArchive: async (name, buffer, place, content) => {
         if (place.depth >= MAX_ARCHIVE_DEPTH) return;
         this.#enqueue(await this.#newTasks(await this.#list(name, buffer, place, content)));
@@ -87,7 +99,7 @@ export class FileImport {
   }
 
   /** Imports the logs in files. Gives `undefined` if the import was cancelled. */
-  files(files: File[]): Promise<ImportSummary | undefined> {
+  files(files: File[]): Promise<Found | undefined> {
     return this.#import(async () => {
       const found = await Promise.all(files.map((file) => this.#identify(file)));
       for (const [index, { file, kind }] of found.entries()) {
@@ -98,12 +110,11 @@ export class FileImport {
   }
 
   /** Imports one log of a known kind. */
-  log(kind: LogKind, file: File): Promise<ImportSummary | undefined> {
+  log(kind: LogKind, file: File): Promise<Found | undefined> {
     return this.#import(async () => this.#addFile(kind, file, [0]));
   }
 
-  async #import(addSources: () => Promise<void>): Promise<ImportSummary | undefined> {
-    const startedAt = performance.now();
+  async #import(addSources: () => Promise<void>): Promise<Found | undefined> {
     const start: Source = {};
     this.#sources.add(start);
     await addSources();
@@ -112,11 +123,7 @@ export class FileImport {
     this.#decoders.end();
     await this.#waitForReports();
     if (this.#abort.signal.aborted) return undefined;
-    return {
-      unread: this.#unread,
-      alreadyIn: [...this.#claims.alreadyIn],
-      wallMs: performance.now() - startedAt,
-    };
+    return { unread: this.#unread, alreadyIn: [...this.#claims.alreadyIn] };
   }
 
   /** What a chosen file is: from its first bytes, its name and, for archives, its type. */
@@ -161,11 +168,21 @@ export class FileImport {
     for (const kind of LOG_KINDS) {
       const canGrow = left.some(({ holds }) => holds === undefined || holds === kind);
       if (canGrow || this.#loading.has(kind)) continue;
-      const loading = this.#kinds[kind].finish();
+      const loading = this.#finish(this.#kinds[kind]);
       tell(loading);
       this.#loading.set(kind, loading);
     }
     if (left.length === 0) this.#allDecoded.resolve();
+  }
+
+  /** Loads the logs of a kind, unless a good copy of a damaged one was left out. */
+  #finish(logs: KindImport): Promise<number> {
+    const damaged = [...this.#damaged, ...logs.damaged];
+    const copied = damaged.filter(({ content }) => this.#claims.hasCopy(content));
+    if (copied.length === 0) return logs.finish();
+    for (const { order } of copied) this.replaceable.add(String(order));
+    logs.cancel();
+    return Promise.resolve(0);
   }
 
   /** Adds a log that is no archive, unless it is a copy. */
@@ -215,7 +232,8 @@ export class FileImport {
   }
 
   /** The tasks that are no copies of others. */
-  async #newTasks(tasks: Task[]): Promise<Task[]> {
+  async #newTasks(all: Task[]): Promise<Task[]> {
+    const tasks = all.filter(({ order }) => !this.#host.isReplaced(order));
     const isNew = await Promise.all(
       tasks.map((task) => task.isNew ?? this.#claims.claim(task.content)),
     );
@@ -261,6 +279,7 @@ export class FileImport {
     } catch (error) {
       this.#decoders.drop(threads);
       this.#fail(task.name, error);
+      if (!task.holds) this.#damaged.push(task);
     }
     this.#running.delete(task);
     onProgress(1);
