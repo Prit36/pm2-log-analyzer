@@ -3,6 +3,20 @@
 Newest first. Every entry is one or more commits, checked with `pnpm lint`, `pnpm build`, the crate
 tests and `pnpm test:contract`, and names what was found on the way.
 
+## 3. One set of rules for the kind of a log
+
+- [ADR 3](decisions/0003-log-kinds.md): two implementations with shared cases instead of four.
+- Deleted: the ZIP core's classifier, two worker messages nobody sent with their handlers, the
+  archive manifest nobody read, `tarExtractor.ts`, byte totals nobody used.
+- The archive worker has one function for each format instead of one handler of 200 lines.
+
+## 2. One Cargo workspace
+
+- One lock file, target folder and set of profiles. `cargo test --workspace` covers every crate.
+- Wasm builds are reproducible: `pnpm wasm:check` compares `src/wasm` with the sources.
+- Found and fixed: the committed Wasm files contained the home folder of the computer that built
+  them.
+
 ## 1. Safety net
 
 - Contract tests of both targets ([ADR 1](decisions/0001-contract-tests.md)).

@@ -19,14 +19,14 @@ function decode(worker: Worker, job: XzJob): Promise<Outcome> {
   });
 }
 
-/** Decode indexed XZ blocks with bounded memory, then feed TAR in stream order. */
+/** Decodes archives of several XZ blocks in parallel, and returns false for others. */
 export async function extractXzTar(
   file: File,
   zip: ZipCore,
   onEntry: (path: string, data: Uint8Array) => void,
   onSkipped: (path: string) => void,
   workerCap: number,
-): Promise<number | undefined> {
+): Promise<boolean> {
   const reader = new FileReaderSync();
   let cached = new Uint8Array();
   let cachedOffset = -1;
@@ -44,10 +44,10 @@ export async function extractXzTar(
     if (start + length > cached.byteLength) throw new Error("Truncated XZ input");
     target.set(cached.subarray(start, start + length));
   });
-  if (!json) return undefined;
+  if (!json) return false;
   // SAFETY: Rust validates the XZ index, bounds, block headers and dictionary sizes before serialization.
   const { check, blocks } = JSON.parse(json) as XzPlan;
-  if (blocks.length < 2) return undefined;
+  if (blocks.length < 2) return false;
   const count = Math.min(4, workerCap, navigator.hardwareConcurrency || 4, blocks.length);
   const module = await zipCore.compile();
   const workers: Worker[] = [];
@@ -91,7 +91,8 @@ export async function extractXzTar(
       if (index + count < blocks.length) pending[slot] = schedule(index + count);
       tar.feed(new Uint8Array(result.value.buffer));
     }
-    return tar.finish();
+    tar.finish();
+    return true;
   } finally {
     tar.free();
     for (const worker of workers) worker.terminate();

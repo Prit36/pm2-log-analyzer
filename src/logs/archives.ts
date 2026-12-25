@@ -1,3 +1,8 @@
+import { isIgnoredFile, logKind, logKindByName, type LogKind } from "./kind";
+
+/** What a file is before it is read, from its name alone. */
+export type NamedKind = LogKind | "archive" | "skip" | "unknown";
+
 export const ARCHIVE_EXTENSIONS = ["zip", "gz", "rar", "7z", "tar", "tgz", "tbz", "tbz2", "txz"];
 
 export const ARCHIVE_ACCEPT =
@@ -44,4 +49,26 @@ export function archiveSuffix(bytes: Uint8Array): string | null {
   )
     return ".tar";
   return null;
+}
+
+export function baseName(path: string): string {
+  return path.split(/[\\/]/).pop() || path;
+}
+
+export function namedKind(path: string): NamedKind {
+  return isIgnoredFile(path) ? "skip" : (logKindByName(path) ?? "unknown");
+}
+
+/**
+ * What a decoded file is. An archive gets the suffix that its name lacks, and the PM2 parser gets
+ * every log that no rule knows.
+ */
+export function identifyFile(
+  name: string,
+  head: Uint8Array,
+): { name: string; category: LogKind | "archive" } {
+  if (isArchiveName(name)) return { name, category: "archive" };
+  const suffix = archiveSuffix(head);
+  if (suffix) return { name: name + suffix, category: "archive" };
+  return { name, category: logKind(name, head) ?? "pm2" };
 }

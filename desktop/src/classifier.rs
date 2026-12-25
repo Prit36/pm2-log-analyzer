@@ -1,3 +1,8 @@
+//! Which kind of log or archive a file is. The browser decides the same about logs in
+//! `src/logs/kind.ts`; `tests/unit/logKinds.json` holds both to one set of cases.
+
+use archive_core::is_ignored_file;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LogCategory {
     Pm2,
@@ -16,145 +21,152 @@ impl json_core::ToJson for LogCategory {
     }
 }
 
-pub fn classify_name(name: &str) -> LogCategory {
-    let lower = name.to_ascii_lowercase().replace('\\', "/");
-    let file_name = lower.rsplit('/').next().unwrap_or(&lower);
+/// How much of a file its content is classified by.
+const HEAD_BYTES: usize = 4096;
 
-    // Skip hidden files, system files, directories, OSX metadata
-    if file_name.starts_with('.')
-        || file_name.starts_with("__macosx")
-        || file_name.is_empty()
-        || lower.ends_with('/')
+/// Whether `word` is in `text` between separators, digits or the ends.
+fn has_word(text: &str, word: &str) -> bool {
+    let is_separator = |byte: u8| matches!(byte, b'.' | b'_' | b'-');
+    text.match_indices(word).any(|(at, _)| {
+        let before = text.as_bytes()[..at].last();
+        let after = text.as_bytes().get(at + word.len());
+        before.is_none_or(|&byte| is_separator(byte))
+            && after.is_none_or(|&byte| is_separator(byte) || byte.is_ascii_digit())
+    })
+}
+
+pub fn classify_name(path: &str) -> LogCategory {
+    let path = path.to_ascii_lowercase();
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(&path);
+    let has = |part| name.contains(part);
+    if name.is_empty() || is_ignored_file(&path) {
+        LogCategory::Skip
+    } else if name.ends_with(".zip") {
+        LogCategory::Zip
+    } else if crate::extended_archive::is_archive_name(name) {
+        LogCategory::Archive
+    } else if has("nginx") || has_word(name, "access") {
+        LogCategory::Nginx
+    } else if has("mongod") || has_word(name, "mongo") {
+        LogCategory::Mongo
+    } else if ["pm2", "api-out", "api_out", "api.out", "out.log"]
+        .map(has)
+        .contains(&true)
+        || ["api.", "api-"].iter().any(|start| name.starts_with(start))
     {
-        return LogCategory::Skip;
+        LogCategory::Pm2
+    } else if name.ends_with(".gz") {
+        LogCategory::Gzip
+    } else {
+        LogCategory::Unknown
     }
+}
 
-    // Skip error logs — they do not contain API timing metrics
-    if file_name.contains("error") {
-        return LogCategory::Skip;
-    }
-
-    // Archive extensions
-    if file_name.ends_with(".zip") {
-        return LogCategory::Zip;
-    }
-    if crate::extended_archive::is_archive_name(file_name) {
-        return LogCategory::Archive;
-    }
-
-    // Gzip extension check: if name before .gz classifies, note it
-    let clean_name = file_name.strip_suffix(".gz").unwrap_or(file_name);
-
-    // Mongo patterns: mongod.log*, mongodb.log*, mongo*.log*
-    if clean_name.starts_with("mongod")
-        || clean_name.starts_with("mongodb")
-        || clean_name.starts_with("mongo.")
-        || clean_name.starts_with("mongo-")
-        || clean_name.starts_with("mongo_")
-        || clean_name.contains("mongod.log")
-        || clean_name.contains("mongodb.log")
-    {
-        return LogCategory::Mongo;
-    }
-
-    if clean_name.contains("nginx")
-        || clean_name.starts_with("access.log")
-        || clean_name.starts_with("access-")
-        || clean_name.starts_with("access_")
-        || clean_name.ends_with("-access.log")
-        || clean_name.ends_with("_access.log")
-    {
-        return LogCategory::Nginx;
-    }
-
-    // API / PM2 patterns: api-out.log*, pm2*, out.log, etc.
-    if clean_name.contains("api-out")
-        || clean_name.contains("api_out")
-        || clean_name.starts_with("api.")
-        || clean_name.starts_with("api-")
-        || clean_name.contains("pm2")
-        || clean_name.contains("out.log")
-    {
-        return LogCategory::Pm2;
-    }
-
-    if file_name.ends_with(".gz") {
-        return LogCategory::Gzip;
-    }
-
-    LogCategory::Unknown
+/// Whether `line` has the time of an access log, followed by the quoted request:
+/// `[05/Jan/2026:10:00:00 +0400] "`.
+fn has_access_time(line: &[u8]) -> bool {
+    const SHAPE: &[u8] = b"[00/aaa/0000:00:00:00 +0000] \"";
+    line.windows(SHAPE.len()).any(|text| {
+        text.iter().zip(SHAPE).all(|(&byte, &shape)| match shape {
+            b'0' => byte.is_ascii_digit(),
+            b'a' => byte.is_ascii_alphabetic(),
+            b'+' => matches!(byte, b'+' | b'-'),
+            _ => byte == shape,
+        })
+    })
 }
 
 pub fn classify_content(data: &[u8]) -> LogCategory {
-    if data.len() >= 4 && &data[..4] == b"PK\x03\x04" {
+    if data.starts_with(b"PK\x03\x04") {
         return LogCategory::Zip;
     }
-    if data.len() >= 2 && &data[..2] == b"\x1f\x8b" {
+    if data.starts_with(b"\x1f\x8b") {
         return LogCategory::Gzip;
     }
     if crate::extended_archive::is_archive_content(data) {
         return LogCategory::Archive;
     }
 
-    let sample_len = data.len().min(4096);
-    let sample = &data[..sample_len];
-
-    if sample
-        .split(|byte| *byte == b'\n')
-        .any(nginx_core::is_access_line)
+    let head = &data[..data.len().min(HEAD_BYTES)];
+    let has = |text: &[u8]| head.windows(text.len()).any(|window| window == text);
+    let has_method = |method: &[u8]| {
+        head.windows(method.len()).enumerate().any(|(at, window)| {
+            window == method && !head[..at].last().is_some_and(u8::is_ascii_uppercase)
+        })
+    };
+    const METHODS: [&[u8]; 7] = [
+        b"GET ",
+        b"POST ",
+        b"PUT ",
+        b"PATCH ",
+        b"HEAD ",
+        b"DELETE ",
+        b"OPTIONS ",
+    ];
+    // Before the methods of PM2 logs, which access logs also contain.
+    if has_access_time(head) {
+        LogCategory::Nginx
+    } else if has(b"\"$date\"")
+        || has(b"\"msg\"")
+        || has(b"\"ctx\"")
+        || has(b"[initandlisten]")
+        || has(b"[conn")
     {
-        return LogCategory::Nginx;
+        LogCategory::Mongo
+    } else if METHODS.into_iter().any(has_method) || has(b"[cron]") || has(b"[PM2]") {
+        LogCategory::Pm2
+    } else {
+        LogCategory::Unknown
     }
-
-    // Check for Mongo JSON or legacy formats
-    if sample.windows(8).any(|window| window == b"\"$date\"")
-        || sample.windows(5).any(|window| window == b"\"msg\"")
-        || sample.windows(5).any(|window| window == b"\"ctx\"")
-        || sample
-            .windows(15)
-            .any(|window| window == b"[initandlisten]")
-        || sample.windows(6).any(|window| window == b"[conn")
-    {
-        return LogCategory::Mongo;
-    }
-
-    // Check for HTTP / PM2 log lines
-    if sample
-        .windows(4)
-        .any(|window| window == b"GET " || window == b"POST")
-        || sample
-            .windows(4)
-            .any(|window| window == b"PUT " || window == b"HEAD")
-        || sample
-            .windows(7)
-            .any(|window| window == b"DELETE " || window == b"OPTIONS")
-        || sample.windows(6).any(|window| window == b"[cron]")
-        || sample.windows(5).any(|window| window == b"[PM2]")
-    {
-        return LogCategory::Pm2;
-    }
-
-    LogCategory::Unknown
 }
 
-pub fn classify_file_or_entry(name: &str, sample: &[u8]) -> LogCategory {
-    let name_cat = classify_name(name);
-    if name_cat == LogCategory::Skip || name_cat == LogCategory::Archive {
-        return name_cat;
+/// The kind of a file from its name and first bytes. Archives and access logs are certain by
+/// their content.
+pub fn classify_file_or_entry(name: &str, head: &[u8]) -> LogCategory {
+    use LogCategory::*;
+    let by_name = classify_name(name);
+    if matches!(by_name, Skip | Archive) {
+        return by_name;
     }
-    let content_cat = classify_content(sample);
-    if matches!(
-        content_cat,
-        LogCategory::Zip | LogCategory::Gzip | LogCategory::Archive
-    ) {
-        return content_cat;
-    }
-    if content_cat == LogCategory::Nginx {
-        return content_cat;
-    }
+    let by_content = classify_content(head);
     // A `.gz` name on content that is already unpacked says nothing about the log type.
-    if !matches!(name_cat, LogCategory::Unknown | LogCategory::Gzip) {
-        return name_cat;
+    match (by_name, by_content) {
+        (_, Zip | Gzip | Archive | Nginx) | (Unknown | Gzip, _) => by_content,
+        _ => by_name,
     }
-    content_cat
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use json_core::from_json;
+
+    #[derive(Default)]
+    struct Case {
+        name: String,
+        head: String,
+        kind: Option<String>,
+    }
+
+    from_json!(Case { name, head, kind });
+
+    #[test]
+    fn agrees_with_the_browser() {
+        let cases: Vec<Case> =
+            json_core::parse(include_str!("../../tests/unit/logKinds.json")).unwrap();
+        for Case { name, head, kind } in cases {
+            let expected = match kind.as_deref() {
+                Some("pm2") => LogCategory::Pm2,
+                Some("mongo") => LogCategory::Mongo,
+                Some("nginx") => LogCategory::Nginx,
+                Some(_) => LogCategory::Skip,
+                None => LogCategory::Unknown,
+            };
+            assert_eq!(
+                classify_file_or_entry(&name, head.as_bytes()),
+                expected,
+                "{name}: {head}"
+            );
+        }
+    }
 }

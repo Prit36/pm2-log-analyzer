@@ -1,41 +1,12 @@
-import { archiveSuffix, isArchiveName } from "../utils/archiveFormats";
-import { type FastDecompressor, type ZipCore, zipCore } from "../wasm/zipCore";
+import { identifyFile } from "../logs/archives";
+import type { LogKind } from "../logs/kind";
+import { type ZipCore, zipCore } from "../wasm/zipCore";
 import { type ChunkDecodeJob, type DecodedChunk, decodeChunks } from "./chunkDecoder";
-
-export type ExtractedFileItem = {
-  name: string;
-  category: "pm2" | "mongo" | "nginx" | "archive";
-  buffer: ArrayBuffer;
-  size: number;
-};
-
-export type ExtractedArchiveResult = {
-  id?: number | undefined;
-  fileName: string;
-  files: ExtractedFileItem[];
-  skipped: string[];
-  totalBytes: number;
-  durationMs: number;
-  /** Entry ids and CRC-32s, from a checksum pass. */
-  checksums?: [number, number][] | undefined;
-};
-
-export type EntryExtractJob = {
-  id: number;
-  name: string;
-  cleanName: string;
-  category: "pm2" | "mongo" | "nginx" | "unknown" | "archive";
-  /** The entry's local header and data, sliced from a File or an in-memory archive. */
-  entryBlob: Blob | ArrayBuffer;
-  compressedSize: number;
-  uncompressedSize: number;
-  isDeflated: boolean;
-};
 
 export type ExtractedEntryResponse = {
   id: number;
   name: string;
-  category: "pm2" | "mongo" | "nginx" | "archive";
+  category: LogKind | "archive";
   buffer: ArrayBuffer;
   size: number;
   /** CRC-32 of the bytes, when the archive stores it. */
@@ -61,32 +32,26 @@ export type StreamDecodeJob = {
   compressedSize: number;
   /** Decoded size from the ZIP central directory or the gzip trailer. */
   expectedSize: number;
+  /** Without a folder or the suffix of a gzip file. */
   name: string;
-  cleanName: string;
   stream: boolean;
 };
 
 export type EntryBeginResponse = {
   id: number;
   name: string;
-  category: "pm2" | "mongo" | "nginx";
+  category: LogKind;
   size: number;
   /** Takes back chunk buffers once parsed, so the decoder reuses them. */
   recycle?: MessagePort | undefined;
 };
 
 export type ZipWorkerMessage =
-  | { type: "EXTRACT_ENTRY"; payload: EntryExtractJob }
   | { type: "STREAM_DECODE"; payload: StreamDecodeJob }
-  | { type: "CHUNK_DECODE"; payload: ChunkDecodeJob & { name: string; cleanName: string } }
-  | { type: "CHECKSUM"; payload: { file: Blob } }
-  | {
-      type: "DECOMPRESS_GZ";
-      payload: { id?: number | undefined; fileBuffer: ArrayBuffer; fileName: string };
-    };
+  | { type: "CHUNK_DECODE"; payload: ChunkDecodeJob & { name: string } }
+  | { type: "CHECKSUM"; payload: { file: Blob } };
 
 export type ZipWorkerResponse =
-  | { type: "PROGRESS"; payload: { stage: string; percent: number } }
   | { type: "ENTRY_RESULT"; payload: ExtractedEntryResponse }
   | { type: "ENTRY_BEGIN"; payload: EntryBeginResponse }
   | { type: "ENTRY_CHUNK"; payload: { id: number; offset: number; buffer: ArrayBuffer } }
@@ -98,7 +63,6 @@ export type ZipWorkerResponse =
     }
   | { type: "CHUNKS_DONE"; payload: { id: number; message?: string | undefined } }
   | { type: "CHECKSUM"; payload: { crc32: number } }
-  | { type: "RESULT"; payload: ExtractedArchiveResult }
   | { type: "ERROR"; payload: { message: string; id?: number | undefined } };
 
 interface WorkerGlobal {
@@ -113,160 +77,13 @@ declare const self: WorkerGlobal;
 
 // Set by `ensureWasm`, which every message waits for.
 let zip: ZipCore;
-let decompressor: FastDecompressor | undefined;
 
 async function ensureWasm(): Promise<void> {
   zip = await zipCore.open();
-  decompressor ??= new zip.FastDecompressor();
 }
 
 // Eagerly initialize Wasm when worker starts
 void ensureWasm();
-
-type DecompressViewResult = {
-  view: Uint8Array;
-  decMs: number;
-};
-
-function decompressToView(
-  compBytes: Uint8Array,
-  uncompressedSize: number,
-  isDeflated: boolean,
-): DecompressViewResult {
-  if (!isDeflated || uncompressedSize === 0) {
-    return { view: compBytes, decMs: 0 };
-  }
-  const tDec0 = performance.now();
-  const ptr = decompressor!.decompress_deflate(compBytes, uncompressedSize);
-  const len = decompressor!.output_len();
-  const decMs = performance.now() - tDec0;
-
-  // SAFETY: Direct zero-copy view into Wasm linear memory. File constructor snapshots directly.
-  const view = new Uint8Array(zip.memory.buffer, ptr, len);
-  return { view, decMs };
-}
-
-async function handleExtractEntry(job: EntryExtractJob): Promise<void> {
-  await ensureWasm();
-
-  const sliceBuffer =
-    job.entryBlob instanceof ArrayBuffer ? job.entryBlob : await job.entryBlob.arrayBuffer();
-
-  // Read local file header (30 bytes)
-  let compBytes: Uint8Array;
-  if (sliceBuffer.byteLength >= 30) {
-    const view = new DataView(sliceBuffer);
-    const lhNameLen = view.getUint16(26, true);
-    const lhExtraLen = view.getUint16(28, true);
-    const dataStart = 30 + lhNameLen + lhExtraLen;
-    if (dataStart + job.compressedSize <= sliceBuffer.byteLength) {
-      compBytes = new Uint8Array(sliceBuffer, dataStart, job.compressedSize);
-    } else {
-      compBytes = new Uint8Array(sliceBuffer, dataStart);
-    }
-  } else {
-    compBytes = new Uint8Array(sliceBuffer);
-  }
-
-  let { view } = decompressToView(compBytes, job.uncompressedSize, job.isDeflated);
-  if (view[0] === 0x1f && view[1] === 0x8b) {
-    const gzipBytes = view.slice();
-    const ptr = decompressor!.decompress_gzip(gzipBytes);
-    view = new Uint8Array(zip.memory.buffer, ptr, decompressor!.output_len());
-  }
-
-  let category = job.category;
-  const suffix = archiveSuffix(view);
-  if (suffix || isArchiveName(job.cleanName)) {
-    category = "archive";
-  } else {
-    const sample = view.subarray(0, Math.min(view.byteLength, 4096));
-    const sniffed = zip.classify_log_name_or_content(job.name, sample);
-    category = sniffed === "mongo" ? "mongo" : sniffed === "nginx" ? "nginx" : "pm2";
-  }
-
-  const finalCategory: "pm2" | "mongo" | "nginx" | "archive" =
-    category === "archive"
-      ? "archive"
-      : category === "mongo"
-        ? "mongo"
-        : category === "nginx"
-          ? "nginx"
-          : "pm2";
-
-  // SAFETY: view points to the decompressed output in the Wasm memory.
-  const standaloneBuf = view.slice().buffer;
-  decompressor!.clear();
-
-  const payload: ExtractedEntryResponse = {
-    id: job.id,
-    name: suffix && !isArchiveName(job.cleanName) ? job.cleanName + suffix : job.cleanName,
-    category: finalCategory,
-    buffer: standaloneBuf,
-    size: standaloneBuf.byteLength,
-  };
-  self.postMessage({ type: "ENTRY_RESULT", payload }, [standaloneBuf]);
-}
-
-async function handleDecompressGz(
-  fileBuffer: ArrayBuffer,
-  fileName: string,
-  id?: number,
-): Promise<void> {
-  const t0 = performance.now();
-  await ensureWasm();
-
-  const gzBytes = new Uint8Array(fileBuffer);
-  let ptr = decompressor!.decompress_gzip(gzBytes);
-  let len = decompressor!.output_len();
-  // SAFETY: Single C++ native slice into transferable ArrayBuffer
-  let standaloneBuf = zip.memory.buffer.slice(ptr, ptr + len);
-  decompressor!.clear();
-
-  let cleanName = fileName.replace(/\.gz$/i, "");
-  let view = new Uint8Array(standaloneBuf);
-  if (view[0] === 0x1f && view[1] === 0x8b) {
-    const nestedGzip = view.slice();
-    ptr = decompressor!.decompress_gzip(nestedGzip);
-    len = decompressor!.output_len();
-    standaloneBuf = zip.memory.buffer.slice(ptr, ptr + len);
-    decompressor!.clear();
-    view = new Uint8Array(standaloneBuf);
-    if (!cleanName.toLowerCase().endsWith(".gz")) cleanName += ".gz";
-  }
-  const suffix = archiveSuffix(view);
-  if (suffix && !isArchiveName(cleanName)) cleanName += suffix;
-  const cat =
-    suffix || isArchiveName(cleanName)
-      ? "archive"
-      : zip.classify_log_name_or_content(
-          cleanName,
-          view.subarray(0, Math.min(view.byteLength, 4096)),
-        );
-
-  const durationMs = Math.round(performance.now() - t0);
-  const finalCategory: "pm2" | "mongo" | "nginx" | "archive" =
-    cat === "archive" ? "archive" : cat === "mongo" ? "mongo" : cat === "nginx" ? "nginx" : "pm2";
-  const result: ExtractedArchiveResult = {
-    id,
-    fileName,
-    files: [
-      {
-        name: cleanName,
-        category: finalCategory,
-        buffer: standaloneBuf,
-        size: standaloneBuf.byteLength,
-      },
-    ],
-    skipped: [],
-    totalBytes: standaloneBuf.byteLength,
-    durationMs,
-  };
-
-  self.postMessage({ type: "RESULT", payload: result } satisfies ZipWorkerResponse, [
-    standaloneBuf,
-  ]);
-}
 
 /** Decoded bytes per streamed chunk and per Wasm output window. */
 const OUTPUT_WINDOW = 8 * 1024 * 1024;
@@ -393,29 +210,6 @@ async function decodeWindows(
   }
 }
 
-/** Category of a log from its name and first bytes; a nested archive gets its suffix. */
-function identifyLog(
-  name: string,
-  cleanName: string,
-  head: Uint8Array,
-): Pick<ExtractedEntryResponse, "name" | "category"> {
-  const suffix = archiveSuffix(head);
-  if (suffix || isArchiveName(cleanName)) {
-    return {
-      name: suffix && !isArchiveName(cleanName) ? cleanName + suffix : cleanName,
-      category: "archive",
-    };
-  }
-  const sniffed = zip.classify_log_name_or_content(
-    name,
-    head.subarray(0, Math.min(head.byteLength, 4096)),
-  );
-  return {
-    name: cleanName,
-    category: sniffed === "mongo" ? "mongo" : sniffed === "nginx" ? "nginx" : "pm2",
-  };
-}
-
 type DecodeState = {
   /** Chosen from the first decoded window: streamed chunks or one whole buffer. */
   mode: "stream" | "whole" | undefined;
@@ -427,7 +221,7 @@ async function handleStreamDecode(job: StreamDecodeJob): Promise<void> {
 
   // Mutated inside the window callback, so kept in an object TypeScript does not narrow.
   const out: DecodeState = { mode: undefined, category: "pm2" };
-  let name = job.cleanName;
+  let { name } = job;
   let whole = new Uint8Array(0);
   let written = 0;
   // Full-window chunk buffers the parser handed back. Copying into one of them avoids
@@ -438,12 +232,11 @@ async function handleStreamDecode(job: StreamDecodeJob): Promise<void> {
   try {
     await decodeWindows(job, async (view) => {
       if (out.mode === undefined) {
-        const named = job.format === "gzip" ? job.cleanName : job.name;
-        ({ name, category: out.category } = identifyLog(named, job.cleanName, view));
-        const category = out.category;
-        const streamed = category === "pm2" || category === "mongo" || category === "nginx";
-        out.mode = job.stream && streamed ? "stream" : "whole";
-        if (job.stream && streamed) {
+        const file = identifyFile(job.name, view);
+        const { category } = file;
+        ({ name, category: out.category } = file);
+        out.mode = job.stream && category !== "archive" ? "stream" : "whole";
+        if (job.stream && category !== "archive") {
           const channel = new MessageChannel();
           recycle = channel.port1;
           recycle.onmessage = (e: MessageEvent<ArrayBuffer>) => {
@@ -510,17 +303,13 @@ async function handleStreamDecode(job: StreamDecodeJob): Promise<void> {
 }
 
 /** Decode this worker's chunks of a log that several workers share. */
-async function handleChunkDecode(
-  job: ChunkDecodeJob & { name: string; cleanName: string },
-): Promise<void> {
+async function handleChunkDecode(job: ChunkDecodeJob & { name: string }): Promise<void> {
   await ensureWasm();
   const inflater = new zip.ChunkInflater();
   try {
     await decodeChunks(job, inflater, zip.memory, (chunk) => {
       const log =
-        chunk.index === 0
-          ? { log: identifyLog(job.name, job.cleanName, new Uint8Array(chunk.buffer)) }
-          : {};
+        chunk.index === 0 ? { log: identifyFile(job.name, new Uint8Array(chunk.buffer)) } : {};
       self.postMessage({ type: "DECODED_CHUNK", payload: { ...chunk, ...log } }, [chunk.buffer]);
     });
     self.postMessage({ type: "CHUNKS_DONE", payload: { id: job.id } });
@@ -557,10 +346,6 @@ self.onmessage = async (e: MessageEvent<ZipWorkerMessage>) => {
       await handleChunkDecode(msg.payload);
     } else if (msg.type === "CHECKSUM") {
       await handleChecksum(msg.payload.file);
-    } else if (msg.type === "EXTRACT_ENTRY") {
-      await handleExtractEntry(msg.payload);
-    } else if (msg.type === "DECOMPRESS_GZ") {
-      await handleDecompressGz(msg.payload.fileBuffer, msg.payload.fileName, msg.payload.id);
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

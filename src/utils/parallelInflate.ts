@@ -14,9 +14,8 @@ export type ParallelInflateJob = {
   compressedSize: number;
   /** Decoded size from the ZIP central directory or the GZIP trailer. */
   expectedSize: number;
-  /** File name that is classified, and the one that is shown. */
+  /** Without a folder or the suffix of a gzip file. */
   name: string;
-  cleanName: string;
 };
 
 /**
@@ -161,7 +160,7 @@ export async function inflateParallel(
           worker.addEventListener("error", onError, { signal });
           const previous = ring[(first + team.length - 1) % team.length]!.port2;
           const next = ring[first]!.port1;
-          const payload: ChunkDecodeJob & { name: string; cleanName: string } = {
+          const payload: ChunkDecodeJob & { name: string } = {
             id,
             source,
             start,
@@ -174,7 +173,6 @@ export async function inflateParallel(
             previous,
             next,
             name: job.name,
-            cleanName: job.cleanName,
           };
           worker.postMessage({ type: "CHUNK_DECODE", payload }, [previous, next]);
         }),
@@ -185,20 +183,20 @@ export async function inflateParallel(
 
   try {
     if (failure !== undefined || endByte === undefined || !log) {
-      throw new Error(failure ?? `Truncated compressed data: ${job.cleanName}`);
+      throw new Error(failure ?? `Truncated compressed data: ${job.name}`);
     }
     if (job.format === "gzip") {
       const trailer = await source.slice(endByte, endByte + GZIP_TRAILER_BYTES).arrayBuffer();
       const sums = new DataView(trailer);
       if (sums.getUint32(0, true) !== crc32 || sums.getUint32(4, true) !== size % 2 ** 32) {
-        throw new Error(`Checksum mismatch for ${job.cleanName}`);
+        throw new Error(`Checksum mismatch for ${job.name}`);
       }
       // Like gzip itself, ignore padding or other bytes after the last member.
       const rest = source.slice(endByte + GZIP_TRAILER_BYTES);
       const magic = new Uint8Array(await rest.slice(0, 2).arrayBuffer());
       if (magic[0] === 0x1f) await inflateRest(team[0]!, job, rest, forward);
     } else if (size !== job.expectedSize) {
-      throw new Error(`Decoded size mismatch for ${job.cleanName}`);
+      throw new Error(`Decoded size mismatch for ${job.name}`);
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -248,7 +246,7 @@ function inflateRest(
         compressedSize: rest.size,
         expectedSize: 0,
         name: job.name,
-        cleanName: job.cleanName,
+        cleanName: job.name,
         stream: true,
       },
     });

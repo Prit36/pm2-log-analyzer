@@ -100,7 +100,6 @@ pub(crate) struct Output {
     pub commit: Function,
     /// Gets the name of an entry that holds no log.
     pub skipped: Function,
-    pub total: u64,
 }
 
 impl Output {
@@ -114,9 +113,7 @@ impl Output {
     }
 
     pub fn chunk(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.chunk.bytes(bytes)?;
-        self.total += bytes.len() as u64;
-        Ok(())
+        self.chunk.bytes(bytes)
     }
 
     pub fn commit(&self) -> io::Result<()> {
@@ -143,27 +140,11 @@ impl Output {
 
 /// Whether an entry may hold a log.
 pub(crate) fn is_wanted(name: &str, size: u64) -> bool {
-    size != 0 && !name.starts_with("__MACOSX/") && super::classify_by_name(name) != Some("skip")
+    size != 0 && !archive_core::is_ignored_file(name)
 }
 
-struct ManifestEntry {
-    name: String,
-    size: u64,
-    directory: bool,
-}
-
-to_json!(snake_case ManifestEntry { name, size, directory });
-
-fn extract_7z(blob: &Blob, output: &mut Output, on_manifest: &Function) -> io::Result<()> {
+fn extract_7z(blob: &Blob, output: &mut Output) -> io::Result<()> {
     let archive = sevenz::Archive::read(blob.length, |at, bytes| blob.read.read(at, bytes))?;
-    let entry = |file: &sevenz::File| ManifestEntry {
-        name: file.name.clone(),
-        size: file.size,
-        directory: file.folder.is_none(),
-    };
-    let manifest: Vec<_> = archive.files.iter().map(entry).collect();
-    on_manifest.text(&json_core::to_string(&manifest), 0)?;
-
     let wanted =
         |file: &sevenz::File| is_wanted(&file.name, file.size) && !archive.is_executable(file);
     for file in archive.files.iter().filter(|file| !wanted(file)) {
@@ -196,8 +177,7 @@ fn extract_tar(blob: &Blob, format: &str, output: &mut Output) -> io::Result<()>
 }
 
 js_core::export! {
-    /// Decodes a whole 7z archive, or a TAR one that may be compressed. Returns how many bytes
-    /// its logs have.
+    /// Decodes a whole 7z archive, or a TAR one that may be compressed.
     #[allow(clippy::too_many_arguments)]
     pub fn extract_archive_stream(
         length: f64,
@@ -207,8 +187,7 @@ js_core::export! {
         chunk: Function,
         commit: Function,
         skipped: Function,
-        on_manifest: Function,
-    ) -> io::Result<f64> {
+    ) -> io::Result<()> {
         let blob = Blob {
             length: length as u64,
             read,
@@ -218,12 +197,10 @@ js_core::export! {
             chunk,
             commit,
             skipped,
-            total: 0,
         };
         match format {
-            "7z" => extract_7z(&blob, &mut output, &on_manifest),
+            "7z" => extract_7z(&blob, &mut output),
             _ => extract_tar(&blob, format, &mut output),
-        }?;
-        Ok(output.total as f64)
+        }
     }
 }

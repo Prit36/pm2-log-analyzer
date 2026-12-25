@@ -17,6 +17,18 @@ pub use xz::XzDecoder;
 use inflate_core::{Gunzip, Inflater, WINDOW};
 use std::io;
 
+/// Whether a file cannot hold a log to show: hidden files, macOS metadata and error logs.
+/// The browser decides the same in `isIgnoredFile`.
+pub fn is_ignored_file(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(&path);
+    name.starts_with('.')
+        || name.starts_with("__macosx")
+        || path.starts_with("__macosx/")
+        || path.starts_with("__macosx\\")
+        || name.contains("error")
+}
+
 fn damaged(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what)
 }

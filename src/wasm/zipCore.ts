@@ -11,14 +11,10 @@ export type EntryCallbacks = [
   skipped: (path: string) => void,
 ];
 
-export type FastDecompressor = WasmObject & {
-  /** These return where the output is. */
-  decompress_deflate(compressed: Uint8Array, size: number): number;
-  decompress_gzip(compressed: Uint8Array): number;
-  decompress_lzma2(compressed: Uint8Array, size: number): number;
-  output_len(): number;
+export type Lzma2PartDecoder = WasmObject & {
+  /** Returns where the output is. */
+  decode(compressed: Uint8Array, size: number): number;
   output_crc(offset: number, length: number): number;
-  clear(): void;
 };
 
 export type InflateStream = WasmObject & {
@@ -71,12 +67,12 @@ export type XzBlockDecoder = WasmObject & {
 
 export type TarStream = WasmObject & {
   feed(bytes: Uint8Array): void;
-  /** Returns how many bytes the logs had. */
-  finish(): number;
+  /** Fails if the archive is not complete. */
+  finish(): void;
 };
 
 export type ZipCore = WasmCore & {
-  FastDecompressor: new () => FastDecompressor;
+  Lzma2PartDecoder: new () => Lzma2PartDecoder;
   InflateStream: new (gzip: boolean, outputCapacity: number) => InflateStream;
   ChunkInflater: new () => ChunkInflater;
   BzipScanner: new () => BzipScanner;
@@ -86,14 +82,12 @@ export type ZipCore = WasmCore & {
 
   /** The CRC-32 of the bytes after those that `previous` is the CRC-32 of. */
   crc32(bytes: Uint8Array, previous: number): number;
-  classify_log_name_or_content(name: string, sample: Uint8Array): string;
-  /** Returns how many bytes the logs had. */
   extract_archive_stream(
     length: number,
     format: string,
     read: ReadCallback,
-    ...callbacks: [...EntryCallbacks, onManifest: (json: string) => void]
-  ): number;
+    ...callbacks: EntryCallbacks
+  ): void;
   /** These list what is in an archive, as JSON. */
   inspect_tar_blob(length: number, read: ReadCallback): string;
   inspect_xz_blob(length: number, read: ReadCallback): string | undefined;

@@ -10,6 +10,7 @@
     "lint": "oxlint && tsc --noEmit",
     "lint:fix": "oxlint --fix && tsc --noEmit",
     "typecheck": "tsc --noEmit",
+    "test:unit": "node --import ./tests/unit/resolve.mjs --test \"tests/unit/*.test.mjs\"",
     "test:rust": "cargo test --workspace",
     "test:contract": "node tests/contract/run.mjs",
     "check:classes": "vite build && node scripts/check-classes.mjs",

@@ -30,7 +30,7 @@ export async function extractBzipTar(
   onEntry: (path: string, data: Uint8Array) => void,
   onSkipped: (path: string) => void,
   workerCap: number,
-): Promise<number> {
+): Promise<void> {
   const scanner = new zip.BzipScanner();
   let markers: Marker[];
   try {
@@ -133,7 +133,7 @@ export async function extractBzipTar(
       blockIndex++;
     }
     if (!ended) throw new Error("Truncated Bzip2 stream");
-    return tar.finish();
+    tar.finish();
   } finally {
     tar.free();
     for (const worker of workers) worker.terminate();

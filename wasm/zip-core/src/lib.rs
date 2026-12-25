@@ -1,7 +1,7 @@
 // JavaScript is the only caller of most of this crate.
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
-use inflate_core::{Gunzip, Inflater, Status, WINDOW, gunzip, inflate};
+use inflate_core::{Gunzip, Inflater, Status, WINDOW};
 
 mod browser_archive;
 mod bzip_parallel;
@@ -10,171 +10,20 @@ mod sevenzip;
 mod tar_stream;
 mod xz_parallel;
 
-fn classify_by_name(name: &str) -> Option<&'static str> {
-    let lower = name.to_ascii_lowercase().replace('\\', "/");
-    let file_name = lower.rsplit('/').next().unwrap_or(&lower);
-
-    // Skip hidden files, system files, OSX metadata
-    if file_name.starts_with('.') || file_name.starts_with("__macosx") {
-        return Some("skip");
-    }
-
-    // Skip error logs — they do not contain API timing metrics
-    if file_name.contains("error") {
-        return Some("skip");
-    }
-
-    if file_name.contains("nginx")
-        || file_name == "access"
-        || file_name.starts_with("access.")
-        || file_name.starts_with("access-")
-        || file_name.starts_with("access_")
-        || file_name.ends_with("-access.log")
-        || file_name.ends_with("_access.log")
-    {
-        return Some("nginx");
-    }
-
-    // Mongo patterns: mongod.log*, mongodb.log*, mongo*.log*
-    if file_name.starts_with("mongod")
-        || file_name.starts_with("mongodb")
-        || file_name.starts_with("mongo.")
-        || file_name.starts_with("mongo-")
-        || file_name.starts_with("mongo_")
-        || file_name.contains("mongod.log")
-        || file_name.contains("mongodb.log")
-    {
-        return Some("mongo");
-    }
-
-    // API / PM2 patterns: api-out.log*, pm2*, out.log, etc.
-    if file_name.contains("api-out")
-        || file_name.contains("api_out")
-        || file_name.starts_with("api.")
-        || file_name.starts_with("api-")
-        || file_name.contains("pm2")
-        || file_name.contains("out.log")
-    {
-        return Some("pm2");
-    }
-
-    None
-}
-
-fn classify_by_content(data: &[u8]) -> &'static str {
-    let sample_len = data.len().min(4096);
-    let sample = &data[..sample_len];
-
-    // Combined access logs quote the request immediately after a CLF timestamp.
-    // This check precedes generic HTTP detection because both contain GET/POST.
-    for line in sample.split(|byte| *byte == b'\n') {
-        if let Some(open) = line.iter().position(|byte| *byte == b'[') {
-            let stamp = &line[open + 1..];
-            if stamp.len() >= 30
-                && stamp[2] == b'/'
-                && stamp[6] == b'/'
-                && stamp[11] == b':'
-                && stamp[14] == b':'
-                && stamp[17] == b':'
-                && stamp[20] == b' '
-                && matches!(stamp[21], b'+' | b'-')
-                && stamp[26..29] == *b"] \""
-            {
-                return "nginx";
-            }
-        }
-    }
-
-    // Check for Mongo JSON or legacy formats
-    if sample.windows(8).any(|window| window == b"\"$date\"")
-        || sample.windows(5).any(|window| window == b"\"msg\"")
-        || sample.windows(5).any(|window| window == b"\"ctx\"")
-        || sample
-            .windows(15)
-            .any(|window| window == b"[initandlisten]")
-        || sample.windows(6).any(|window| window == b"[conn")
-    {
-        return "mongo";
-    }
-
-    // Check for HTTP / PM2 log lines
-    if sample
-        .windows(4)
-        .any(|window| window == b"GET " || window == b"POST")
-        || sample
-            .windows(4)
-            .any(|window| window == b"PUT " || window == b"HEAD")
-        || sample
-            .windows(7)
-            .any(|window| window == b"DELETE " || window == b"OPTIONS")
-        || sample.windows(6).any(|window| window == b"[cron]")
-        || sample.windows(5).any(|window| window == b"[PM2]")
-    {
-        return "pm2";
-    }
-
-    "unknown"
-}
-
-/// Zero-copy fast streaming decompressor for worker threads
-pub struct FastDecompressor {
-    inflater: Inflater,
+/// Decodes parts of a 7z archive into memory that it keeps between them.
+#[derive(Default)]
+pub struct Lzma2PartDecoder {
     output: Vec<u8>,
-    nested_output: Vec<u8>,
-}
-
-impl Default for FastDecompressor {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 js_core::export! {
-    impl FastDecompressor {
-        pub fn new() -> FastDecompressor {
-            FastDecompressor {
-                inflater: Inflater::new(),
-                output: Vec::new(),
-                nested_output: Vec::new(),
-            }
+    impl Lzma2PartDecoder {
+        pub fn new() -> Lzma2PartDecoder {
+            Lzma2PartDecoder::default()
         }
 
-        /// Decompress raw deflate bytes directly into linear memory.
-        /// Returns raw pointer in Wasm memory to avoid intermediate copies.
-        pub fn decompress_deflate(
-            &mut self,
-            compressed: &[u8],
-            uncompressed_size: usize,
-        ) -> Result<usize, &'static str> {
-            self.output.resize(uncompressed_size, 0);
-
-            if inflate(&mut self.inflater, compressed, &mut self.output)
-                .is_none_or(|(_, written)| written != uncompressed_size)
-            {
-                return Err("Deflate decompression failed: the data is damaged or cut off");
-            }
-
-            // If decompressed data has gzip magic bytes (nested gzip), decompress it
-            if self.output.len() >= 2 && self.output[0] == 0x1f && self.output[1] == 0x8b {
-                gunzip(&self.output, &mut self.nested_output)?;
-                std::mem::swap(&mut self.output, &mut self.nested_output);
-            }
-
-            Ok(self.output.as_ptr() as usize)
-        }
-
-        /// Decompress Gzip bytes directly into linear memory.
-        pub fn decompress_gzip(&mut self, gz_bytes: &[u8]) -> Result<usize, &'static str> {
-            gunzip(gz_bytes, &mut self.output)?;
-            Ok(self.output.as_ptr() as usize)
-        }
-
-        pub fn output_len(&self) -> usize {
-            self.output.len()
-        }
-
-        /// Decode a dictionary-reset LZMA2 range into a reusable worker output window.
-        pub fn decompress_lzma2(
+        /// Decodes LZMA2 data that starts with a dictionary reset, and returns where the output is.
+        pub fn decode(
             &mut self,
             compressed: &[u8],
             output_size: usize,
@@ -191,12 +40,6 @@ js_core::export! {
                 .and_then(|end| self.output.get(offset..end))
                 .ok_or("Invalid checksum range")?;
             Ok(simd_core::crc32(bytes, 0))
-        }
-
-        /// Release linear memory allocated for output buffer immediately.
-        pub fn clear(&mut self) {
-            self.output = Vec::new();
-            self.nested_output = Vec::new();
         }
     }
 }
@@ -298,25 +141,5 @@ js_core::export! {
             self.window_start = kept;
             self.end = kept;
         }
-    }
-}
-
-js_core::export! {
-    /// Fast classifier for standalone files or buffers
-    pub fn classify_log_name_or_content(name: &str, sample: &[u8]) -> String {
-        let named = classify_by_name(name);
-        if named == Some("skip") {
-            return "skip".to_string();
-        }
-        let content = classify_by_content(sample);
-        if content == "nginx" {
-            return content.to_string();
-        }
-        if let Some(cat) = named {
-            if cat != "unknown" {
-                return cat.to_string();
-            }
-        }
-        content.to_string()
     }
 }

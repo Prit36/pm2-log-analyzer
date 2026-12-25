@@ -1,3 +1,4 @@
+import { isIgnoredFile } from "../logs/kind";
 import { type ZipCore, zipCore } from "../wasm/zipCore";
 import type { SevenZipDecoded, SevenZipJob } from "./sevenZipDecodeWorker";
 
@@ -86,16 +87,14 @@ function decode(worker: Worker, job: SevenZipJob): Promise<SevenZipDecoded> {
   });
 }
 
-/** Parallelize only independently decodable LZMA2 ranges; retain the general decoder fallback. */
+/** Decodes archives of independent LZMA2 ranges in parallel, and returns false for others. */
 export async function extractSevenZip(
   file: File,
   zip: ZipCore,
   onEntry: (path: string, bytes: Uint8Array, crc32: number | null) => void,
   onSkipped: (path: string) => void,
-  shouldSkip: (path: string) => boolean,
-  workerCap = Math.max(4, Math.min(navigator.hardwareConcurrency || 4, 8)),
-  onManifest?: (files: SevenFile[]) => void,
-): Promise<number | undefined> {
+  workerCap: number,
+): Promise<boolean> {
   const tailStart = Math.max(0, file.size - 256 * 1024);
   const [signature, tail] = await Promise.all([
     file.slice(0, 32).arrayBuffer(),
@@ -107,17 +106,16 @@ export async function extractSevenZip(
     tailStart,
     file.size,
   );
-  if (!json) return;
+  if (!json) return false;
   // SAFETY: Rust serializes this exact metadata structure after validating the 7z header.
   const index = JSON.parse(json) as SevenIndex;
-  onManifest?.(index.files);
   const plans: { files: PlannedFile[]; segments: Segment[] }[] = [];
   for (const [blockIndex, block] of index.blocks.entries()) {
     let offset = 0;
     const files = index.files
       .filter((entry) => entry.block === blockIndex && !entry.directory && entry.size > 0)
       .map((entry) => {
-        const planned = { ...entry, offset, skip: shouldSkip(entry.name), checksum: 0 };
+        const planned = { ...entry, offset, skip: isIgnoredFile(entry.name), checksum: 0 };
         offset += entry.size;
         return planned;
       });
@@ -125,15 +123,15 @@ export async function extractSevenZip(
       offset !== block.unpacked ||
       files.some((entry) => !Number.isSafeInteger(entry.size) || entry.size > 0x7fffffff)
     )
-      return;
+      return false;
     // A folder-only CRC cannot be checked before emitting several files from that folder.
     if (block.crc !== null) {
-      if (files.length > 1) return;
-      if (files[0]?.crc !== null && files[0]?.crc !== block.crc) return;
+      if (files.length > 1) return false;
+      if (files[0]?.crc !== null && files[0]?.crc !== block.crc) return false;
       if (files[0] && files[0].crc === null) files[0].crc = block.crc;
     }
     const segments = await scanSegments(file, block);
-    if (!segments) return;
+    if (!segments) return false;
     plans.push({ files, segments });
   }
   const module = await zipCore.compile();
@@ -151,7 +149,6 @@ export async function extractSevenZip(
     Math.max(1, Math.floor((workerCap * 64 * 1024 * 1024) / workerBytes)),
   );
   const workers: Worker[] = [];
-  let totalBytes = 0;
   try {
     for (let index = 0; index < count; index++) {
       const worker = new Worker(new URL("./sevenZipDecodeWorker.ts", import.meta.url), {
@@ -228,7 +225,6 @@ export async function extractSevenZip(
               throw new Error(`7z checksum mismatch: ${entry.name}`);
             if (entry.skip) onSkipped(entry.name);
             else {
-              totalBytes += entry.size;
               onEntry(entry.name, output!, entry.crc);
               output = undefined;
               current = undefined;
@@ -239,7 +235,7 @@ export async function extractSevenZip(
         if (index + count < plan.segments.length) pending[slot] = schedule(index + count);
       }
     }
-    return totalBytes;
+    return true;
   } finally {
     for (const worker of workers) worker.terminate();
   }

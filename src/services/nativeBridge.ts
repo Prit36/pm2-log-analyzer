@@ -1,4 +1,4 @@
-import { ARCHIVE_EXTENSIONS } from "../utils/archiveFormats";
+import { ARCHIVE_EXTENSIONS } from "../logs/archives";
 import { invoke, listenProgress, onPathsDropped } from "./desktop";
 import { isDesktop } from "../utils/platform";
 import { formatNum, unreadMessage } from "../utils/format";

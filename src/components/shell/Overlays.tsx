@@ -5,7 +5,7 @@ import { appModeState, appModeStore, type AppMode } from "../../store/appModeSto
 import { analysisState } from "../../store/analysisStore";
 import { mongoState } from "../../store/mongoStore";
 import { nginxState } from "../../store/nginxStore";
-import { ARCHIVE_ACCEPT } from "../../utils/archiveFormats";
+import { ARCHIVE_ACCEPT } from "../../logs/archives";
 import { formatBytes } from "../../utils/format";
 import { ariaBool } from "../../utils/aria";
 import { cn } from "../../utils/cn";

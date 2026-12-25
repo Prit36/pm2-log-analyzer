@@ -1,24 +1,23 @@
-import { archiveSuffix, isArchiveName } from "../utils/archiveFormats";
+import { archiveSuffix, baseName, identifyFile, isArchiveName } from "../logs/archives";
+import { isIgnoredFile, type LogKind } from "../logs/kind";
 import type { ReadCallback } from "../wasm/core";
 import { type ZipCore, zipCore } from "../wasm/zipCore";
 import type { RarHelper } from "./rarSegments";
-import type { ZipWorkerResponse } from "./zipExtractWorker";
+import type { ExtractedEntryResponse } from "./zipExtractWorker";
 
-export type ArchiveEntryInfo = {
-  name: string;
-  category: "pm2" | "mongo" | "nginx" | "unknown" | "archive" | "skip";
-  size: number;
-};
+type ArchiveEntry = { name: string; size: number; directory: boolean };
+type TarEntry = ArchiveEntry & { offset: number };
+type RarEntry = ArchiveEntry & { packed: number; stored: boolean; crc32: number | null };
 
-type ManifestEntry = { name: string; size: number; directory: boolean };
-type TarEntry = ManifestEntry & { offset: number };
-type RarManifestEntry = ManifestEntry & { packed: number; stored: boolean; crc32: number | null };
+/** Whether an entry can hold a log or an archive. */
+const isWanted = (entry: ArchiveEntry) =>
+  !entry.directory && entry.size > 0 && !isIgnoredFile(entry.name);
 
 /** A log entry streamed in order as it decodes; `id` matches its ENTRY_RESULT numbering. */
 export type ArchiveStreamBegin = {
   id: number;
   name: string;
-  category: "pm2" | "mongo" | "nginx";
+  category: LogKind;
   size: number;
   /** CRC-32 of the bytes, when the archive stores it or the entry is small. */
   crc32?: number | undefined;
@@ -33,13 +32,22 @@ export type ArchivePass = {
 };
 
 export type ArchiveWorkerResponse =
-  | ZipWorkerResponse
-  | { type: "MANIFEST"; payload: ArchiveEntryInfo[] }
+  | { type: "ENTRY_RESULT"; payload: ExtractedEntryResponse }
   | { type: "STREAM_BEGIN"; payload: ArchiveStreamBegin }
   | { type: "STREAM_CHUNK"; payload: { id: number; offset: number; buffer: ArrayBuffer } }
   | { type: "STREAM_END"; payload: { id: number; size: number } }
   /** RAR member index groups for sibling decoders, posted before this worker decodes. */
-  | { type: "SPLIT"; payload: number[][] };
+  | { type: "SPLIT"; payload: number[][] }
+  | { type: "PROGRESS"; payload: { percent: number } }
+  | {
+      type: "RESULT";
+      payload: {
+        skipped: string[];
+        /** Entry ids and CRC-32s, from a checksum pass. */
+        checksums?: [number, number][] | undefined;
+      };
+    }
+  | { type: "ERROR"; payload: { message: string } };
 
 declare const self: {
   onmessage:
@@ -89,26 +97,16 @@ function sendEntry(
     return;
   }
   const checksum = storedCrc ?? (data.length <= SMALL_ENTRY ? zip.crc32(data, 0) : undefined);
-  const name = path.replace(/\\/g, "/").split("/").pop() || path;
+  const { name, category } = identifyFile(baseName(path), data);
   // SAFETY: the Rust streaming adapter and parallel 7z decoder allocate standalone output arrays.
   const buffer = data.buffer as ArrayBuffer;
-  const suffix = archiveSuffix(data);
-  const nested = suffix !== null || isArchiveName(name);
-  const cleanName = suffix && !isArchiveName(name) ? name + suffix : name;
-  const sniffed = zip.classify_log_name_or_content(name, data.subarray(0, 4096));
   self.postMessage(
     {
       type: "ENTRY_RESULT",
       payload: {
         id,
-        name: cleanName,
-        category: nested
-          ? "archive"
-          : sniffed === "mongo"
-            ? "mongo"
-            : sniffed === "nginx"
-              ? "nginx"
-              : "pm2",
+        name,
+        category,
         size: buffer.byteLength,
         buffer,
         crc32: checksum,
@@ -116,8 +114,7 @@ function sendEntry(
     },
     [buffer],
   );
-  if (reportProgress)
-    self.postMessage({ type: "PROGRESS", payload: { stage: `Extracted ${name}`, percent: 50 } });
+  if (reportProgress) self.postMessage({ type: "PROGRESS", payload: { percent: 50 } });
 }
 
 const STREAM_WINDOW = 8 * 1024 * 1024;
@@ -145,17 +142,15 @@ function createEntrySink(stream: boolean, reportProgress: boolean): EntrySink {
   let written = 0;
 
   const decide = (): "stream" | "whole" => {
-    const name = path.replace(/\\/g, "/").split("/").pop() || path;
     const head = window.subarray(0, filled);
-    const nested = archiveSuffix(head) !== null || isArchiveName(name);
-    if (!nested) {
-      const sniffed = zip.classify_log_name_or_content(name, head.subarray(0, 4096));
+    const { name, category } = identifyFile(baseName(path), head);
+    if (category !== "archive") {
       self.postMessage({
         type: "STREAM_BEGIN",
         payload: {
           id,
           name,
-          category: sniffed === "mongo" ? "mongo" : sniffed === "nginx" ? "nginx" : "pm2",
+          category,
           size,
           crc32:
             checksum ?? (filled === size && size <= SMALL_ENTRY ? zip.crc32(head, 0) : undefined),
@@ -261,41 +256,22 @@ function createEntrySink(stream: boolean, reportProgress: boolean): EntrySink {
   };
 }
 
-function entryInfo(path: string, size: number, isFile = true): ArchiveEntryInfo {
-  const name = path.replace(/\\/g, "/").split("/").pop() || path;
-  const category = zip.classify_log_name_or_content(name, new Uint8Array());
-  return {
-    name,
-    size,
-    category:
-      !isFile || category === "skip" || path.startsWith("__MACOSX/")
-        ? "skip"
-        : isArchiveName(name)
-          ? "archive"
-          : category === "mongo"
-            ? "mongo"
-            : category === "nginx"
-              ? "nginx"
-              : category === "pm2"
-                ? "pm2"
-                : "unknown",
-  };
-}
-
 /** RAR members from this size decode with a helper worker; below it the helper costs more than it saves. */
 const SEGMENTS_MIN_BYTES = 32 * 1024 * 1024;
+/** The largest array that every browser can make. */
+const MAX_ENTRY_BYTES = 0x7fffffff;
 /** Smaller RAR files cannot hold such a member of logs, so they start no helper. */
 const HELPER_MIN_FILE_BYTES = 1024 * 1024;
 
 /** Decode time of a RAR member: in the browser a stored member copies at about twice decode speed. */
-const rarCost = (entry: RarManifestEntry) => (entry.stored ? entry.size / 2 : entry.size);
+const rarCost = (entry: RarEntry) => (entry.stored ? entry.size / 2 : entry.size);
 
 /**
  * Splits independent RAR members over the fewest decoders that reach the shortest finish
  * (largest first, each to the least loaded). A group lists nested archives first, so their
  * own decoders start early, then logs in archive order.
  */
-function rarDecodeGroups(entries: RarManifestEntry[], wanted: number[], cap: number): number[][] {
+function rarDecodeGroups(entries: RarEntry[], wanted: number[], cap: number): number[][] {
   const byCost = wanted.toSorted((a, b) => rarCost(entries[b]!) - rarCost(entries[a]!));
   let best = [wanted];
   let bestSpan = Infinity;
@@ -342,6 +318,161 @@ async function warmUp(): Promise<void> {
   );
 }
 
+function readerOf(file: File): ReadCallback {
+  const reader = new FileReaderSync();
+  return (offset, target) => {
+    const bytes = reader.readAsArrayBuffer(file.slice(offset, offset + target.length));
+    if (bytes.byteLength !== target.length) throw new Error("Truncated archive input");
+    target.set(new Uint8Array(bytes));
+  };
+}
+
+type Extraction = {
+  file: File;
+  /** Decoders that this archive may use. */
+  decoderWorkers: number;
+  /** Posts logs while they decode, instead of whole. */
+  stream: boolean;
+  /** RAR member indices a sibling decoder extracts, from a SPLIT. */
+  members?: number[] | undefined;
+  onSkipped: (path: string) => void;
+};
+
+async function extractRar({ file, decoderWorkers, stream, members, onSkipped }: Extraction) {
+  const [{ rarCore }, rarSegments] = await Promise.all([
+    import("../wasm/rarCore"),
+    // Only this first decoder gets a helper, as it holds the largest member.
+    !members && decoderWorkers > 1 && file.size >= HELPER_MIN_FILE_BYTES
+      ? import("./rarSegments")
+      : undefined,
+  ]);
+  const rar = await rarCore.open();
+  let helper = rarSegments && (warmHelper ?? rarSegments.startRarHelper(await rarCore.compile()));
+  if (!rarSegments) warmHelper?.worker.terminate();
+  warmHelper = undefined;
+  const extractor = new rar.RarExtractor(file.size, readerOf(file));
+  try {
+    // SAFETY: Rust serializes validated RAR entry names, sizes and file types.
+    const entries = JSON.parse(extractor.manifest()) as RarEntry[];
+    // Every decoder reports its share of the whole archive, so the shares add up.
+    const progressTotal = entries.filter(isWanted).reduce((sum, { size }) => sum + size, 0);
+    let progressDone = 0;
+    let lastPercent = -1;
+    let indices = members ?? entries.map((_, index) => index);
+    if (!members) {
+      let decoders = 1;
+      if (!onlyIds && !checksums && !extractor.solid()) {
+        // Members of a non-solid archive decode independently, so siblings take some.
+        const wanted = indices.filter((index) => isWanted(entries[index]!));
+        for (const entry of entries) if (!isWanted(entry)) onSkipped(entry.name);
+        const groups = rarDecodeGroups(entries, wanted, Math.min(decoderWorkers, 4));
+        if (groups.length > 1) self.postMessage({ type: "SPLIT", payload: groups.slice(1) });
+        indices = groups[0]!;
+        decoders = groups.length;
+      }
+      // The helper is one more decoder. With nested archives the parsers are the limit,
+      // so it would only take their processor time.
+      if (decoders >= decoderWorkers || entries.some((entry) => isArchiveName(entry.name))) {
+        helper?.worker.terminate();
+        helper = undefined;
+      }
+    }
+    for (const index of indices) {
+      const entry = entries[index]!;
+      if (!isWanted(entry) || (onlyIds && !onlyIds.has(index + 1))) {
+        onSkipped(entry.name);
+        extractor.skip(index);
+        continue;
+      }
+      if (entry.size > MAX_ENTRY_BYTES)
+        throw new Error(`RAR entry exceeds the browser size limit: ${entry.name}`);
+      const sink = createEntrySink(stream, false);
+      // Ids follow the manifest, so entries keep archive order across decoders.
+      entrySeq = index;
+      sink.begin(entry.name, entry.size, entry.crc32);
+      const write = (bytes: Uint8Array) => {
+        sink.write(bytes);
+        progressDone += bytes.length;
+        const percent = Math.floor((progressDone * 100) / progressTotal);
+        if (percent === lastPercent) return;
+        lastPercent = percent;
+        self.postMessage({ type: "PROGRESS", payload: { percent } });
+      };
+      const range = helper ? extractor.split_range(index) : [];
+      if (rarSegments && helper && range.length > 0 && entry.size >= SEGMENTS_MIN_BYTES) {
+        const padding = rar.rar_segment_padding();
+        await rarSegments.decodeRarSegments(file, extractor, helper, index, range, padding, write);
+      } else extractor.extract(index, write);
+      sink.end();
+    }
+  } finally {
+    extractor.free();
+    helper?.worker.terminate();
+  }
+}
+
+/** Reads the entries of an archive that is not compressed straight from the file. */
+async function extractPlainTar({ file, onSkipped }: Extraction) {
+  // SAFETY: Rust's TAR reader validates metadata, entry offsets and input bounds.
+  const entries = JSON.parse(zip.inspect_tar_blob(file.size, readerOf(file))) as TarEntry[];
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(2, entries.length) }, async () => {
+      while (next < entries.length) {
+        const index = next++;
+        const entry = entries[index]!;
+        if (!isWanted(entry)) {
+          onSkipped(entry.name);
+          continue;
+        }
+        if (entry.size > MAX_ENTRY_BYTES)
+          throw new Error(`Archive entry exceeds the browser size limit: ${entry.name}`);
+        const buffer = await file.slice(entry.offset, entry.offset + entry.size).arrayBuffer();
+        // Numbered by position, since two reads may finish in either order.
+        sendEntry(entry.name, new Uint8Array(buffer), null, true, index + 1);
+      }
+    }),
+  );
+}
+
+/** Decodes any archive but RAR from its start to its end. */
+function extractInOrder({ file, stream, onSkipped }: Extraction, format: string) {
+  const sink = createEntrySink(stream, true);
+  zip.extract_archive_stream(
+    file.size,
+    format,
+    readerOf(file),
+    (path, size) => sink.begin(path, size),
+    (bytes) => sink.write(bytes),
+    () => sink.end(),
+    onSkipped,
+  );
+}
+
+async function extract(archive: Extraction): Promise<void> {
+  const { file, decoderWorkers, onSkipped } = archive;
+  const [header, openedZip] = await Promise.all([file.slice(0, 512).arrayBuffer(), zipCore.open()]);
+  zip = openedZip;
+  const suffix = archiveSuffix(new Uint8Array(header)) ?? /\.(?:rar|tar)$/i.exec(file.name)?.[0];
+  const format = suffix?.slice(1).toLowerCase() ?? "tar";
+  if (format === "rar") return extractRar(archive);
+  if (format === "tar" && suffix) return extractPlainTar(archive);
+  if (format === "7z") {
+    if (file.size < 32) throw new Error("Truncated 7z archive header");
+    const { extractSevenZip } = await import("./sevenZipExtractor");
+    if (await extractSevenZip(file, zip, sendEntry, onSkipped, decoderWorkers)) return;
+  }
+  if (format === "xz" && decoderWorkers > 1) {
+    const { extractXzTar } = await import("./xzExtractor");
+    if (await extractXzTar(file, zip, sendEntry, onSkipped, decoderWorkers)) return;
+  }
+  if (format === "bz2" && decoderWorkers > 1 && file.size >= 1024 * 1024) {
+    const { extractBzipTar } = await import("./bzipExtractor");
+    return extractBzipTar(file, zip, sendEntry, onSkipped, decoderWorkers);
+  }
+  extractInOrder(archive, format);
+}
+
 self.onmessage = async ({ data }) => {
   if (data.warmUp) {
     // An upload that needs a decoder which failed to load reports it.
@@ -350,218 +481,13 @@ self.onmessage = async ({ data }) => {
   }
   uploadArrived = true;
   const { file, decoderWorkers, stream = false, members, pass } = data;
-  const t0 = performance.now();
   onlyIds = pass?.only && new Set(pass.only);
   checksums = pass?.checksums ? [] : undefined;
+  const skipped: string[] = [];
+  const onSkipped = (path: string) => skipped.push(path);
   try {
-    const [header, openedZip] = await Promise.all([
-      file.slice(0, 512).arrayBuffer(),
-      zipCore.open(),
-    ]);
-    zip = openedZip;
-    const suffix = archiveSuffix(new Uint8Array(header));
-    if (suffix === ".7z" && file.size < 32) throw new Error("Truncated 7z archive header");
-    const skipped: string[] = [];
-    const onManifest = (entries: ManifestEntry[]) => {
-      self.postMessage({
-        type: "MANIFEST",
-        payload: entries.map((entry) => entryInfo(entry.name, entry.size, !entry.directory)),
-      });
-    };
-    let totalBytes: number | undefined;
-    if (suffix === ".rar" || /\.rar$/i.test(file.name)) {
-      const [{ rarCore }, rarSegments] = await Promise.all([
-        import("../wasm/rarCore"),
-        // Only this first decoder gets a helper, as it holds the largest member.
-        !members && decoderWorkers > 1 && file.size >= HELPER_MIN_FILE_BYTES
-          ? import("./rarSegments")
-          : undefined,
-      ]);
-      const rar = await rarCore.open();
-      let helper =
-        rarSegments && (warmHelper ?? rarSegments.startRarHelper(await rarCore.compile()));
-      if (!rarSegments) warmHelper?.worker.terminate();
-      warmHelper = undefined;
-      const reader = new FileReaderSync();
-      const extractor = new rar.RarExtractor(file.size, (offset, target) => {
-        const bytes = reader.readAsArrayBuffer(file.slice(offset, offset + target.length));
-        if (bytes.byteLength !== target.length) throw new Error("Truncated RAR input");
-        target.set(new Uint8Array(bytes));
-      });
-      try {
-        // SAFETY: Rust serializes validated RAR entry names, sizes and file types.
-        const entries = JSON.parse(extractor.manifest()) as RarManifestEntry[];
-        totalBytes = 0;
-        const extractable = (entry: ManifestEntry) =>
-          entryInfo(entry.name, entry.size, !entry.directory).category !== "skip" && entry.size > 0;
-        // Every decoder reports its share of the whole archive, so the shares add up.
-        const progressTotal = entries.reduce(
-          (sum, entry) => (extractable(entry) ? sum + entry.size : sum),
-          0,
-        );
-        let progressDone = 0;
-        let lastPercent = -1;
-        let indices = members ?? entries.map((_, index) => index);
-        if (!members) {
-          onManifest(entries);
-          let decoders = 1;
-          if (!pass && !extractor.solid()) {
-            // Members of a non-solid archive decode independently, so siblings take some.
-            const wanted = indices.filter((index) => extractable(entries[index]!));
-            for (const entry of entries) if (!extractable(entry)) skipped.push(entry.name);
-            const groups = rarDecodeGroups(entries, wanted, Math.min(decoderWorkers, 4));
-            if (groups.length > 1) self.postMessage({ type: "SPLIT", payload: groups.slice(1) });
-            indices = groups[0]!;
-            decoders = groups.length;
-          }
-          // The helper is one more decoder. With nested archives the parsers are the limit,
-          // so it would only take their processor time.
-          if (decoders >= decoderWorkers || entries.some((entry) => isArchiveName(entry.name))) {
-            helper?.worker.terminate();
-            helper = undefined;
-          }
-        }
-        for (const index of indices) {
-          const entry = entries[index]!;
-          if (!extractable(entry) || (onlyIds && !onlyIds.has(index + 1))) {
-            skipped.push(entry.name);
-            extractor.skip(index);
-            continue;
-          }
-          if (entry.size > 0x7fffffff)
-            throw new Error(`RAR entry exceeds the browser size limit: ${entry.name}`);
-          const sink = createEntrySink(stream, false);
-          // Ids follow the manifest, so entries keep archive order across decoders.
-          entrySeq = index;
-          sink.begin(entry.name, entry.size, entry.crc32);
-          const write = (bytes: Uint8Array) => {
-            sink.write(bytes);
-            progressDone += bytes.length;
-            const percent = Math.floor((progressDone * 100) / progressTotal);
-            if (percent !== lastPercent) {
-              lastPercent = percent;
-              self.postMessage({
-                type: "PROGRESS",
-                payload: { stage: `Extracting ${entry.name}`, percent },
-              });
-            }
-          };
-          const range = helper ? extractor.split_range(index) : [];
-          if (rarSegments && helper && range.length > 0 && entry.size >= SEGMENTS_MIN_BYTES) {
-            const padding = rar.rar_segment_padding();
-            await rarSegments.decodeRarSegments(
-              file,
-              extractor,
-              helper,
-              index,
-              range,
-              padding,
-              write,
-            );
-          } else extractor.extract(index, write);
-          totalBytes += entry.size;
-          sink.end();
-        }
-      } finally {
-        extractor.free();
-        helper?.worker.terminate();
-      }
-    }
-    if (suffix === ".7z") {
-      const { extractSevenZip } = await import("./sevenZipExtractor");
-      totalBytes = await extractSevenZip(
-        file,
-        zip,
-        sendEntry,
-        (path) => skipped.push(path),
-        (path) => entryInfo(path, 1).category === "skip",
-        decoderWorkers,
-        onManifest,
-      );
-    }
-    if (suffix === ".xz" && decoderWorkers > 1) {
-      const { extractXzTar } = await import("./xzExtractor");
-      totalBytes = await extractXzTar(
-        file,
-        zip,
-        sendEntry,
-        (path) => skipped.push(path),
-        decoderWorkers,
-      );
-    }
-    if (totalBytes === undefined) {
-      const reader = new FileReaderSync();
-      const read: ReadCallback = (offset, target) => {
-        const bytes = reader.readAsArrayBuffer(file.slice(offset, offset + target.length));
-        if (bytes.byteLength !== target.length) throw new Error("Truncated archive input");
-        target.set(new Uint8Array(bytes));
-      };
-      if (suffix === ".tar" || (suffix === null && /\.tar$/i.test(file.name))) {
-        // SAFETY: Rust's TAR reader validates metadata, entry offsets and input bounds.
-        const entries = JSON.parse(zip.inspect_tar_blob(file.size, read)) as TarEntry[];
-        onManifest(entries);
-        totalBytes = 0;
-        let next = 0;
-        await Promise.all(
-          Array.from({ length: Math.min(2, entries.length) }, async () => {
-            while (next < entries.length) {
-              const index = next++;
-              const entry = entries[index]!;
-              if (
-                entryInfo(entry.name, entry.size, !entry.directory).category === "skip" ||
-                entry.size === 0
-              ) {
-                skipped.push(entry.name);
-                continue;
-              }
-              if (entry.size > 0x7fffffff)
-                throw new Error(`Archive entry exceeds the browser size limit: ${entry.name}`);
-              const buffer = await file
-                .slice(entry.offset, entry.offset + entry.size)
-                .arrayBuffer();
-              totalBytes! += buffer.byteLength;
-              // Numbered by position, since two reads may finish in either order.
-              sendEntry(entry.name, new Uint8Array(buffer), null, true, index + 1);
-            }
-          }),
-        );
-      } else if (suffix === ".bz2" && decoderWorkers > 1 && file.size >= 1024 * 1024) {
-        const { extractBzipTar } = await import("./bzipExtractor");
-        totalBytes = await extractBzipTar(
-          file,
-          zip,
-          sendEntry,
-          (path) => skipped.push(path),
-          decoderWorkers,
-        );
-      } else {
-        const sink = createEntrySink(stream, true);
-        totalBytes = zip.extract_archive_stream(
-          file.size,
-          suffix?.slice(1) ?? (/\.rar$/i.test(file.name) ? "rar" : "tar"),
-          read,
-          (path, size) => sink.begin(path, size),
-          (bytes) => sink.write(bytes),
-          () => sink.end(),
-          (path) => skipped.push(path),
-          (json) => {
-            // SAFETY: Rust serializes validated archive entries using this exact structure.
-            onManifest(JSON.parse(json) as ManifestEntry[]);
-          },
-        );
-      }
-    }
-    self.postMessage({
-      type: "RESULT",
-      payload: {
-        fileName: file.name,
-        files: [],
-        skipped,
-        totalBytes,
-        durationMs: Math.round(performance.now() - t0),
-        checksums,
-      },
-    });
+    await extract({ file, decoderWorkers, stream, members, onSkipped });
+    self.postMessage({ type: "RESULT", payload: { skipped, checksums } });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     self.postMessage({ type: "ERROR", payload: { message } });
