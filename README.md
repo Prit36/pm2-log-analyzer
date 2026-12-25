@@ -539,7 +539,7 @@ The results are added to `scripts/bench/history.json` unless `--no-history` is g
 │   │   ├── pm2/ mongo/ nginx/ # One dashboard each: views, tables, charts, drawer
 │   │   ├── charts/        # SVG chart parts
 │   │   └── ui/            # Shared table, drawer, KPI card, filter and form parts
-│   ├── export/            # Excel reports: writer (xlsx.ts), native charts (chart.ts), shared design (report.ts), one file per report
+│   ├── export/            # Excel reports: writer (xlsx.ts), native charts (chart.ts), look (kit.ts), shared sheets (overview.ts, table.ts, reportCharts.ts), one file per report
 │   ├── session/           # What the user can do: import, cancel, clear, filter, look at details
 │   ├── store/             # What the page shows: a store for each dashboard, one for the app
 │   ├── engine/            # The contract of both engines (engine.ts), the browser's and the desktop's

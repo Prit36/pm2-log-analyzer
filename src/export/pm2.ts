@@ -15,39 +15,36 @@ import { pm2Store } from "../store/pm2Store";
 import { formatShare, formatDate, formatMs, formatNum, plural } from "../preferences/numbers";
 import { p95Range, sumLatencyBins } from "../logs/latencyBins";
 import type { Chart } from "./chart";
+import { countAxis, days, ERROR, type Kit, MUTED, ratio } from "./kit";
 import {
-  type SourceInfo,
-  saveReport,
-  chartData,
-  nothingToExport,
-  countAxis,
-  countChart,
-  days,
-  ERROR,
-  FIRST_ROW,
-  fillTime,
   generated,
-  heatmapSheet,
-  hourlyChart,
-  hourLabels,
-  latencyChart,
-  latencySheet,
-  MAX_TABLE_ROWS,
+  type Kpi,
   methodRuns,
-  MUTED,
   overviewSheet,
   periodText,
-  rateTotal,
-  ratio,
-  tableSheet,
-  timeAxis,
-  type Field,
-  type Kit,
-  type Kpi,
   type RankedItem,
-  type TableInfo,
+} from "./overview";
+import {
+  chartData,
+  countChart,
+  fillTime,
+  heatmapSheet,
+  hourLabels,
+  hourlyChart,
+  latencyChart,
+  latencySheet,
+  timeAxis,
+} from "./reportCharts";
+import { nothingToExport, saveReport, type SourceInfo } from "./save";
+import {
   endpointColumns,
-} from "./report";
+  type Field,
+  FIRST_ROW,
+  MAX_TABLE_ROWS,
+  rateTotal,
+  type TableInfo,
+  tableSheet,
+} from "./table";
 import { excelTime, sheetRef } from "./xlsx";
 
 const LIST_ITEMS = 8;

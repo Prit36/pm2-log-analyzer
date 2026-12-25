@@ -19,11 +19,6 @@ import the same files on both targets, which holds them together.
 - [ ] `nginx-core` has its own histogram of durations, with finer buckets than `Latencies` in
       `request-core`. One type would change its percentiles.
 
-## Size
-
-- [ ] `src/export/report.ts` (about 1,400 lines) has the look of a workbook, its overview sheet and
-      its tables. Three modules would each be easier to read.
-
 ## Waits for a decision
 
 - An archive with "error" in its name, such as `error-logs.zip`: the browser imports it, the

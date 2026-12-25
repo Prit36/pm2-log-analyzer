@@ -27,47 +27,51 @@ import { formatShare, formatDate, formatMs, formatNum, plural } from "../prefere
 import type { Chart } from "./chart";
 import { DAY_MS, HOUR_MS } from "../preferences/timeBuckets";
 import {
-  type SourceInfo,
-  saveReport,
-  chartData,
-  nothingToExport,
   bytesAxis,
   countAxis,
-  countChart,
   days,
   ERROR,
-  fillTime,
-  FIRST_ROW,
-  generated,
-  heatmapSheet,
-  hourlyChart,
-  hourLabels,
   INK,
-  latencyChart,
-  latencySheet,
-  MAX_TABLE_ROWS,
-  methodRuns,
+  type Kit,
   MONO,
   MUTED,
+  ratio,
+  TAG,
+  WARN,
+} from "./kit";
+import {
+  type Fact,
+  generated,
+  type Kpi,
+  methodRuns,
   overviewSheet,
   periodText,
-  ratio,
-  tableSheet,
-  TAG,
-  timeAxis,
-  WARN,
-  type Fact,
-  type Field,
-  type Kit,
-  type Kpi,
-  type NumberField,
   type RankedItem,
   type RankedList,
-  type TableInfo,
-  endpointColumns,
-  statusColumn,
+} from "./overview";
+import {
+  chartData,
+  countChart,
+  fillTime,
+  heatmapSheet,
+  hourLabels,
+  hourlyChart,
+  latencyChart,
+  latencySheet,
   statusChart,
-} from "./report";
+  timeAxis,
+} from "./reportCharts";
+import { nothingToExport, saveReport, type SourceInfo } from "./save";
+import {
+  endpointColumns,
+  type Field,
+  FIRST_ROW,
+  MAX_TABLE_ROWS,
+  type NumberField,
+  statusColumn,
+  type TableInfo,
+  tableSheet,
+} from "./table";
 import { excelTime, sheetRef } from "./xlsx";
 
 const LIST_ITEMS = 8;

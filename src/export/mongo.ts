@@ -39,38 +39,33 @@ import {
 } from "../preferences/numbers";
 import type { Chart } from "./chart";
 import { DAY_MS, HOUR_MS } from "../preferences/timeBuckets";
+import { countAxis, days, INK, type Kit, MONO, MUTED, ratio, TAG } from "./kit";
 import {
-  saveReport,
-  type SourceInfo,
-  nothingToExport,
-  chartData,
-  countAxis,
-  countChart,
-  days,
-  FIRST_ROW,
-  fillTime,
+  type Fact,
   generated,
-  hourlyChart,
-  INK,
-  latencyChart,
-  latencySheet,
-  MAX_TABLE_ROWS,
-  MONO,
-  MUTED,
+  type Kpi,
   overviewSheet,
   periodText,
-  ratio,
-  TAG,
-  tableSheet,
-  timeAxis,
-  type Fact,
-  type Field,
-  type Kit,
-  type Kpi,
-  type NumberField,
   type RankedItem,
+} from "./overview";
+import {
+  chartData,
+  countChart,
+  fillTime,
+  hourlyChart,
+  latencyChart,
+  latencySheet,
+  timeAxis,
+} from "./reportCharts";
+import { nothingToExport, saveReport, type SourceInfo } from "./save";
+import {
+  type Field,
+  FIRST_ROW,
+  MAX_TABLE_ROWS,
+  type NumberField,
   type TableInfo,
-} from "./report";
+  tableSheet,
+} from "./table";
 import { excelTime, sheetRef, type Run } from "./xlsx";
 
 const LIST_ITEMS = 8;

@@ -14,29 +14,11 @@ import { formatShare, formatMs, formatMsTick, formatNum, plural } from "../prefe
 import { binOf, LATENCY_BIN_COUNT } from "../logs/latencyBins";
 import type { Chart } from "./chart";
 import { HOUR_MS } from "../preferences/timeBuckets";
-import {
-  days,
-  FIRST_ROW,
-  generated,
-  INK,
-  latencySheet,
-  MAX_TABLE_ROWS,
-  overviewSheet,
-  ratio,
-  saveWorkbook,
-  slug,
-  sourceInfo,
-  MONO,
-  MUTED,
-  TAG,
-  tableSheet,
-  type Fact,
-  type Field,
-  type Kit,
-  type RankedItem,
-  statusColumn,
-  statusChart,
-} from "./report";
+import { days, INK, type Kit, MONO, MUTED, ratio, TAG } from "./kit";
+import { type Fact, generated, overviewSheet, type RankedItem } from "./overview";
+import { latencySheet, statusChart } from "./reportCharts";
+import { saveWorkbook, slug, sourceInfo } from "./save";
+import { type Field, FIRST_ROW, MAX_TABLE_ROWS, statusColumn, tableSheet } from "./table";
 import { excelTime, sheetRef } from "./xlsx";
 import { pickDays } from "../store/pm2Rows";
 import { pm2FilterNotes, timeSheets, type Point } from "./pm2";

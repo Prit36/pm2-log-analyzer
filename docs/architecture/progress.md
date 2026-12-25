@@ -3,6 +3,12 @@
 Newest first. Every entry is one or more commits, checked with what is now
 `pnpm check`, and names what was found on the way.
 
+## 10. Excel reports
+
+- One module had five jobs in 1,500 lines. Each is a module of its own now: the look (`kit.ts`),
+  saving (`save.ts`), the first sheet (`overview.ts`), tables (`table.ts`), and the charts that
+  several reports have (`reportCharts.ts`). No code changed.
+
 ## 9. Damaged logs
 
 - Contract tests of good copies of damaged logs, of wrong bytes that only a checksum shows, and an
