@@ -47,11 +47,10 @@ function* compare(browser, desktop, path) {
   }
 }
 
-/** The rows in one order: the page sorts them, and threads find them in another one each time. */
+/** Endpoints in one order: `merge` in `pm2-core` orders them by a hash that differs per target. */
 function sorted(mode, report) {
   if (mode !== "pm2" || !report) return report;
-  const by = (rows, name) => rows.toSorted((a, b) => (name(a) < name(b) ? -1 : 1));
-  return { ...report, api: by(report.api, (it) => it.key), cron: by(report.cron, (it) => it.name) };
+  return { ...report, api: report.api.toSorted((a, b) => (a.key < b.key ? -1 : 1)) };
 }
 
 let compared = 0;

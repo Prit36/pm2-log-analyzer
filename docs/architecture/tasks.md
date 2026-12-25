@@ -6,9 +6,10 @@ Ordered by value. Finished ones are in [progress.md](progress.md).
 
 - [ ] Browser: after a parser worker crashed, its dashboard still names the logs that were lost,
       also next to logs that are added later. No such crash is known: workers catch what they call.
-- [ ] PM2 endpoints with the same value, such as the same p95, come in the order in which threads found
-      them, which can change from one import to the next. Sorting them by name first would undo the
-      fast sort of `src/pm2/endpoints.ts`, which reports with 130,000 endpoints need.
+- [ ] PM2 endpoints with the same value, such as the same p95, are in the order of a hash of their path
+      (`merge` in `wasm/pm2-core/src/report/rows.rs`). It is the same for every import, but not the
+      same in the browser and on the desktop, nor the one of the first commit. By name would be nicer
+      to read; it must not slow down reports with 130,000 endpoints.
 
 ## Two places for one thing
 
