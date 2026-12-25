@@ -3,6 +3,7 @@ import type { LogKind } from "../logs/kind";
 import type { LogFile } from "../logs/logFile";
 import { formatBytes, plural } from "../preferences/numbers";
 import { appStore } from "../store/appStore";
+import { LOG_STORES } from "../store/stores";
 import { createKit, design, KIND_NAME, type Kit } from "./kit";
 import { buildXlsx, downloadXlsx } from "./xlsx";
 
@@ -50,6 +51,13 @@ export function saveReport(
   const from = sourceInfo(files);
   const title = `${KIND_NAME[kind]} report · ${from.title}`;
   return saveWorkbook(kind, { title, subject: from.title, fileName }, (kit) => build(kit, from));
+}
+
+/** For a report that asks the engine: fails if other logs were loaded since it began with `files`. */
+export function expectSameLogs(kind: LogKind, files: LogFile[]): void {
+  if (LOG_STORES[kind].getState().files !== files) {
+    throw new Error("The logs changed during the export");
+  }
 }
 
 export const nothingToExport = () => appStore.getState().showToast("Nothing to export yet");

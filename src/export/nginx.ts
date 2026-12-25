@@ -61,7 +61,7 @@ import {
   statusChart,
   timeAxis,
 } from "./reportCharts";
-import { nothingToExport, saveReport, type SourceInfo } from "./save";
+import { expectSameLogs, nothingToExport, saveReport, type SourceInfo } from "./save";
 import {
   endpointColumns,
   type Field,
@@ -224,6 +224,7 @@ export async function exportNginxReport(): Promise<void> {
   await saveReport("nginx", "nginx-report", files, async (kit, from) => {
     // The worker starts while the core lists every endpoint, not only the table's.
     const result = await queryNginx({ ...filters, topN: 0, sourceSort: "count" });
+    expectSameLogs("nginx", files);
     await kit.book.ready;
     await buildReport(kit, result, filters, from);
   });

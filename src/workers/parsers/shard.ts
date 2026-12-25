@@ -132,8 +132,4 @@ export class Shard {
       answers.map(({ buffer }) => buffer),
     );
   }
-
-  heapBytes(): number {
-    return this.#core.memory.buffer.byteLength;
-  }
 }

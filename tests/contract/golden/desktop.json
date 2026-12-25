@@ -37,7 +37,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -355,7 +354,6 @@
           "dones": 0,
           "fails": 0,
           "jobs": 0,
-          "slowestRun": 0,
           "starts": 0
         },
         "dailyStats": [],
@@ -622,7 +620,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -894,7 +891,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -961,7 +957,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -1233,7 +1228,6 @@
           "dones": 30800,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 30800
         },
         "dailyStats": "3 rows #74b4ea40bf82",
@@ -1300,7 +1294,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -1906,7 +1899,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -1934,13 +1926,13 @@
         "unmatchedSample": "40 rows #03b542b62926"
       },
       "views": {
-        "exact paths": "1113711 characters #eb693cd51c46",
-        "failed cron jobs": "27816 characters #28985f6cbe07",
-        "one cron job": "28023 characters #38353e5cf07c",
-        "one day": "28276 characters #94a84ef4f1a8",
-        "paths without query": "880967 characters #4ca99bdf9e06",
-        "server errors": "28229 characters #bef3d6ca63fe",
-        "slow requests": "28380 characters #ac8cda0e5af0"
+        "exact paths": "1113693 characters #8fbe615e9137",
+        "failed cron jobs": "27801 characters #ef410881b0cb",
+        "one cron job": "28005 characters #0c693465d2d9",
+        "one day": "28258 characters #539cd9523f21",
+        "paths without query": "880949 characters #d73bfde9ba50",
+        "server errors": "28211 characters #8a38802c1f4f",
+        "slow requests": "28362 characters #9fd7d51556e1"
       }
     },
     "workbooks": {
@@ -2346,7 +2338,6 @@
           "dones": 1177,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 1177
         },
         "dailyStats": "3 rows #cecdaa3685f6",
@@ -2495,7 +2486,6 @@
           "dones": 30800,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 30800
         },
         "dailyStats": "3 rows #74b4ea40bf82",
@@ -2562,7 +2552,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -2629,7 +2618,6 @@
           "dones": 407,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3983,
           "starts": 407
         },
         "dailyStats": "2 rows #672bf29a245c",
@@ -2800,7 +2788,6 @@
           "dones": 407,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3983,
           "starts": 407
         },
         "dailyStats": "2 rows #672bf29a245c",
@@ -2866,7 +2853,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -2933,7 +2919,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -3000,7 +2985,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -3272,7 +3256,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -3544,7 +3527,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -3693,7 +3675,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -4194,7 +4175,6 @@
           "dones": 1177,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 1177
         },
         "dailyStats": "3 rows #cecdaa3685f6",
@@ -4467,7 +4447,6 @@
           "dones": 1177,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 1177
         },
         "dailyStats": "3 rows #cecdaa3685f6",
@@ -4557,7 +4536,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -4647,7 +4625,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -5088,7 +5065,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -5360,7 +5336,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -5428,7 +5403,6 @@
           "dones": 0,
           "fails": 0,
           "jobs": 0,
-          "slowestRun": 0,
           "starts": 0
         },
         "dailyStats": [],
@@ -5488,7 +5462,6 @@
           "dones": 0,
           "fails": 0,
           "jobs": 0,
-          "slowestRun": 0,
           "starts": 0
         },
         "dailyStats": [],
@@ -5548,7 +5521,6 @@
           "dones": 0,
           "fails": 0,
           "jobs": 0,
-          "slowestRun": 0,
           "starts": 0
         },
         "dailyStats": [],
@@ -5607,7 +5579,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -5777,7 +5748,6 @@
           "dones": 1177,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 1177
         },
         "dailyStats": "3 rows #cecdaa3685f6",
@@ -6050,7 +6020,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -6115,7 +6084,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -6649,7 +6617,6 @@
           "dones": 407,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3983,
           "starts": 407
         },
         "dailyStats": "2 rows #672bf29a245c",
@@ -6938,7 +6905,6 @@
           "dones": 407,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3983,
           "starts": 407
         },
         "dailyStats": "2 rows #672bf29a245c",
@@ -7128,7 +7094,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -7403,7 +7368,6 @@
           "dones": 407,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3983,
           "starts": 407
         },
         "dailyStats": "2 rows #672bf29a245c",
@@ -7675,7 +7639,6 @@
           "dones": 407,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3983,
           "starts": 407
         },
         "dailyStats": "2 rows #672bf29a245c",
@@ -7947,7 +7910,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -8220,7 +8182,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -8493,7 +8454,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",
@@ -8766,7 +8726,6 @@
           "dones": 770,
           "fails": 0,
           "jobs": 3,
-          "slowestRun": 3997,
           "starts": 770
         },
         "dailyStats": "3 rows #252b05df59f5",

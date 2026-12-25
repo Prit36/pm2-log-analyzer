@@ -67,15 +67,13 @@ pub struct CronSummary {
     dones: u32,
     fails: u32,
     jobs: usize,
-    slowest_run: f64,
 }
 
 to_json!(CronSummary {
     starts,
     dones,
     fails,
-    jobs,
-    slowest_run
+    jobs
 });
 
 /// The runs of one job.
@@ -129,14 +127,12 @@ pub fn report(events: &[CronEvent], filters: &Filters) -> (Vec<CronRow>, CronSum
         .filter(|(_, job)| !filters.cron_show_failed_only || job.fails > 0)
         .map(|(name, job)| job.into_row(name))
         .collect();
-    let slowest = rows.iter().map(|row| row.max_ms).fold(0.0, f64::max);
     let [starts, dones, fails] = steps;
     let summary = CronSummary {
         starts,
         dones,
         fails,
         jobs: rows.len(),
-        slowest_run: slowest,
     };
     (rows, summary)
 }
@@ -260,7 +256,6 @@ mod tests {
             (("backup", 1, 5000.0), ("mail", 2, 250.0))
         );
         assert_eq!((summary.starts, summary.dones, summary.fails), (2, 3, 1));
-        assert_eq!(summary.slowest_run, 5000.0);
         assert_eq!(rows[1].last_run_ts.as_deref(), Some("2026-01-02 00:00:01"));
         assert_eq!(rows[1].last_duration_ms, Some(50.0));
 

@@ -276,11 +276,6 @@ export abstract class LogParser<Content extends LogContent> {
     }
   }
 
-  /** The Wasm memory of all threads. */
-  heapBytes(): Promise<number> {
-    return this.#pool.heapBytes();
-  }
-
   /** What all engines with loaded lines answer. */
   protected async ask(question: Question, query: string): Promise<Bytes[]> {
     for (;;) {

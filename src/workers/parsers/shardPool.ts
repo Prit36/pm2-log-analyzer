@@ -96,12 +96,6 @@ export class ShardPool {
     return answers.flat();
   }
 
-  async heapBytes(): Promise<number> {
-    const members = [this.#local, ...this.#threads];
-    const sizes = await Promise.all(members.map(({ shard }) => shard.heapBytes()));
-    return sizes.reduce((sum, size) => sum + size, 0);
-  }
-
   /** Forgets every line and stops the threads. */
   end(): void {
     for (const member of [this.#local, ...this.#threads]) member.end();

@@ -17,7 +17,7 @@ import { HOUR_MS } from "../preferences/timeBuckets";
 import { days, INK, type Kit, MONO, MUTED, ratio, TAG } from "./kit";
 import { type Fact, generated, overviewSheet, type RankedItem } from "./overview";
 import { latencySheet, statusChart } from "./reportCharts";
-import { saveWorkbook, slug, sourceInfo } from "./save";
+import { expectSameLogs, saveWorkbook, slug, sourceInfo } from "./save";
 import { type Field, FIRST_ROW, MAX_TABLE_ROWS, statusColumn, tableSheet } from "./table";
 import { excelTime, sheetRef } from "./xlsx";
 import { pickDays } from "../store/pm2Rows";
@@ -88,7 +88,9 @@ export async function exportEndpoint(
     async (kit) => {
       await kit.book.ready;
       const { dailyStats, hourlyStats } = await hours;
-      await buildReport(kit, row, context, await detail, dailyStats, hourlyStats);
+      const all = await detail;
+      expectSameLogs("pm2", files);
+      await buildReport(kit, row, context, all, dailyStats, hourlyStats);
     },
   );
 }

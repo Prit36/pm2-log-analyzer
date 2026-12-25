@@ -52,7 +52,6 @@ type CronSummary = {
   dones: number;
   fails: number;
   jobs: number;
-  slowestRun: number;
 };
 
 export type DaySummary = {
