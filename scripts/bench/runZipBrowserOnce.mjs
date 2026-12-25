@@ -9,8 +9,7 @@ import { performance } from "node:perf_hooks";
 import { launch, processTreeMB } from "./browser.mjs";
 
 const baseUrl = process.argv[2] ?? "http://127.0.0.1:4173";
-const defaultZip = "C:/Users/My_Home/Downloads/methaq-api&mongodb-07-09.zip";
-const filePath = resolve(process.argv[3] ?? defaultZip);
+const filePath = resolve(process.argv[3]);
 const fileBytes = statSync(filePath).size;
 
 function log(...args) {

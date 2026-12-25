@@ -30,9 +30,7 @@ async function rebuild() {
       closing.kill();
       if (closing.exitCode === null && closing.signalCode === null) await once(closing, "exit");
     }
-    const build = spawn("cargo", ["build", "--manifest-path", "desktop/Cargo.toml"], {
-      stdio: "inherit",
-    });
+    const build = spawn("cargo", ["build", "-p", "app"], { stdio: "inherit" });
     const [code] = await once(build, "exit");
     if (code !== 0 || stale) continue;
     const started = spawn("desktop/target/debug/app.exe", { stdio: "inherit" });

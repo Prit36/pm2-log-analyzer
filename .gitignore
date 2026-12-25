@@ -44,9 +44,8 @@ coverage/
 # Vite
 .vite/
 
-# Rust / Wasm build intermediates (committed artifact lives in src/wasm/)
-wasm/*/target/
-desktop/target/
+# What cargo builds; the finished cores are in src/wasm
+target/
 
 # Package manager (optional - lock files are often committed)
 # pnpm-lock.yaml

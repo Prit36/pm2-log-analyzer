@@ -163,7 +163,7 @@ if (!existsSync(absFile)) {
   process.exit(1);
 }
 
-console.log("Benchmark target: REAL browser app (Chromium + Web Worker + React)");
+console.log("Benchmark target: REAL browser app (Chromium + Web Worker + SolidJS)");
 console.log(`File: ${absFile}`);
 console.log(`Runs: ${runs}`);
 if (note) console.log(`Note: ${note}`);

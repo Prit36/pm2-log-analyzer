@@ -15,9 +15,3 @@ wasm-bindings = ["dep:js-core"]
 [dependencies]
 js-core = { path = "../js-core", optional = true }
 simd-core = { path = "../simd-core" }
-
-[profile.release]
-opt-level = 3
-lto = true
-codegen-units = 1
-panic = "abort"

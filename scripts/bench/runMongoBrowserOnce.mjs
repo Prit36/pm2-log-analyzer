@@ -1,5 +1,5 @@
 /**
- * One browser run for MongoDB Log Analyzer against the real Vite app (Web Worker + React + Zustand).
+ * One browser run for MongoDB Log Analyzer against the real Vite app (Web Worker + SolidJS).
  * Usage: node scripts/bench/runMongoBrowserOnce.mjs <baseUrl> <logfile>
  * Progress logs → stderr; result JSON → stdout.
  */

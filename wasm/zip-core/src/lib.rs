@@ -1,3 +1,6 @@
+// JavaScript is the only caller of most of this crate.
+#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+
 use inflate_core::{Gunzip, Inflater, Status, WINDOW, gunzip, inflate};
 
 mod browser_archive;

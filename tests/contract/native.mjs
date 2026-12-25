@@ -8,7 +8,7 @@ import { finish, options } from "./golden.mjs";
 import { IMPORTS, VIEWED, VIEWS } from "./scenarios.mjs";
 
 const { files, folder, steps } = options();
-const cargo = ["--release", "--manifest-path", "desktop/Cargo.toml", "--example", "import_report"];
+const cargo = ["--release", "-p", "app", "--example", "import_report"];
 const built = execFileSync("cargo", ["build", ...cargo, "--message-format=json"], {
   encoding: "utf8",
   maxBuffer: 1 << 28,

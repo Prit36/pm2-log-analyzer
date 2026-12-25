@@ -240,7 +240,7 @@ December 12, 2026, the two builds alternating on one machine. Browser: medians o
 The browser's Excel export (every API row, the daily, cron and hourly sheets) is identical to `ce7a7dd`, as are its dashboards for four other ZIP and RAR corpora. The native payload matches `ce7a7dd` canonically except for the overall average, which differs in its 15th significant digit because more engines sum it. Rows tied on the sort column can list in a different order from run to run, as they already did natively, because two decoders now feed the shards. Natively, a nested multi-member `.gz` still yields only its first member, as before: it fails the streamed size check and falls back to the whole-buffer decoder.
 
 ### 4c. Excel Export (Browser)
-The in-house writer (`wasm/xlsx-core`, then `src/utils/xlsx.ts`) against the ExcelJS 4.4.0 build of `077afc8`:
+The in-house writer (`wasm/xlsx-core` and `src/export/xlsx.ts`) against the ExcelJS 4.4.0 build of `077afc8`:
 
 | Export | Click → File Ready | Added Memory (Process Tree) | Longest Main-Thread Task | File Size |
 |---|---|---|---|---|
@@ -445,16 +445,16 @@ File Drop / Pick / Directory Picker
 
 ```bash
 # Install dependencies
-npm install
+pnpm install
 
 # Start local development server
-npm run dev
+pnpm dev
 
 # Build production bundle
-npm run build
+pnpm build
 
 # Preview production build locally
-npm run preview
+pnpm preview
 ```
 
 ### 2. Desktop Application (Windows)
@@ -463,46 +463,58 @@ Needs the Visual Studio C++ Build Tools with a Windows SDK to build, and the Mic
 
 ```bash
 # Run desktop app in development mode (live reload, restarts on Rust changes)
-npm run desktop:dev
+pnpm desktop:dev
 
 # Build standalone release executable (no installer bundle)
-npm run build:exe
+pnpm build:exe
 # Executable generated at: desktop/target/release/app.exe
 ```
 
-### 3. Linting & Formatting
+### 3. Checks
 
 ```bash
-# Lint with oxlint and TypeScript
-npm run lint
+# Types and lint rules
+pnpm lint
 
-# Automatically apply safe lint fixes
-npm run lint:fix
+# Tests of the Rust crates
+pnpm test:rust
 
-# Format code with oxfmt
-npm run fmt
-
-# Check formatting
-npm run fmt:check
+# Imports made-up logs in a real browser and in the desktop's Rust code, and compares the reports
+pnpm test:contract
 ```
 
-### 4. Styles
+### 4. Linting & Formatting
+
+```bash
+# Automatically apply safe lint fixes
+pnpm lint:fix
+
+# Format code with oxfmt and rustfmt
+pnpm fmt
+
+# Check formatting
+pnpm fmt:check
+```
+
+### 5. Styles
 
 `cn` (`src/utils/cn.ts`) joins class names and drops those that a later one replaces. It knows the kinds of Tailwind classes that this app uses. After adding a new kind, check it:
 
 ```bash
-npm run check:classes
+pnpm check:classes
 ```
 
-### 5. Rebuild WebAssembly Modules (Optional)
+### 6. Rebuild WebAssembly Modules (Optional)
 
 Recompiles all six Rust cores and regenerates checked-in artifacts. Each core is a `.wasm` file in `src/wasm/` that its worker compiles while it downloads, next to a small file with its functions (`src/wasm/*Core.ts`). Calls between the two go through `wasm/js-core` and `src/wasm/core.ts`. Normal web builds use these checked-in artifacts without requiring Rust.
+
+The bytes depend only on the sources and the versions of the tools, so `pnpm wasm:check` tells whether `src/wasm` fits the sources.
 
 - Requires `wasm32-unknown-unknown` target.
 - Requires `wasm-opt` from [Binaryen](https://github.com/WebAssembly/binaryen/releases) on your `PATH`.
 
 ```bash
-npm run wasm:build
+pnpm wasm:build
 ```
 
 Production hosting must serve `.wasm` files as `application/wasm` for RAR's `WebAssembly.compileStreaming`; Vite development and preview servers already do this.
@@ -515,31 +527,25 @@ Benchmark scripts in `scripts/bench/` drive a browser or the desktop app over th
 
 ```bash
 # Benchmark PM2 parser in browser (defaults to test_data/api-out-5gb.log)
-npm run bench -- --runs 5 --note "pm2-browser"
+pnpm bench -- --runs 5 --note "pm2-browser"
 
 # Benchmark MongoDB parser in browser
-npm run bench:mongo -- --runs 3
+pnpm bench:mongo -- --runs 3
 
 # Benchmark Nginx in browser (provide a representative access log)
-npm run bench:nginx -- /path/to/access.log --runs 3
-
-# Benchmark Nginx native desktop pipeline
-npm run bench:native:nginx -- /path/to/access.log --runs 3
+pnpm bench:nginx -- /path/to/access.log --runs 3
 
 # Benchmark ZIP extraction and parsing in browser
-npm run bench:zip
+pnpm bench:zip -- /path/to/logs.zip
 
-# Benchmark PM2 native desktop pipeline (requires npm run build:exe first)
-npm run bench:native -- test_data/api-out-5gb.log --runs 3
+# Benchmark native desktop pipeline with a PM2 or Nginx log or an archive (requires pnpm build:exe first)
+pnpm bench:native -- test_data/api-out-5gb.log --runs 3
 
 # Benchmark MongoDB native desktop pipeline
-npm run bench:native:mongo
-
-# Benchmark ZIP archive native desktop pipeline
-npm run bench:native:zip
+pnpm bench:native:mongo
 
 # Benchmark batch multi-archive import (browser & native comparison)
-npm run bench:batch
+pnpm bench:batch
 ```
 
 Benchmark histories and stage breakdowns are appended to `scripts/bench/*_history.json`.

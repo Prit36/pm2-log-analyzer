@@ -25,6 +25,6 @@
     ".roo/**",
     ".vscode/**",
     ".windsurf/**",
-    "wasm/*/target/**"
+    "**/target/**"
   ]
 }

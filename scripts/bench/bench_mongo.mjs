@@ -150,7 +150,7 @@ if (!existsSync(absFile)) {
 }
 
 console.log("=== MONGODB LOG ANALYZER BENCHMARK ===");
-console.log("Target: REAL browser app (Chromium + Web Worker + React)");
+console.log("Target: REAL browser app (Chromium + Web Worker + SolidJS)");
 console.log(`File: ${absFile}`);
 console.log(`Runs: ${runs}`);
 if (note) console.log(`Note: ${note}`);

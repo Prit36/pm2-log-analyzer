@@ -1,13 +1,10 @@
 /**
  * Benchmark the REAL browser app for ZIP Archive Upload & Classification.
- * (Chromium + Vite preview + Wasm zip-core + Web Workers + React).
- *
- * Defaults: C:/Users/My_Home/Downloads/methaq-api&mongodb-07-09.zip (81.2MB) × 3 runs
+ * (Chromium + Vite preview + Wasm zip-core + Web Workers + SolidJS).
  *
  * Usage:
- *   pnpm bench:zip
- *   pnpm bench:zip -- --runs 3 --note "baseline"
- *   node scripts/bench/bench_zip.mjs --runs 1 --skip-build
+ *   pnpm bench:zip -- <zip> --runs 3 --note "baseline"
+ *   node scripts/bench/bench_zip.mjs <zip> --runs 1 --skip-build
  *
  * History: scripts/bench/zip_history.json
  */
@@ -20,11 +17,10 @@ import { createServer } from "node:net";
 const HISTORY_PATH = resolve("scripts/bench/zip_history.json");
 const PORT = 4175;
 const BASE = `http://127.0.0.1:${PORT}`;
-const DEFAULT_ZIP = "C:/Users/My_Home/Downloads/methaq-api&mongodb-07-09.zip";
 
 function parseArgs(argv) {
   const args = {
-    file: DEFAULT_ZIP,
+    file: "",
     runs: 3,
     note: "",
     skipBuild: false,
@@ -40,7 +36,11 @@ function parseArgs(argv) {
       process.exit(1);
     } else rest.push(a);
   }
-  if (rest[0]) args.file = rest[0];
+  if (!rest[0]) {
+    console.error("Usage: pnpm bench:zip -- <zip> [--runs N] [--note TEXT] [--skip-build]");
+    process.exit(1);
+  }
+  args.file = rest[0];
   return args;
 }
 

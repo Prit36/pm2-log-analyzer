@@ -12,9 +12,3 @@ crate-type = ["cdylib", "rlib"]
 js-core = { path = "../js-core" }
 json-core = { path = "../json-core" }
 unrar-rs = { path = "../vendor/unrar-rs" }
-
-[profile.release]
-opt-level = 3
-lto = true
-codegen-units = 1
-panic = "abort"

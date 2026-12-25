@@ -1,5 +1,5 @@
 /**
- * One browser run against the real Vite app (Web Worker + React + Zustand).
+ * One browser run against the real Vite app (Web Worker + SolidJS).
  * Usage: node scripts/bench/runBrowserOnce.mjs <baseUrl> <logfile>
  * Progress logs → stderr; result JSON → stdout.
  */

@@ -1,3 +1,6 @@
+// JavaScript is the only caller of most of this crate.
+#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+
 use js_core::Function;
 use json_core::to_json;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
