@@ -6,7 +6,8 @@ Newest first. Every entry is one or more commits, checked with what is now
 ## 11. Review of the whole branch
 
 - Compared with the first commit by machine: test ids, stored settings, visible texts, fields of the
-  reports.
+  reports, and pictures of every view and of the drawers.
+- `pnpm check:architecture` also checks which crate may use which.
 - Restored: an export that asks for more numbers fails if other logs were loaded meanwhile, instead
   of writing those under the old file name. It was lost when all exports got one way to save.
 - Deleted: the slowest cron run, which was computed and never shown, and a memory figure that only

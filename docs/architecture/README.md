@@ -51,7 +51,7 @@ store        what the page shows; components read it
 
 ## Crates
 
-Each may use those below it.
+Each may use those below it, which `pnpm check:architecture` checks as well.
 
 | Crates | What they own |
 |---|---|
@@ -62,7 +62,10 @@ Each may use those below it.
 | `vendor/unrar-rs` | RAR, for both targets |
 | `archive-core` | 7z, XZ, Bzip2, LZMA, PPMd and TAR |
 | `inflate-core` | Deflate and GZIP |
-| `json-core`, `wire-core`, `js-core`, `simd-core`, `pool-core` | JSON, values that one worker sends another, calls from and to JavaScript, byte search and checksums, threads (on Wasm the same calls run one after the other). None knows about logs |
+| `json-core`, `wire-core` | JSON, and the values that one worker sends another |
+| `simd-core`, `js-core`, `pool-core` | byte search and checksums, calls from and to JavaScript, threads (on Wasm the same calls run one after the other) |
+
+The last four rows know nothing about logs.
 
 There are no crates from outside, except the vendored `unrar-rs`.
 

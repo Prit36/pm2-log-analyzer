@@ -1,6 +1,6 @@
 /**
- * Checks what docs/architecture/decisions/0006-layers.md says about the modules of the page, and
- * that the docs only name files that exist: `pnpm check:architecture`.
+ * Checks what docs/architecture says about the modules of the page and the Rust crates, and that
+ * the docs only name files that exist: `pnpm check:architecture`.
  */
 import { existsSync, globSync, readFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
@@ -26,6 +26,19 @@ const LAYERS = [
   ["components/shell"],
   // `App.tsx` and `main.tsx`
   ["."],
+];
+
+/** The Rust crates, in the same way: each may use those before it, and no other of its row. */
+const CRATES = [
+  ["simd-core", "js-core", "pool-core"],
+  ["json-core", "wire-core"],
+  ["inflate-core"],
+  ["archive-core"],
+  ["unrar-rs"],
+  ["zip-core", "rar-core", "xlsx-core"],
+  ["request-core"],
+  ["pm2-core", "mongo-core", "nginx-core"],
+  ["app"],
 ];
 
 /** Folders of what needs a page, so no worker may load them. */
@@ -122,6 +135,18 @@ function checkLayers() {
       const other = target?.startsWith("src/") && layerOf(target);
       if (!own || !other || other.folder === own.folder || other.rank < own.rank) continue;
       problems.push(`${path} imports ${target}: ${own.folder} may not depend on ${other.folder}`);
+    }
+  }
+}
+
+function checkCrates() {
+  const rankOf = (crate) => CRATES.findIndex((row) => row.includes(crate));
+  for (const file of globSync("{desktop,wasm/*,wasm/vendor/*}/Cargo.toml")) {
+    const text = readFileSync(file, "utf8");
+    const [, crate] = /^name = "(.+)"/m.exec(text);
+    if (rankOf(crate) < 0) problems.push(`${file} has a crate that CRATES does not know`);
+    for (const [, other] of text.matchAll(/^([\w-]+) = \{[^}]*\bpath = /gm)) {
+      if (rankOf(other) >= rankOf(crate)) problems.push(`${crate} may not depend on ${other}`);
     }
   }
 }
@@ -246,6 +271,7 @@ function checkDependencies() {
 }
 
 checkLayers();
+checkCrates();
 checkCycles();
 checkWorkers();
 checkReserved();
