@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex};
 use json_core::from_json;
 use pm2_core::{DecodedPartial, NormalizeMode, Pm2Engine};
 
+use crate::commands::App;
 use crate::import::{LogContent, Progress};
 use crate::log_bytes::LogBytes;
 use crate::payload::{publish, PayloadRef};
-use crate::shell::AppHandle;
 use crate::Loaded;
 
 pub type State = Mutex<Loaded<Vec<Pm2Engine>>>;
@@ -85,9 +85,10 @@ pub fn parse(log: LogBytes, filters: &Filters, progress: &Progress) -> Vec<Shard
         engine.begin_shard(0.0, len, len);
         let mut offset = 0;
         log.read(range, |bytes| {
-            engine.feed_slice(bytes, offset);
-            offset += bytes.len() as u64;
-            progress.add(bytes.len() as u64);
+            if progress.add(bytes.len() as u64) {
+                engine.feed_slice(bytes, offset);
+                offset += bytes.len() as u64;
+            }
         });
         engine.end_shard();
         Shard::new(engine, filters)
@@ -115,13 +116,9 @@ pub fn load(
     publish(report::report(&loaded.data, totals, filters))
 }
 
-pub fn clear(state: &State) {
-    *state.lock().unwrap() = Loaded::default();
-}
-
 /// Answer a question about the loaded logs.
 fn ask<T>(
-    app: &AppHandle,
+    app: &App,
     answer: impl FnOnce(&mut [Pm2Engine]) -> Result<T, String>,
 ) -> Result<T, String> {
     let engines = &mut app.state().pm2.lock().unwrap().data;
@@ -131,8 +128,8 @@ fn ask<T>(
     answer(engines)
 }
 
-pub fn reaggregate(options: Filters, app: AppHandle) -> Result<PayloadRef, String> {
-    ask(&app, |engines| {
+pub fn reaggregate(options: Filters, app: &App) -> Result<PayloadRef, String> {
+    ask(app, |engines| {
         let totals = pool_core::map(engines.iter_mut(), |engine| options.totals(engine));
         Ok(publish(report::report(engines, totals, &options)))
     })
@@ -142,9 +139,9 @@ pub fn endpoint_timeline(
     options: Filters,
     method: String,
     path: String,
-    app: AppHandle,
+    app: &App,
 ) -> Result<report::EndpointTimeline, String> {
-    ask(&app, |engines| {
+    ask(app, |engines| {
         report::endpoint_timeline(engines, &options, &method, &path)
     })
 }
@@ -153,9 +150,9 @@ pub fn endpoint_detail(
     options: Filters,
     method: String,
     path: String,
-    app: AppHandle,
+    app: &App,
 ) -> Result<PayloadRef, String> {
-    ask(&app, |engines| {
+    ask(app, |engines| {
         report::endpoint_detail(engines, &options, &method, &path).map(publish)
     })
 }

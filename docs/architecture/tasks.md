@@ -17,6 +17,9 @@ Ordered by value. Move finished ones to [progress.md](progress.md).
 - [ ] Three stores repeat the session state: files, progress, errors, results.
 - [ ] Three worker clients repeat requests, warm-up and benchmarks, and are named hooks. An
       overlapping PM2 or Mongo request is never answered.
+- [ ] The browser keeps the first part of a damaged PM2 or Nginx log, but not of a MongoDB log. The
+      desktop leaves all of them out.
+- [ ] Cancel in the browser only stops the kind whose dashboard is open; the desktop stops them all.
 - [ ] The shell chooses between the three kinds in 5 files. A kind should describe itself once.
 - [ ] `src/services/nativeBridge.ts` mixes messages, state and toasts.
 - [ ] `logParserWorker.ts` has five copies of one request to its shards.

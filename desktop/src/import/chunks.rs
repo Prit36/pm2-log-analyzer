@@ -15,7 +15,7 @@ use super::{Import, Progress, Shards};
 use crate::kind::LogKind;
 use crate::mongo::Merge;
 use crate::par_inflate::{chunk_count, inflate_into, Chunk, Output};
-use crate::{nginx, pm2};
+use crate::pm2;
 
 /// Unread lines kept as samples per log, like one engine keeps.
 const SAMPLES: usize = 40;
@@ -54,8 +54,9 @@ impl<L: Lines> Output for Chunks<'_, L> {
         fill: &mut dyn FnMut(&mut [u8]),
     ) {
         whole_lines(buffer, &chunk, fill);
-        self.lines.parse(worker, chunk.index, buffer);
-        self.progress.add(chunk.len as u64);
+        if self.progress.add(chunk.len as u64) {
+            self.lines.parse(worker, chunk.index, buffer);
+        }
     }
 }
 
@@ -96,25 +97,21 @@ pub fn part_size(kind: LogKind) -> usize {
     }
 }
 
-/// A parser for the parts of a log of about `size` bytes. `None` when its import was cancelled.
-pub fn parts<'a>(
-    kind: LogKind,
-    size: Option<u64>,
-    import: &'a Import<'a>,
-) -> Option<Box<dyn Parts + 'a>> {
-    fn boxed<'a, L: Lines<Worker: 'a> + Send + 'a>(lines: L) -> Option<Box<dyn Parts + 'a>> {
-        Some(Box::new(PartsOf {
+/// A parser for the parts of a log of about `size` bytes.
+pub fn parts<'a>(kind: LogKind, size: Option<u64>, import: &'a Import<'a>) -> Box<dyn Parts + 'a> {
+    fn boxed<'a, L: Lines<Worker: 'a> + Send + 'a>(lines: L) -> Box<dyn Parts + 'a> {
+        Box::new(PartsOf {
             lines,
             idle: Mutex::default(),
-        }))
+        })
     }
     match kind {
         LogKind::Pm2 => {
             let size = size.and_then(|size| usize::try_from(size).ok());
-            boxed(Pm2Lines::new(import.pm2, size.unwrap_or(0)))
+            boxed(Pm2Lines::new(&import.filters.pm2, size.unwrap_or(0)))
         }
         LogKind::Mongo => boxed(MongoLines::default()),
-        LogKind::Nginx => boxed(NginxLines::new(import.nginx)?),
+        LogKind::Nginx => boxed(NginxLines::default()),
     }
 }
 
@@ -193,23 +190,13 @@ impl Lines for Pm2Lines<'_> {
 }
 
 /// Nginx lines, parsed by one engine per worker.
-struct NginxLines<'a> {
-    import: &'a nginx::Import<'a>,
+#[derive(Default)]
+struct NginxLines {
     /// Samples of unread lines by part.
     samples: Mutex<BTreeMap<usize, Vec<String>>>,
 }
 
-impl<'a> NginxLines<'a> {
-    /// `None` once the import is cancelled.
-    fn new(import: &'a nginx::Import<'a>) -> Option<Self> {
-        import.prepare().then(|| Self {
-            import,
-            samples: Mutex::default(),
-        })
-    }
-}
-
-impl Lines for NginxLines<'_> {
+impl Lines for NginxLines {
     type Worker = nginx_core::Engine;
 
     fn worker(&self) -> Self::Worker {
@@ -217,10 +204,6 @@ impl Lines for NginxLines<'_> {
     }
 
     fn parse(&self, engine: &mut Self::Worker, index: usize, lines: &[u8]) {
-        // A cancelled import drops what was parsed.
-        if !self.import.is_current() {
-            return;
-        }
         engine.feed_slice(lines);
         engine.end_source();
         let samples = std::mem::take(engine.unread_samples());
@@ -331,10 +314,12 @@ pub fn parse_deflated(
         Some(output.lines.finish(workers.collect()))
     }
     match kind {
-        LogKind::Pm2 => run(Pm2Lines::new(import.pm2, size), progress, |output| {
-            inflate_into(data, size, crc32, output)
-        }),
-        LogKind::Nginx => run(NginxLines::new(import.nginx)?, progress, |output| {
+        LogKind::Pm2 => run(
+            Pm2Lines::new(&import.filters.pm2, size),
+            progress,
+            |output| inflate_into(data, size, crc32, output),
+        ),
+        LogKind::Nginx => run(NginxLines::default(), progress, |output| {
             inflate_into(data, size, crc32, output)
         }),
         LogKind::Mongo => {

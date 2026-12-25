@@ -11,10 +11,9 @@ import { formatNum } from "../utils/format";
 import { isDesktop } from "../utils/platform";
 import { createLatest } from "../utils/latest";
 import {
-  cancelNginxNative,
-  clearNginxNative,
-  isNativeNginxActive,
-  parseNginxTextNative,
+  cancelNative,
+  clearNative,
+  parseTextNative,
   reaggregateNginxNative,
   queryNginxNative,
 } from "../services/nativeBridge";
@@ -139,8 +138,6 @@ async function parseInputs(
   if (!inputs.length) return;
   const id = ++sequence;
   const t0 = performance.now();
-  if (isDesktop() && isNativeNginxActive()) await clearNginxNative();
-  if (id !== sequence) return;
   if (mode === "replace") clearAnalysis();
   setParsing(true);
   setError(null);
@@ -216,7 +213,7 @@ export function parseNginxBuffers(
 }
 
 export function parseNginxText(text: string): Promise<void> {
-  if (isDesktop()) return parseNginxTextNative(text);
+  if (isDesktop()) return parseTextNative("nginx", text);
   const bytes = new TextEncoder().encode(text);
   return parseInputs(
     [{ kind: "buffer", buffer: bytes.buffer, name: "Pasted Nginx logs", size: bytes.byteLength }],
@@ -239,7 +236,6 @@ let streamSession: {
  */
 export function startNginxStreams(mode: "replace" | "append"): void {
   const id = ++sequence;
-  if (isDesktop() && isNativeNginxActive()) void clearNginxNative();
   if (mode === "replace") clearAnalysis();
   setParsing(true);
   setError(null);
@@ -304,7 +300,7 @@ export async function reaggregateNginx(): Promise<void> {
   const id = ++sequence;
   const t0 = performance.now();
   setError(null);
-  if (isDesktop() && isNativeNginxActive()) await reaggregateNginxNative();
+  if (isDesktop()) await reaggregateNginxNative();
   else await run({ type: "REAGGREGATE", id, filters: nginxStore.getState().filters });
   if (id !== sequence) return;
   const ms = Math.round(performance.now() - t0);
@@ -335,7 +331,7 @@ export function resetNginxFilters(): void {
 
 /** A report beside the dashboard's own, or null when a newer import or filter overtook it. */
 export async function queryNginx(query: NginxQuery): Promise<NginxResult | null> {
-  if (isDesktop() && isNativeNginxActive()) return queryNginxNative(query);
+  if (isDesktop()) return queryNginxNative(query);
   return run({ type: "QUERY", id: --querySequence, query });
 }
 
@@ -364,12 +360,12 @@ export function fetchNginxDetail(
 }
 
 export function cancelNginx(): void {
+  if (isDesktop()) return cancelNative();
   uploadGeneration++;
   const id = ++sequence;
   worker?.postMessage({ type: "CANCEL", id } satisfies NginxWorkerMessage);
   for (const operation of pending.values()) operation.resolve(null);
   pending.clear();
-  if (isDesktop()) cancelNginxNative();
   setParsing(false);
   setProgress(null);
 }
@@ -377,7 +373,7 @@ export function cancelNginx(): void {
 export function clearNginx(): void {
   cancelNginx();
   worker?.postMessage({ type: "CLEAR", id: ++sequence } satisfies NginxWorkerMessage);
-  if (isDesktop()) void clearNginxNative();
+  if (isDesktop()) clearNative("nginx");
   clearAnalysis();
 }
 

@@ -4,6 +4,7 @@
 mod allocator;
 mod archive;
 mod blocks;
+mod commands;
 mod file_map;
 mod gzip;
 mod import;
@@ -20,15 +21,16 @@ mod zip;
 
 use std::sync::Arc;
 
+pub use commands::{App, Request};
 use import::LogContent;
-pub use import::{import_files, Request};
 
 #[global_allocator]
 static ALLOCATOR: allocator::Allocator = allocator::Allocator;
 
 /// Everything that is loaded, by kind of log.
 #[derive(Default)]
-pub struct AppState {
+struct AppState {
+    imports: import::Imports,
     pm2: pm2::State,
     mongo: mongo::State,
     nginx: nginx::State,
@@ -43,5 +45,5 @@ struct Loaded<Data> {
 
 pub fn run() {
     payload::start();
-    shell::run(AppState::default());
+    shell::run();
 }

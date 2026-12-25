@@ -3,6 +3,20 @@
 Newest first. Every entry is one or more commits, checked with `pnpm lint`, `pnpm build`, the crate
 tests and `pnpm test:contract`, and names what was found on the way.
 
+## 5. The desktop always uses Rust
+
+- Pasted text goes to Rust like files do, so the page no longer asks which engine holds the loaded
+  logs. One command imports text of any kind, one clears any kind, one cancels.
+- `desktop/src/commands.rs` has every command of the page and no window, `shell.rs` only the window.
+  The contract tests run the real page against those commands.
+- New contract tests: pasted text, clearing a dashboard, appending after either, changed filters.
+- Found and fixed: clearing PM2 on the desktop also threw away the MongoDB logs, while the page
+  still showed them.
+- Found and fixed: Cancel on the desktop only stopped Nginx imports. For the others it hid the
+  progress and the result came anyway.
+- Found and fixed: adding a file while an empty dashboard was open replaced the other dashboards.
+- Found: the browser keeps the first part of a damaged PM2 log, the desktop leaves the log out.
+
 ## 4. One desktop import
 
 - [ADR 4](decisions/0004-one-desktop-import.md): one way to import instead of three, and one module

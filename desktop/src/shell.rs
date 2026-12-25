@@ -1,18 +1,17 @@
-//! Desktop window: one WebView2 control that shows the frontend, runs its
-//! commands on Rust threads and sends progress events back to the page.
+//! Desktop window: one WebView2 control that shows the frontend, and passes messages between the
+//! page and its commands.
 
 use std::cell::RefCell;
 use std::io::{Error, Result as IoResult};
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
-use std::sync::Arc;
 
 use inflate_core::{inflate, Inflater};
-use json_core::{camel_case, Json, Object, ToJson};
+use json_core::Object;
 
+use crate::commands::{App, Request};
 use crate::win32::{self, *};
-use crate::{import, mongo, nginx, pm2, AppState};
 
 // `ASSETS`: (path, unpacked size, deflated bytes) of every file in `dist`.
 include!(concat!(env!("OUT_DIR"), "/assets.rs"));
@@ -32,106 +31,10 @@ const SIZE: (i32, i32) = (1440, 900);
 const MIN_SIZE: (i32, i32) = (1024, 700);
 const WM_POST_JSON: u32 = WM_APP + 1;
 
-struct Inner {
-    window: isize,
-    state: AppState,
-}
-
-/// Lets command threads reach the engines and the page.
-#[derive(Clone)]
-pub struct AppHandle(Arc<Inner>);
-
-/// Sent by `src/services/desktop.ts`.
-struct Request {
-    id: u64,
-    cmd: String,
-    args: Object,
-}
-json_core::from_json!(Request { id, cmd, args });
-
-impl AppHandle {
-    pub fn state(&self) -> &AppState {
-        &self.0.state
-    }
-
-    pub fn emit(&self, event: &str, payload: impl ToJson) {
-        self.post(|json| {
-            json.key("event").value(event);
-            json.key("payload").value(payload);
-        });
-    }
-
-    fn reply(&self, id: u64, result: Result<impl ToJson, String>) {
-        self.post(|json| {
-            json.key("id").value(id);
-            json.key("ok").value(result.is_ok()).key("value");
-            match &result {
-                Ok(value) => json.value(value),
-                Err(error) => json.value(error),
-            };
-        });
-    }
-
-    /// WebView2 is single-threaded, so the window's thread delivers the message.
-    fn post(&self, message: impl FnOnce(&mut Json)) {
-        let mut json = Json::default();
-        json.object(message);
-        let json = Box::into_raw(Box::new(wide(&json.finish())));
-        // SAFETY: `window_proc` frees the text, or this does if the window is gone.
-        unsafe {
-            if PostMessageW(self.0.window as Raw, WM_POST_JSON, 0, json as isize) == 0 {
-                drop(Box::from_raw(json));
-            }
-        }
-    }
-}
-
-/// Calls the function a request names, passing its JSON arguments by (camelCase) name.
-macro_rules! commands {
-    ($app:ident, $request:ident; $($name:literal => $command:path { $($arg:ident: $ty:ty),* })*) => {
-        let mut args = $request.args;
-        match $request.cmd.as_str() {
-            $($name => {
-                let run = |_args: &mut Object| $command($(_args.take::<$ty>(camel_case!($arg))?,)* $app.clone());
-                $app.reply($request.id, run(&mut args))
-            })*
-            other => $app.reply($request.id, Err::<(), _>(format!("unknown command: {other}"))),
-        }
-    };
-}
-
-fn dispatch(app: AppHandle, request: Request) {
-    commands! { app, request;
-        "import_files" => import::run { request: import::Request }
-        "reaggregate_pm2" => pm2::reaggregate { options: pm2::Filters }
-        "pm2_endpoint_timeline" => pm2::endpoint_timeline { options: pm2::Filters, method: String, path: String }
-        "pm2_endpoint_detail" => pm2::endpoint_detail { options: pm2::Filters, method: String, path: String }
-        "reaggregate_mongo" => mongo::reaggregate { options: mongo::Filters }
-        "mongo_detail" => mongo::detail { options: mongo::Filters, kind: String, key: String }
-        "mongo_log_line" => mongo::log_line { kind: String, index: u32 }
-        "mongo_user_log" => mongo::user_log { options: mongo::Filters, query: mongo::LogQuery }
-        "clear_engine" => clear_pm2_and_mongo {}
-        "reaggregate_nginx" => nginx::reaggregate { options: nginx_core::Filters }
-        "ingest_nginx_text" => nginx::import_text { text: String, options: nginx_core::Filters }
-        "clear_nginx" => nginx::clear {}
-        "cancel_nginx" => nginx::cancel {}
-        "nginx_engine_active" => nginx::is_active {}
-        "pick_paths" => pick_paths { directory: bool, extensions: Vec<String> }
-    }
-}
-
-fn clear_pm2_and_mongo(app: AppHandle) -> Result<(), String> {
-    pm2::clear(&app.state().pm2);
-    mongo::clear(&app.state().mongo);
-    Ok(())
-}
-
 /// Native open dialog for one folder or several files; `None` when the user cancels.
-fn pick_paths(
-    directory: bool,
-    extensions: Vec<String>,
-    app: AppHandle,
-) -> Result<Option<Vec<String>>, String> {
+fn pick_paths(args: &mut Object, window: isize) -> Result<Option<Vec<String>>, String> {
+    let directory = args.take::<bool>("directory")?;
+    let extensions = args.take::<Vec<String>>("extensions")?;
     let patterns: Vec<_> = extensions
         .iter()
         .map(|extension| format!("*.{extension}"))
@@ -151,7 +54,7 @@ fn pick_paths(
             };
             dialog.set_types(1, &types)?;
         }
-        if dialog.show(app.0.window as Raw).is_err() {
+        if dialog.show(window as Raw).is_err() {
             return Ok(None);
         }
         let items = dialog.results()?;
@@ -314,7 +217,7 @@ unsafe fn create_window() -> IoResult<Raw> {
 }
 
 /// Starts WebView2, which calls back from the message loop, and then shows the page.
-unsafe fn open_page(app: AppHandle) -> IoResult<()> {
+unsafe fn open_page(window: isize) -> IoResult<()> {
     // Benchmarks keep their data apart with the variable that WebView2 documents for it.
     let folder = std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").map(PathBuf::from);
     let folder = folder.unwrap_or_else(|| {
@@ -324,12 +227,11 @@ unsafe fn open_page(app: AppHandle) -> IoResult<()> {
     let mut profile: Vec<_> = folder.as_os_str().encode_wide().collect();
     profile.push(0);
     let created = when_ready(ENVIRONMENT_CREATED, move |environment: Environment| {
-        let (app, window) = (app.clone(), app.0.window as Raw);
         let host = environment.clone();
         let created = when_ready(CONTROLLER_CREATED, move |controller| {
-            show_page(app.clone(), &environment, controller)
+            show_page(window, &environment, controller)
         });
-        host.create_controller(window, created.raw())
+        host.create_controller(window as Raw, created.raw())
     });
     create_environment(profile.as_ptr(), &created)
 }
@@ -351,22 +253,21 @@ fn when_ready<T: Output<Raw = Raw> + Clone>(
 }
 
 unsafe fn show_page(
-    app: AppHandle,
+    window: isize,
     environment: &Environment,
     controller: Controller,
 ) -> IoResult<()> {
-    let window = app.0.window as Raw;
     let page = controller.page()?;
     let settings = page.settings()?;
     settings.allow_dev_tools(cfg!(debug_assertions).into())?;
     settings.allow_status_bar(0)?;
     settings.allow_zoom(0)?;
     serve_assets(&page, environment.clone())?;
-    handle_commands(&page, app)?;
+    handle_commands(&page, window)?;
 
     PAGE.set(Some((controller, page.clone())));
-    ShowWindow(window, SW_SHOWDEFAULT);
-    SendMessageW(window, WM_SIZE, 0, 0);
+    ShowWindow(window as Raw, SW_SHOWDEFAULT);
+    SendMessageW(window as Raw, WM_SIZE, 0, 0);
     page.navigate(wide(&format!("{ORIGIN}/")).as_ptr())
 }
 
@@ -403,7 +304,8 @@ unsafe fn serve_assets(page: &Page, environment: Environment) -> IoResult<()> {
 
 /// Run each command the page posts on its own thread: they parse whole files,
 /// and the window must keep repainting and delivering progress meanwhile.
-unsafe fn handle_commands(page: &Page, app: AppHandle) -> IoResult<()> {
+unsafe fn handle_commands(page: &Page, window: isize) -> IoResult<()> {
+    let app = App::new(move |message| post_json(window, &message));
     let run = handler(MESSAGE_RECEIVED, move |_, message| {
         let message: PageMessage = borrow(message)?;
         // Commands read local files, so only the app's own page may call them.
@@ -423,17 +325,34 @@ unsafe fn handle_commands(page: &Page, app: AppHandle) -> IoResult<()> {
             return Ok(());
         }
         let app = app.clone();
-        std::thread::spawn(move || dispatch(app, request));
+        std::thread::spawn(move || {
+            let mut request = request;
+            if request.cmd == "pick_paths" {
+                app.reply(request.id, pick_paths(&mut request.args, window));
+            } else {
+                app.run(request);
+            }
+        });
         Ok(())
     });
     page.on_message(run.raw(), &mut 0)
 }
 
-unsafe fn run_window(state: AppState) -> IoResult<()> {
+/// WebView2 is single-threaded, so the window's thread delivers the message.
+fn post_json(window: isize, json: &str) {
+    let json = Box::into_raw(Box::new(wide(json)));
+    // SAFETY: `window_proc` frees the text, or this does if the window is gone.
+    unsafe {
+        if PostMessageW(window as Raw, WM_POST_JSON, 0, json as isize) == 0 {
+            drop(Box::from_raw(json));
+        }
+    }
+}
+
+unsafe fn run_window() -> IoResult<()> {
     check(CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED))?;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    let window = create_window()? as isize;
-    open_page(AppHandle(Arc::new(Inner { window, state })))?;
+    open_page(create_window()? as isize)?;
 
     let mut message = std::mem::zeroed();
     while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
@@ -454,8 +373,8 @@ fn show_error(error: &Error) {
 }
 
 /// Show the window and block until it closes.
-pub fn run(state: AppState) {
-    if let Err(error) = unsafe { run_window(state) } {
+pub fn run() {
+    if let Err(error) = unsafe { run_window() } {
         show_error(&error);
     }
 }

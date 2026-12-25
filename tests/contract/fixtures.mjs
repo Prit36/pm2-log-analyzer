@@ -28,6 +28,8 @@ export function writeFixtures() {
   write("copy/api-out.log", pm2);
   write("mongod.log", mongo);
   write("access.log", nginx);
+  write("few.log", half(nginx));
+  write("mongod-2.log", half(mongo));
   write("api-error.log", errors);
   write("notes.txt", notes);
   write("one.txt", pm2);

@@ -13,11 +13,11 @@ const run = (test, ...args) =>
     .status === 0;
 
 const options = ["--dump", folder, ...process.argv.slice(2)];
-// Each runs even if another failed, to tell whether one platform or both changed.
-const passed = [run("browser", ...options)];
+// Each runs even if another failed, to tell whether one target or both changed.
+const passed = [run("reports", "browser", ...options)];
 // The desktop app is a Windows program.
 if (process.platform === "win32") {
-  passed.push(run("native", ...options), run("parity", folder));
+  passed.push(run("reports", "desktop", ...options), run("parity", folder));
 }
 rmSync(folder, { recursive: true, force: true });
 process.exitCode = passed.every(Boolean) ? 0 : 1;

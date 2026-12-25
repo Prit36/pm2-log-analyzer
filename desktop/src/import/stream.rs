@@ -16,7 +16,7 @@ use unrar_rs::{Keeper, Span};
 use super::chunks::{part_size, parts, Parts};
 use super::content::{ArchiveFile, LogContent};
 use super::unpack::{read_bytes, Item};
-use super::{Import, Outcome};
+use super::{Import, Outcome, CANCELLED};
 use crate::archive::{self, EntryData};
 use crate::kind::{file_kind, FileKind, HEAD_BYTES};
 
@@ -252,9 +252,7 @@ impl<'e, 's> EntrySink<'e, 's> {
         self.kind = Some(kind);
         match kind {
             FileKind::Log(kind) => {
-                let log = parts(kind, self.size, self.pipeline.import).ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::Interrupted, "Nginx import cancelled")
-                })?;
+                let log = parts(kind, self.size, self.pipeline.import);
                 self.parts = Some(Arc::new(LogParts {
                     log,
                     crcs: Mutex::default(),
@@ -462,7 +460,9 @@ impl Write for EntrySink<'_, '_> {
     fn write(&mut self, mut data: &[u8]) -> io::Result<usize> {
         let len = data.len();
         self.written += len as u64;
-        self.pipeline.import.progress.add(len as u64);
+        if !self.pipeline.import.progress.add(len as u64) {
+            return Err(io::Error::other(CANCELLED));
+        }
         if self.kind.is_none() {
             let take = (HEAD_BYTES - self.bytes.len()).min(data.len());
             self.bytes.extend_from_slice(&data[..take]);

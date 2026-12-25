@@ -12,10 +12,11 @@ import { createLatest } from "../utils/latest";
 import { apiFromColumns } from "../wasm/decodePartial";
 import type { AggregatedResult, EndpointDetail, EndpointTimeline } from "../parser";
 import {
+  cancelNative,
   clearNative,
   endpointDetailNative,
   endpointTimelineNative,
-  isNativePm2Active,
+  parseTextNative,
   reaggregatePm2Native,
 } from "../services/nativeBridge";
 
@@ -326,6 +327,7 @@ export async function parseFiles(files: File[]): Promise<void> {
 }
 
 export async function parseText(text: string): Promise<void> {
+  if (isDesktop()) return parseTextNative("pm2", text);
   const options = workerParseOptions(analysisStore.getState().filters);
   createBenchForParse("text");
   const t0 = performance.now();
@@ -337,7 +339,7 @@ export async function parseText(text: string): Promise<void> {
 
 export async function reaggregate(): Promise<void> {
   const t0 = performance.now();
-  if (isDesktop() && isNativePm2Active()) {
+  if (isDesktop()) {
     await reaggregatePm2Native();
   } else {
     const options = workerParseOptions(analysisStore.getState().filters);
@@ -351,7 +353,7 @@ export async function reaggregate(): Promise<void> {
 
 /** One endpoint's requests over time, under the current filters. */
 function requestTimeline(method: string, path: string): Promise<EndpointTimeline> {
-  if (isDesktop() && isNativePm2Active()) return endpointTimelineNative(method, path);
+  if (isDesktop()) return endpointTimelineNative(method, path);
   const options = workerParseOptions(analysisStore.getState().filters);
   const id = ++nextTimelineId;
   return new Promise((resolve, reject) => {
@@ -375,7 +377,7 @@ export function fetchEndpointTimeline(
 
 /** Everything stored about one endpoint under the current filters, for its export. */
 export function fetchEndpointDetail(method: string, path: string): Promise<EndpointDetail> {
-  if (isDesktop() && isNativePm2Active()) return endpointDetailNative(method, path);
+  if (isDesktop()) return endpointDetailNative(method, path);
   const options = workerParseOptions(analysisStore.getState().filters);
   const id = ++nextDetailId;
   return new Promise((resolve, reject) => {
@@ -393,14 +395,13 @@ export async function resetPm2Filters(): Promise<void> {
 }
 
 export function cancel(): void {
+  if (isDesktop()) return cancelNative();
   worker?.postMessage({ type: "CANCEL" } satisfies WorkerMessage);
   setParsing(false);
 }
 
 export function clear(): void {
-  if (isDesktop() && isNativePm2Active()) {
-    void clearNative();
-  }
+  if (isDesktop()) clearNative("pm2");
   worker?.postMessage({ type: "CLEAR" } satisfies WorkerMessage);
   clearAnalysis();
 }

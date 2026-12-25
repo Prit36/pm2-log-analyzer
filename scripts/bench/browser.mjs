@@ -35,7 +35,7 @@ function findBrowser() {
 }
 
 /** Opens an empty page in a new browser without a window and with a profile of its own. */
-export async function launch() {
+export async function launch(more = []) {
   const profile = mkdtempSync(join(tmpdir(), "log-bench-"));
   const flags = [
     "--headless",
@@ -47,6 +47,7 @@ export async function launch() {
     "--disable-background-networking",
     "--disable-dev-shm-usage",
     "--enable-precise-memory-info",
+    ...more,
     "about:blank",
   ];
   const child = spawn(findBrowser(), flags, { stdio: ["ignore", "ignore", "pipe"] });

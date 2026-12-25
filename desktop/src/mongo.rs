@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex};
 use json_core::from_json;
 use mongo_core::{MongoEngine, Records};
 
+use crate::commands::App;
 use crate::import::{LogContent, Progress};
 use crate::log_bytes::LogBytes;
 use crate::payload::{publish, PayloadRef};
-use crate::shell::AppHandle;
 use crate::Loaded;
 
 /// Small enough that most shards are merged while others are still parsed.
@@ -132,8 +132,9 @@ pub fn parse(log: LogBytes, progress: &Progress) -> Option<MongoEngine> {
     pool_core::map(shards.into_iter().enumerate(), |(index, range)| {
         let mut engine = MongoEngine::for_shard(records.clone());
         log.read(range, |bytes| {
-            engine.feed_slice(bytes);
-            progress.add(bytes.len() as u64);
+            if progress.add(bytes.len() as u64) {
+                engine.feed_slice(bytes);
+            }
         });
         engine.end_shard();
         Merge::add(&merge, index, engine);
@@ -160,29 +161,20 @@ pub fn load(
     report(loaded.data.get_or_insert_default(), filters)
 }
 
-pub fn clear(state: &State) {
-    *state.lock().unwrap() = Loaded::default();
-}
-
 /// Answer a question about the loaded logs.
-fn ask<T>(app: &AppHandle, answer: impl FnOnce(&MongoEngine) -> T) -> Result<T, String> {
+fn ask<T>(app: &App, answer: impl FnOnce(&MongoEngine) -> T) -> Result<T, String> {
     let loaded = app.state().mongo.lock().unwrap();
     let engine = loaded.data.as_ref().ok_or("No MongoDB logs are loaded")?;
     Ok(answer(engine))
 }
 
-pub fn reaggregate(options: Filters, app: AppHandle) -> Result<PayloadRef, String> {
-    ask(&app, |engine| report(engine, &options))
+pub fn reaggregate(options: Filters, app: &App) -> Result<PayloadRef, String> {
+    ask(app, |engine| report(engine, &options))
 }
 
 /// One shape, collection, client, user or index within the filters, as JSON.
-pub fn detail(
-    options: Filters,
-    kind: String,
-    key: String,
-    app: AppHandle,
-) -> Result<String, String> {
-    ask(&app, |engine| {
+pub fn detail(options: Filters, kind: String, key: String, app: &App) -> Result<String, String> {
+    ask(app, |engine| {
         engine.detail(
             &options.operation,
             &options.issue,
@@ -199,8 +191,8 @@ pub fn detail(
 }
 
 /// A page of what one user did within the filters, as JSON.
-pub fn user_log(options: Filters, query: LogQuery, app: AppHandle) -> Result<String, String> {
-    ask(&app, |engine| {
+pub fn user_log(options: Filters, query: LogQuery, app: &App) -> Result<String, String> {
+    ask(app, |engine| {
         engine.user_log(
             &options.operation,
             &options.issue,
@@ -220,6 +212,6 @@ pub fn user_log(options: Filters, query: LogQuery, app: AppHandle) -> Result<Str
 }
 
 /// The raw log line of a slow query or event, as JSON.
-pub fn log_line(kind: String, index: u32, app: AppHandle) -> Result<String, String> {
-    ask(&app, |engine| engine.log_line(&kind, index))
+pub fn log_line(kind: String, index: u32, app: &App) -> Result<String, String> {
+    ask(app, |engine| engine.log_line(&kind, index))
 }

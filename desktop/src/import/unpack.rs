@@ -29,6 +29,9 @@ pub struct Item<'a> {
 }
 
 pub fn read(source: Source, import: &Import) -> Outcome {
+    if !import.progress.is_running() {
+        return Outcome::default();
+    }
     let Source {
         path,
         name,

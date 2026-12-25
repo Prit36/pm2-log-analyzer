@@ -5,12 +5,13 @@ import { formatNum } from "../utils/format";
 import { isDesktop } from "../utils/platform";
 import { createLatest } from "../utils/latest";
 import {
+  cancelNative,
   clearNative,
-  isNativeMongoActive,
   mongoBenchCounts,
   mongoDetailNative,
   mongoLineNative,
   mongoUserLogNative,
+  parseTextNative,
   reaggregateMongoNative,
 } from "../services/nativeBridge";
 import type {
@@ -273,6 +274,7 @@ export async function finishMongoStreams(fileCount: number, fileBytes: number): 
 }
 
 export async function parseMongoText(text: string): Promise<void> {
+  if (isDesktop()) return parseTextNative("mongo", text);
   const filters = mongoStore.getState().filters;
   ensureMongoBench({
     at: new Date().toISOString(),
@@ -295,7 +297,7 @@ export async function parseMongoText(text: string): Promise<void> {
 
 export async function reaggregateMongo(): Promise<void> {
   const t0 = performance.now();
-  if (isDesktop() && isNativeMongoActive()) {
+  if (isDesktop()) {
     await reaggregateMongoNative();
   } else {
     const filters = mongoStore.getState().filters;
@@ -325,7 +327,7 @@ const latestUserLog = createLatest<MongoUserLog | null>();
 /** One shape, collection, client, user or index under the current filters. */
 export function fetchMongoDetail(kind: MongoDetailKind, key: string): Promise<MongoDetail | null> {
   return latestDetail(() => {
-    if (isDesktop() && isNativeMongoActive()) return mongoDetailNative(kind, key);
+    if (isDesktop()) return mongoDetailNative(kind, key);
     const id = ++nextRequestId;
     const { filters } = mongoStore.getState();
     return new Promise((resolve) => {
@@ -344,7 +346,7 @@ export function fetchMongoLine(
   index: number,
 ): Promise<MongoLogLine | null> {
   return latestLine(() => {
-    if (isDesktop() && isNativeMongoActive()) return mongoLineNative(kind, index);
+    if (isDesktop()) return mongoLineNative(kind, index);
     const id = ++nextRequestId;
     return new Promise((resolve) => {
       lines.set(id, resolve);
@@ -359,7 +361,7 @@ export function fetchMongoLine(
 /** A page of what one user did under the current filters. */
 export function fetchMongoUserLog(query: MongoLogQuery): Promise<MongoUserLog | null> {
   return latestUserLog(() => {
-    if (isDesktop() && isNativeMongoActive()) return mongoUserLogNative(query);
+    if (isDesktop()) return mongoUserLogNative(query);
     const id = ++nextRequestId;
     const { filters } = mongoStore.getState();
     return new Promise((resolve) => {
@@ -373,14 +375,13 @@ export function fetchMongoUserLog(query: MongoLogQuery): Promise<MongoUserLog | 
 }
 
 export function cancelMongo(): void {
+  if (isDesktop()) return cancelNative();
   worker?.postMessage({ type: "CANCEL" } satisfies MongoWorkerMessage);
   setParsing(false);
 }
 
 export function clearMongo(): void {
-  if (isDesktop() && isNativeMongoActive()) {
-    void clearNative();
-  }
+  if (isDesktop()) clearNative("mongo");
   worker?.postMessage({ type: "CLEAR" } satisfies MongoWorkerMessage);
   clearAnalysis();
 }

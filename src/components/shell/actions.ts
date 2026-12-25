@@ -55,9 +55,8 @@ export async function uploadFiles(
     toast("Choose log, text or archive files (.log, .txt, .json, .gz, .zip, .rar, .7z, .tar)");
     return;
   }
-  const append = mode === "append" && STORES[currentMode()].getState().hasData;
   try {
-    await handleLogFilesUpload(valid, append ? "append" : "replace");
+    await handleLogFilesUpload(valid, mode);
   } catch (error) {
     report(error instanceof Error ? error : String(error));
   }

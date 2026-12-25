@@ -12,6 +12,17 @@ pub enum LogKind {
     Nginx,
 }
 
+impl json_core::FromJson for LogKind {
+    fn from_json(value: json_core::Value) -> Result<Self, String> {
+        match String::from_json(value)?.as_str() {
+            "pm2" => Ok(Self::Pm2),
+            "mongo" => Ok(Self::Mongo),
+            "nginx" => Ok(Self::Nginx),
+            other => Err(format!("unknown kind of log: {other}")),
+        }
+    }
+}
+
 impl json_core::ToJson for LogKind {
     fn write(&self, json: &mut json_core::Json) {
         json.value(match self {

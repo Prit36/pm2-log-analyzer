@@ -3,7 +3,8 @@
 /**
  * Each import is a list of steps, and each step the files dropped together. `append` adds them
  * to what is loaded; the other steps replace it. `beforeWarmUp` steps start before the parsers got
- * ready.
+ * ready. `paste` puts the text of a file into
+ * the box of a dashboard, and `clear` empties one.
  */
 export const IMPORTS = {
   "pm2 log": [{ files: ["api-out.log"] }],
@@ -36,6 +37,25 @@ export const IMPORTS = {
   "the same log twice": [{ files: ["api-out.log", "copy/api-out.log", "api-out.log.1.gz"] }],
   "more logs appended": [{ files: ["api-out.log"] }, { files: ["logs-2.zip"], append: true }],
   "a loaded log appended": [{ files: ["logs.zip"] }, { files: ["api-out.log"], append: true }],
+  "pasted pm2 log": [{ paste: "pm2", file: "api-out.log" }],
+  "pasted mongo log": [{ paste: "mongo", file: "mongod.log" }],
+  "pasted nginx log": [{ paste: "nginx", file: "access.log" }],
+  "pastes after an import": [
+    { files: ["logs.zip"] },
+    { paste: "pm2", file: "api-2-out.log" },
+    { paste: "mongo", file: "mongod-2.log" },
+    { paste: "nginx", file: "few.log" },
+  ],
+  "a log appended to a paste": [
+    { paste: "nginx", file: "access.log" },
+    { files: ["logs-2.zip"], append: true },
+  ],
+  "a cleared dashboard": [{ files: ["logs.zip"] }, { clear: "mongo" }],
+  "a log appended after a clear": [
+    { files: ["logs.zip"] },
+    { clear: "pm2" },
+    { files: ["logs-2.zip"], append: true },
+  ],
   "a second import replaces the first": [{ files: ["logs.zip"] }, { files: ["api-2-out.log"] }],
 };
 

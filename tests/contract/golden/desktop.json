@@ -1,0 +1,6142 @@
+{
+  "pm2 log": {
+    "mongo": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "error": null,
+      "fileName": "api-out.log",
+      "fileNames": [
+        "api-out.log"
+      ],
+      "fileSize": 961340,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #8fcadcc99a74",
+        "cron": "3 rows #d497b19acbbb",
+        "cronSummary": {
+          "dones": 770,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 770
+        },
+        "dailyStats": "3 rows #252b05df59f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #78f840ae7755",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 2053,
+          "matched": 6215,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 4229
+        },
+        "unmatchedCount": 4229,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "mongo log": {
+    "mongo": {
+      "again": {
+        "collscans": 555,
+        "count": 1653,
+        "cpuMs": 81,
+        "disk": 0,
+        "docs": 73978700,
+        "failed": 0,
+        "firstAt": 1767570000000,
+        "keysRead": 49991200,
+        "lastAt": 1767830000000,
+        "maxMs": 3099,
+        "minMs": 104,
+        "p50Ms": 1610,
+        "p95Ms": 2944,
+        "p99Ms": 3074,
+        "planningMs": 0,
+        "readKb": 783181,
+        "readMs": 7591,
+        "replanned": 0,
+        "responseBytes": 8324500,
+        "returned": 33060,
+        "slowPlans": 0,
+        "sorts": 1653,
+        "totalMs": 2658850
+      },
+      "error": null,
+      "fileName": "mongod.log",
+      "fileNames": [
+        "mongod.log"
+      ],
+      "fileSize": 1317070,
+      "hasData": true,
+      "report": {
+        "clientCount": 6,
+        "clients": "6 rows #93b635f99ceb",
+        "collections": "6 rows #1aad0013692b",
+        "connections": "3087 characters #ba0ba6fac756",
+        "daily": "3 rows #4c443129613e",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "drivers": [
+          {
+            "app": "",
+            "connections": 104,
+            "name": "nodejs",
+            "os": "",
+            "platform": "",
+            "version": "6.1.0"
+          }
+        ],
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          70,
+          147,
+          270,
+          828,
+          338,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "events": [],
+        "hourly": "72 rows #2298846e9b3a",
+        "indexes": "12 rows #2c03851a8842",
+        "issues": "329 characters #b3480061cacf",
+        "operations": "300 rows #01328d050ea8",
+        "options": "208 characters #fe6b2653df94",
+        "shapes": "26 rows #63a2cc172d9c",
+        "span": {
+          "from": 1767570000000,
+          "to": 1767830000000
+        },
+        "suggestions": "24 rows #b0637bab2d5b",
+        "summary": "353 characters #b4674353eb2a",
+        "totalLines": 2000,
+        "users": "2 rows #4b820639d229"
+      }
+    },
+    "nginx": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    }
+  },
+  "nginx log": {
+    "mongo": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "again": {
+        "bodyBytes": 220987000,
+        "count": 5000,
+        "errorCount": 1693,
+        "requestBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          386,
+          735,
+          1365,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "requestTime": {
+          "avgMs": 549.62,
+          "count": 2502,
+          "maxMs": 999,
+          "minMs": 100,
+          "p50Ms": 539.27,
+          "p90Ms": 907.08,
+          "p95Ms": 963.17,
+          "p99Ms": 982.63,
+          "totalMs": 1375140
+        },
+        "serverErrorCount": 587,
+        "uniqueClients": 250,
+        "upstreamBins": [],
+        "upstreamTime": {
+          "avgMs": null,
+          "count": 0,
+          "maxMs": null,
+          "minMs": null,
+          "p50Ms": null,
+          "p90Ms": null,
+          "p95Ms": null,
+          "p99Ms": null,
+          "totalMs": 0
+        }
+      },
+      "error": null,
+      "fileName": "access.log",
+      "fileNames": [
+        "access.log"
+      ],
+      "fileSize": 1043110,
+      "hasData": true,
+      "report": {
+        "clientCount": 250,
+        "clients": "100 rows #7755414b97d5",
+        "dailyStats": "3 rows #8098e1b4871d",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "diagnostics": {
+          "invalidTimingCount": 0,
+          "matchedLines": 5000,
+          "totalLines": 5000,
+          "unmatchedCount": 0,
+          "unmatchedSample": []
+        },
+        "endpointCount": 36,
+        "endpoints": "36 rows #e04db2172138",
+        "errorGroupCounts": [
+          72,
+          36
+        ],
+        "errors": "108 rows #6e11ca132bcf",
+        "familyCounts": [
+          0,
+          0,
+          2744,
+          563,
+          1106,
+          587
+        ],
+        "fineMinutes": 30,
+        "fineStats": "144 rows #9e523646554d",
+        "hourlyStats": "72 rows #509ff8ea46f5",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "referrerCount": 7,
+        "referrers": "7 rows #de12adfcdf11",
+        "requests": [],
+        "siteCount": 2,
+        "sites": "2 rows #8ab1ee9ba024",
+        "statusCounts": [
+          {
+            "count": 2237,
+            "status": 200
+          },
+          {
+            "count": 507,
+            "status": 201
+          },
+          {
+            "count": 563,
+            "status": 304
+          },
+          {
+            "count": 559,
+            "status": 400
+          },
+          {
+            "count": 547,
+            "status": 404
+          },
+          {
+            "count": 587,
+            "status": 500
+          }
+        ],
+        "summary": "449 characters #342a9df5f0f8",
+        "userAgentCount": 4,
+        "userAgents": "4 rows #8f2635b4f57a"
+      }
+    },
+    "pm2": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    }
+  },
+  "log of an unknown type": {
+    "mongo": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "again": {
+        "avg": 0,
+        "errors": 0,
+        "matched": 0,
+        "max": 0,
+        "p95Ms": 0,
+        "slow": 0,
+        "unmatched": 2
+      },
+      "error": null,
+      "fileName": "notes.txt",
+      "fileNames": [
+        "notes.txt"
+      ],
+      "fileSize": 33,
+      "hasData": true,
+      "report": {
+        "api": [],
+        "cron": [],
+        "cronSummary": {
+          "dones": 0,
+          "fails": 0,
+          "jobs": 0,
+          "slowestRun": 0,
+          "starts": 0
+        },
+        "dailyStats": [],
+        "dates": [],
+        "hourlyStats": "24 rows #ddd96862adaa",
+        "methods": [],
+        "summary": {
+          "avg": 0,
+          "errors": 0,
+          "matched": 0,
+          "max": 0,
+          "p95Ms": 0,
+          "slow": 0,
+          "unmatched": 2
+        },
+        "unmatchedCount": 2,
+        "unmatchedSample": [
+          "The first line.",
+          "The second line."
+        ]
+      }
+    }
+  },
+  "all kinds at once": {
+    "mongo": {
+      "again": {
+        "collscans": 555,
+        "count": 1653,
+        "cpuMs": 81,
+        "disk": 0,
+        "docs": 73978700,
+        "failed": 0,
+        "firstAt": 1767570000000,
+        "keysRead": 49991200,
+        "lastAt": 1767830000000,
+        "maxMs": 3099,
+        "minMs": 104,
+        "p50Ms": 1610,
+        "p95Ms": 2944,
+        "p99Ms": 3074,
+        "planningMs": 0,
+        "readKb": 783181,
+        "readMs": 7591,
+        "replanned": 0,
+        "responseBytes": 8324500,
+        "returned": 33060,
+        "slowPlans": 0,
+        "sorts": 1653,
+        "totalMs": 2658850
+      },
+      "error": null,
+      "fileName": "mongod.log",
+      "fileNames": [
+        "mongod.log"
+      ],
+      "fileSize": 1317070,
+      "hasData": true,
+      "report": {
+        "clientCount": 6,
+        "clients": "6 rows #93b635f99ceb",
+        "collections": "6 rows #1aad0013692b",
+        "connections": "3087 characters #ba0ba6fac756",
+        "daily": "3 rows #4c443129613e",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "drivers": [
+          {
+            "app": "",
+            "connections": 104,
+            "name": "nodejs",
+            "os": "",
+            "platform": "",
+            "version": "6.1.0"
+          }
+        ],
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          70,
+          147,
+          270,
+          828,
+          338,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "events": [],
+        "hourly": "72 rows #2298846e9b3a",
+        "indexes": "12 rows #2c03851a8842",
+        "issues": "329 characters #b3480061cacf",
+        "operations": "300 rows #01328d050ea8",
+        "options": "208 characters #fe6b2653df94",
+        "shapes": "26 rows #63a2cc172d9c",
+        "span": {
+          "from": 1767570000000,
+          "to": 1767830000000
+        },
+        "suggestions": "24 rows #b0637bab2d5b",
+        "summary": "353 characters #b4674353eb2a",
+        "totalLines": 2000,
+        "users": "2 rows #4b820639d229"
+      }
+    },
+    "nginx": {
+      "again": {
+        "bodyBytes": 220987000,
+        "count": 5000,
+        "errorCount": 1693,
+        "requestBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          386,
+          735,
+          1365,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "requestTime": {
+          "avgMs": 549.62,
+          "count": 2502,
+          "maxMs": 999,
+          "minMs": 100,
+          "p50Ms": 539.27,
+          "p90Ms": 907.08,
+          "p95Ms": 963.17,
+          "p99Ms": 982.63,
+          "totalMs": 1375140
+        },
+        "serverErrorCount": 587,
+        "uniqueClients": 250,
+        "upstreamBins": [],
+        "upstreamTime": {
+          "avgMs": null,
+          "count": 0,
+          "maxMs": null,
+          "minMs": null,
+          "p50Ms": null,
+          "p90Ms": null,
+          "p95Ms": null,
+          "p99Ms": null,
+          "totalMs": 0
+        }
+      },
+      "error": null,
+      "fileName": "access.log",
+      "fileNames": [
+        "access.log"
+      ],
+      "fileSize": 1043110,
+      "hasData": true,
+      "report": {
+        "clientCount": 250,
+        "clients": "100 rows #7755414b97d5",
+        "dailyStats": "3 rows #8098e1b4871d",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "diagnostics": {
+          "invalidTimingCount": 0,
+          "matchedLines": 5000,
+          "totalLines": 5000,
+          "unmatchedCount": 0,
+          "unmatchedSample": []
+        },
+        "endpointCount": 36,
+        "endpoints": "36 rows #e04db2172138",
+        "errorGroupCounts": [
+          72,
+          36
+        ],
+        "errors": "108 rows #6e11ca132bcf",
+        "familyCounts": [
+          0,
+          0,
+          2744,
+          563,
+          1106,
+          587
+        ],
+        "fineMinutes": 30,
+        "fineStats": "144 rows #9e523646554d",
+        "hourlyStats": "72 rows #509ff8ea46f5",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "referrerCount": 7,
+        "referrers": "7 rows #de12adfcdf11",
+        "requests": [],
+        "siteCount": 2,
+        "sites": "2 rows #8ab1ee9ba024",
+        "statusCounts": [
+          {
+            "count": 2237,
+            "status": 200
+          },
+          {
+            "count": 507,
+            "status": 201
+          },
+          {
+            "count": 563,
+            "status": 304
+          },
+          {
+            "count": 559,
+            "status": 400
+          },
+          {
+            "count": 547,
+            "status": 404
+          },
+          {
+            "count": 587,
+            "status": 500
+          }
+        ],
+        "summary": "449 characters #342a9df5f0f8",
+        "userAgentCount": 4,
+        "userAgents": "4 rows #8f2635b4f57a"
+      }
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "error": null,
+      "fileName": "api-out.log",
+      "fileNames": [
+        "api-out.log"
+      ],
+      "fileSize": 961340,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #8fcadcc99a74",
+        "cron": "3 rows #d497b19acbbb",
+        "cronSummary": {
+          "dones": 770,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 770
+        },
+        "dailyStats": "3 rows #252b05df59f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #78f840ae7755",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 2053,
+          "matched": 6215,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 4229
+        },
+        "unmatchedCount": 4229,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "names that say nothing": {
+    "mongo": {
+      "again": {
+        "collscans": 555,
+        "count": 1653,
+        "cpuMs": 81,
+        "disk": 0,
+        "docs": 73978700,
+        "failed": 0,
+        "firstAt": 1767570000000,
+        "keysRead": 49991200,
+        "lastAt": 1767830000000,
+        "maxMs": 3099,
+        "minMs": 104,
+        "p50Ms": 1610,
+        "p95Ms": 2944,
+        "p99Ms": 3074,
+        "planningMs": 0,
+        "readKb": 783181,
+        "readMs": 7591,
+        "replanned": 0,
+        "responseBytes": 8324500,
+        "returned": 33060,
+        "slowPlans": 0,
+        "sorts": 1653,
+        "totalMs": 2658850
+      },
+      "error": null,
+      "fileName": "two.txt",
+      "fileNames": [
+        "two.txt"
+      ],
+      "fileSize": 1317070,
+      "hasData": true,
+      "report": {
+        "clientCount": 6,
+        "clients": "6 rows #93b635f99ceb",
+        "collections": "6 rows #1aad0013692b",
+        "connections": "3087 characters #ba0ba6fac756",
+        "daily": "3 rows #4c443129613e",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "drivers": [
+          {
+            "app": "",
+            "connections": 104,
+            "name": "nodejs",
+            "os": "",
+            "platform": "",
+            "version": "6.1.0"
+          }
+        ],
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          70,
+          147,
+          270,
+          828,
+          338,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "events": [],
+        "hourly": "72 rows #2298846e9b3a",
+        "indexes": "12 rows #2c03851a8842",
+        "issues": "329 characters #b3480061cacf",
+        "operations": "300 rows #01328d050ea8",
+        "options": "208 characters #fe6b2653df94",
+        "shapes": "26 rows #63a2cc172d9c",
+        "span": {
+          "from": 1767570000000,
+          "to": 1767830000000
+        },
+        "suggestions": "24 rows #b0637bab2d5b",
+        "summary": "353 characters #b4674353eb2a",
+        "totalLines": 2000,
+        "users": "2 rows #4b820639d229"
+      }
+    },
+    "nginx": {
+      "again": {
+        "bodyBytes": 220987000,
+        "count": 5000,
+        "errorCount": 1693,
+        "requestBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          386,
+          735,
+          1365,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "requestTime": {
+          "avgMs": 549.62,
+          "count": 2502,
+          "maxMs": 999,
+          "minMs": 100,
+          "p50Ms": 539.27,
+          "p90Ms": 907.08,
+          "p95Ms": 963.17,
+          "p99Ms": 982.63,
+          "totalMs": 1375140
+        },
+        "serverErrorCount": 587,
+        "uniqueClients": 250,
+        "upstreamBins": [],
+        "upstreamTime": {
+          "avgMs": null,
+          "count": 0,
+          "maxMs": null,
+          "minMs": null,
+          "p50Ms": null,
+          "p90Ms": null,
+          "p95Ms": null,
+          "p99Ms": null,
+          "totalMs": 0
+        }
+      },
+      "error": null,
+      "fileName": "three.txt",
+      "fileNames": [
+        "three.txt"
+      ],
+      "fileSize": 1043110,
+      "hasData": true,
+      "report": {
+        "clientCount": 250,
+        "clients": "100 rows #7755414b97d5",
+        "dailyStats": "3 rows #8098e1b4871d",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "diagnostics": {
+          "invalidTimingCount": 0,
+          "matchedLines": 5000,
+          "totalLines": 5000,
+          "unmatchedCount": 0,
+          "unmatchedSample": []
+        },
+        "endpointCount": 36,
+        "endpoints": "36 rows #e04db2172138",
+        "errorGroupCounts": [
+          72,
+          36
+        ],
+        "errors": "108 rows #6e11ca132bcf",
+        "familyCounts": [
+          0,
+          0,
+          2744,
+          563,
+          1106,
+          587
+        ],
+        "fineMinutes": 30,
+        "fineStats": "144 rows #9e523646554d",
+        "hourlyStats": "72 rows #509ff8ea46f5",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "referrerCount": 7,
+        "referrers": "7 rows #de12adfcdf11",
+        "requests": [],
+        "siteCount": 2,
+        "sites": "2 rows #8ab1ee9ba024",
+        "statusCounts": [
+          {
+            "count": 2237,
+            "status": 200
+          },
+          {
+            "count": 507,
+            "status": 201
+          },
+          {
+            "count": 563,
+            "status": 304
+          },
+          {
+            "count": 559,
+            "status": 400
+          },
+          {
+            "count": 547,
+            "status": 404
+          },
+          {
+            "count": 587,
+            "status": 500
+          }
+        ],
+        "summary": "449 characters #342a9df5f0f8",
+        "userAgentCount": 4,
+        "userAgents": "4 rows #8f2635b4f57a"
+      }
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "error": null,
+      "fileName": "one.txt",
+      "fileNames": [
+        "one.txt"
+      ],
+      "fileSize": 961340,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #8fcadcc99a74",
+        "cron": "3 rows #d497b19acbbb",
+        "cronSummary": {
+          "dones": 770,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 770
+        },
+        "dailyStats": "3 rows #252b05df59f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #78f840ae7755",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 2053,
+          "matched": 6215,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 4229
+        },
+        "unmatchedCount": 4229,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "log before the warm-up": {
+    "mongo": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "error": null,
+      "fileName": "api-out.log",
+      "fileNames": [
+        "api-out.log"
+      ],
+      "fileSize": 961340,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #8fcadcc99a74",
+        "cron": "3 rows #d497b19acbbb",
+        "cronSummary": {
+          "dones": 770,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 770
+        },
+        "dailyStats": "3 rows #252b05df59f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #78f840ae7755",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 2053,
+          "matched": 6215,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 4229
+        },
+        "unmatchedCount": 4229,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "large logs": {
+    "mongo": {
+      "again": {
+        "collscans": 22200,
+        "count": 66120,
+        "cpuMs": 3240,
+        "disk": 0,
+        "docs": 2959150000,
+        "failed": 0,
+        "firstAt": 1767570000000,
+        "keysRead": 1999650000,
+        "lastAt": 1767830000000,
+        "maxMs": 3099,
+        "minMs": 104,
+        "p50Ms": 1610,
+        "p95Ms": 2944,
+        "p99Ms": 3074,
+        "planningMs": 0,
+        "readKb": 31327200,
+        "readMs": 303640,
+        "replanned": 0,
+        "responseBytes": 332980000,
+        "returned": 1322400,
+        "slowPlans": 0,
+        "sorts": 66120,
+        "totalMs": 106354000
+      },
+      "error": null,
+      "fileName": "mongod.log",
+      "fileNames": [
+        "mongod.log"
+      ],
+      "fileSize": 52682800,
+      "hasData": true,
+      "report": {
+        "clientCount": 6,
+        "clients": "6 rows #93b1154947b6",
+        "collections": "6 rows #615740e402c4",
+        "connections": "3159 characters #f4b7733f9870",
+        "daily": "3 rows #8c470b40f1f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "drivers": [
+          {
+            "app": "",
+            "connections": 4160,
+            "name": "nodejs",
+            "os": "",
+            "platform": "",
+            "version": "6.1.0"
+          }
+        ],
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          2800,
+          5880,
+          10800,
+          33120,
+          13520,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "events": [],
+        "hourly": "72 rows #92d315887e3f",
+        "indexes": "12 rows #118d6ecd95e4",
+        "issues": "342 characters #5905e50199e4",
+        "operations": "300 rows #7ab4590c21a3",
+        "options": "208 characters #fe6b2653df94",
+        "shapes": "26 rows #a60b0cb7d43e",
+        "span": {
+          "from": 1767570000000,
+          "to": 1767830000000
+        },
+        "suggestions": "24 rows #d71b7732e899",
+        "summary": "373 characters #62e321efe8ee",
+        "totalLines": 80000,
+        "users": "2 rows #610a305e9e42"
+      }
+    },
+    "nginx": {
+      "again": {
+        "bodyBytes": 8839470000,
+        "count": 200000,
+        "errorCount": 67720,
+        "requestBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          15440,
+          29400,
+          54600,
+          640,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "requestTime": {
+          "avgMs": 549.62,
+          "count": 100080,
+          "maxMs": 999,
+          "minMs": 100,
+          "p50Ms": 539.27,
+          "p90Ms": 907.08,
+          "p95Ms": 963.17,
+          "p99Ms": 982.63,
+          "totalMs": 55005500
+        },
+        "serverErrorCount": 23480,
+        "uniqueClients": 250,
+        "upstreamBins": [],
+        "upstreamTime": {
+          "avgMs": null,
+          "count": 0,
+          "maxMs": null,
+          "minMs": null,
+          "p50Ms": null,
+          "p90Ms": null,
+          "p95Ms": null,
+          "p99Ms": null,
+          "totalMs": 0
+        }
+      },
+      "error": null,
+      "fileName": "access.log",
+      "fileNames": [
+        "access.log"
+      ],
+      "fileSize": 41724200,
+      "hasData": true,
+      "report": {
+        "clientCount": 250,
+        "clients": "100 rows #117d6d2df186",
+        "dailyStats": "3 rows #917d48d7715e",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "diagnostics": {
+          "invalidTimingCount": 0,
+          "matchedLines": 200000,
+          "totalLines": 200000,
+          "unmatchedCount": 0,
+          "unmatchedSample": []
+        },
+        "endpointCount": 36,
+        "endpoints": "36 rows #a2d13992d0ae",
+        "errorGroupCounts": [
+          72,
+          36
+        ],
+        "errors": "108 rows #b999b33c05fa",
+        "familyCounts": [
+          0,
+          0,
+          109760,
+          22520,
+          44240,
+          23480
+        ],
+        "fineMinutes": 30,
+        "fineStats": "144 rows #1a492c3021dd",
+        "hourlyStats": "72 rows #9af12268b437",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "referrerCount": 7,
+        "referrers": "7 rows #5beede9edeaa",
+        "requests": [],
+        "siteCount": 2,
+        "sites": "2 rows #cf29e4ee987c",
+        "statusCounts": [
+          {
+            "count": 89480,
+            "status": 200
+          },
+          {
+            "count": 20280,
+            "status": 201
+          },
+          {
+            "count": 22520,
+            "status": 304
+          },
+          {
+            "count": 22360,
+            "status": 400
+          },
+          {
+            "count": 21880,
+            "status": 404
+          },
+          {
+            "count": 23480,
+            "status": 500
+          }
+        ],
+        "summary": "464 characters #212632ffc935",
+        "userAgentCount": 4,
+        "userAgents": "4 rows #3489b28885db"
+      }
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 82120,
+        "matched": 248600,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 169160
+      },
+      "error": null,
+      "fileName": "api-out.log",
+      "fileNames": [
+        "api-out.log"
+      ],
+      "fileSize": 38453600,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #8823f4d697ac",
+        "cron": "3 rows #c76ddf53bd63",
+        "cronSummary": {
+          "dones": 30800,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 30800
+        },
+        "dailyStats": "3 rows #74b4ea40bf82",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #2ff46d8a738d",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 82120,
+          "matched": 248600,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 169160
+        },
+        "unmatchedCount": 169160,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "gzip log": {
+    "mongo": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "error": null,
+      "fileName": "api-out.log.1",
+      "fileNames": [
+        "api-out.log.1"
+      ],
+      "fileSize": 961340,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #8fcadcc99a74",
+        "cron": "3 rows #d497b19acbbb",
+        "cronSummary": {
+          "dones": 770,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 770
+        },
+        "dailyStats": "3 rows #252b05df59f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #78f840ae7755",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 2053,
+          "matched": 6215,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 4229
+        },
+        "unmatchedCount": 4229,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "zip of all kinds": {
+    "details": {
+      "client": {
+        "clients": "1 rows #bf2193f32545",
+        "clientsCount": 1,
+        "collections": "6 rows #34f6aac46dc2",
+        "collectionsCount": 6,
+        "daily": "3 rows #02d9dd60aa2f",
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          11,
+          28,
+          45,
+          153,
+          59,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "hourly": "71 rows #51d0ad9fdbc6",
+        "operations": "8 rows #e0097ed30bf3",
+        "plans": "2 rows #145aaf79ed6f",
+        "plansCount": 2,
+        "shapes": "8 rows #fa101d1894a5",
+        "shapesCount": 24,
+        "summary": "348 characters #ac928ac94f63",
+        "users": "1 rows #d3d31f49e9d9",
+        "usersCount": 1
+      },
+      "collection": {
+        "clients": "6 rows #0f68069eac14",
+        "clientsCount": 6,
+        "collections": "1 rows #1d4afa48ee59",
+        "collectionsCount": 1,
+        "daily": "3 rows #accbbc0b50ba",
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          15,
+          27,
+          41,
+          162,
+          53,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "hourly": "70 rows #874a15a89a01",
+        "operations": "8 rows #882ae6080046",
+        "plans": "2 rows #aa5351ecc3d5",
+        "plansCount": 2,
+        "shapes": "5 rows #4c489c2cad15",
+        "shapesCount": 5,
+        "summary": "348 characters #b4bd5d270ea0",
+        "users": "1 rows #c1c4d375d058",
+        "usersCount": 1
+      },
+      "mongo query line": {
+        "exact": true,
+        "line": "904 characters #d202f5128bbd"
+      },
+      "mongo user log": {
+        "changes": 0,
+        "denied": 0,
+        "entries": "20 rows #5b0e8a80d712",
+        "failedLogins": 0,
+        "logins": 0,
+        "queries": 1653,
+        "total": 1653
+      },
+      "nginx client": {
+        "clientCount": 1,
+        "clients": [
+          {
+            "bodyBytes": 1499110,
+            "count": 31,
+            "errorCount": 10,
+            "serverErrorCount": 2,
+            "value": "192.0.2.156"
+          }
+        ],
+        "dailyStats": "3 rows #aaed2f70788c",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "diagnostics": {
+          "invalidTimingCount": 0,
+          "matchedLines": 5000,
+          "totalLines": 5000,
+          "unmatchedCount": 0,
+          "unmatchedSample": []
+        },
+        "endpointCount": 22,
+        "endpoints": "22 rows #78398e3d0430",
+        "errorGroupCounts": [
+          7,
+          2
+        ],
+        "errors": "9 rows #9b206c58ef55",
+        "familyCounts": [
+          0,
+          0,
+          16,
+          5,
+          8,
+          2
+        ],
+        "fineMinutes": 30,
+        "fineStats": "31 rows #bbdd6e560f19",
+        "hourlyStats": "28 rows #58088cc6497b",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "referrerCount": 7,
+        "referrers": "7 rows #64753f3f3906",
+        "requests": "18 rows #b0530278252d",
+        "siteCount": 2,
+        "sites": [
+          {
+            "bodyBytes": 1124730,
+            "count": 22,
+            "errorCount": 6,
+            "pages": 6,
+            "serverErrorCount": 1,
+            "value": "shop.example"
+          },
+          {
+            "bodyBytes": 374374,
+            "count": 9,
+            "errorCount": 4,
+            "pages": 1,
+            "serverErrorCount": 1,
+            "value": "-"
+          }
+        ],
+        "statusCounts": [
+          {
+            "count": 13,
+            "status": 200
+          },
+          {
+            "count": 3,
+            "status": 201
+          },
+          {
+            "count": 5,
+            "status": 304
+          },
+          {
+            "count": 3,
+            "status": 400
+          },
+          {
+            "count": 5,
+            "status": 404
+          },
+          {
+            "count": 2,
+            "status": 500
+          }
+        ],
+        "summary": "417 characters #9b29d62a0fee",
+        "userAgentCount": 4,
+        "userAgents": "4 rows #0b4e762daabb"
+      },
+      "nginx status": {
+        "clientCount": 214,
+        "clients": "100 rows #e77194c7dc9d",
+        "dailyStats": "3 rows #1f0c1b026f64",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "diagnostics": {
+          "invalidTimingCount": 0,
+          "matchedLines": 5000,
+          "totalLines": 5000,
+          "unmatchedCount": 0,
+          "unmatchedSample": []
+        },
+        "endpointCount": 36,
+        "endpoints": "36 rows #b8d4c90df358",
+        "errorGroupCounts": [
+          36,
+          0
+        ],
+        "errors": "36 rows #36ab313ffd88",
+        "familyCounts": [
+          0,
+          0,
+          2744,
+          563,
+          1106,
+          587
+        ],
+        "fineMinutes": 30,
+        "fineStats": "140 rows #e07ae59691eb",
+        "hourlyStats": "72 rows #5529f86bdb83",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "referrerCount": 7,
+        "referrers": "7 rows #9f21f381c4ab",
+        "requests": "50 rows #243f538949b0",
+        "siteCount": 2,
+        "sites": "2 rows #839f3c6a6aae",
+        "statusCounts": [
+          {
+            "count": 547,
+            "status": 404
+          }
+        ],
+        "summary": "437 characters #b71b5d17ca4f",
+        "userAgentCount": 4,
+        "userAgents": "4 rows #d34ae86bed67"
+      },
+      "pm2 endpoint": {
+        "paths": "27557 characters #173b5c3e7fd1",
+        "statuses": "6 rows #0f5a3ee0df26"
+      },
+      "pm2 timeline": {
+        "dailyStats": "3 rows #a5412daa243e",
+        "hourlyStats": "24 rows #75d4da0e77eb"
+      },
+      "shape": {
+        "clients": "6 rows #d5e8e2d764b8",
+        "clientsCount": 6,
+        "collections": "1 rows #22f79972389a",
+        "collectionsCount": 1,
+        "daily": "3 rows #9e7eb27534f3",
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          3,
+          16,
+          11,
+          67,
+          30,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "hourly": "59 rows #dc1b644e34fb",
+        "operations": "8 rows #17b153479dbf",
+        "plans": "1 rows #515fbbb0d901",
+        "plansCount": 1,
+        "shapes": "1 rows #03a2e52a99bd",
+        "shapesCount": 1,
+        "summary": "342 characters #b8926b739930",
+        "users": "1 rows #423de5482a7e",
+        "usersCount": 1
+      },
+      "user": {
+        "activity": "7968 characters #0cf58f4a84dc",
+        "clients": "6 rows #744dde8a7f28",
+        "clientsCount": 6,
+        "collections": "6 rows #72dc61cb5d36",
+        "collectionsCount": 6,
+        "daily": "3 rows #4c443129613e",
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          70,
+          147,
+          270,
+          828,
+          338,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "hourly": "72 rows #2298846e9b3a",
+        "operations": "8 rows #e7ee51d00a7c",
+        "plans": "2 rows #fa737ea70826",
+        "plansCount": 2,
+        "shapes": "8 rows #9f7502a25894",
+        "shapesCount": 26,
+        "summary": "353 characters #b4674353eb2a",
+        "users": "1 rows #678b3a76ac04",
+        "usersCount": 1
+      }
+    },
+    "mongo": {
+      "again": {
+        "collscans": 555,
+        "count": 1653,
+        "cpuMs": 81,
+        "disk": 0,
+        "docs": 73978700,
+        "failed": 0,
+        "firstAt": 1767570000000,
+        "keysRead": 49991200,
+        "lastAt": 1767830000000,
+        "maxMs": 3099,
+        "minMs": 104,
+        "p50Ms": 1610,
+        "p95Ms": 2944,
+        "p99Ms": 3074,
+        "planningMs": 0,
+        "readKb": 783181,
+        "readMs": 7591,
+        "replanned": 0,
+        "responseBytes": 8324500,
+        "returned": 33060,
+        "slowPlans": 0,
+        "sorts": 1653,
+        "totalMs": 2658850
+      },
+      "error": null,
+      "fileName": "mongod.log",
+      "fileNames": [
+        "mongod.log"
+      ],
+      "fileSize": 1317070,
+      "hasData": true,
+      "report": {
+        "clientCount": 6,
+        "clients": "6 rows #93b635f99ceb",
+        "collections": "6 rows #1aad0013692b",
+        "connections": "3087 characters #ba0ba6fac756",
+        "daily": "3 rows #4c443129613e",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "drivers": [
+          {
+            "app": "",
+            "connections": 104,
+            "name": "nodejs",
+            "os": "",
+            "platform": "",
+            "version": "6.1.0"
+          }
+        ],
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          70,
+          147,
+          270,
+          828,
+          338,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "events": [],
+        "hourly": "72 rows #2298846e9b3a",
+        "indexes": "12 rows #2c03851a8842",
+        "issues": "329 characters #b3480061cacf",
+        "operations": "300 rows #01328d050ea8",
+        "options": "208 characters #fe6b2653df94",
+        "shapes": "26 rows #63a2cc172d9c",
+        "span": {
+          "from": 1767570000000,
+          "to": 1767830000000
+        },
+        "suggestions": "24 rows #b0637bab2d5b",
+        "summary": "353 characters #b4674353eb2a",
+        "totalLines": 2000,
+        "users": "2 rows #4b820639d229"
+      },
+      "views": {
+        "collscans": "118707 characters #4cf88757b704",
+        "one client": "124245 characters #d12f13398a92",
+        "one collection": "101586 characters #81ce430f3edf",
+        "one day": "125686 characters #10ce6a4ca77b",
+        "one operation": "121669 characters #0adfeb45ee49",
+        "search": "117384 characters #5e49735f0224",
+        "slow queries": "130829 characters #5c36d371661b"
+      }
+    },
+    "nginx": {
+      "again": {
+        "bodyBytes": 220987000,
+        "count": 5000,
+        "errorCount": 1693,
+        "requestBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          386,
+          735,
+          1365,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "requestTime": {
+          "avgMs": 549.62,
+          "count": 2502,
+          "maxMs": 999,
+          "minMs": 100,
+          "p50Ms": 539.27,
+          "p90Ms": 907.08,
+          "p95Ms": 963.17,
+          "p99Ms": 982.63,
+          "totalMs": 1375140
+        },
+        "serverErrorCount": 587,
+        "uniqueClients": 250,
+        "upstreamBins": [],
+        "upstreamTime": {
+          "avgMs": null,
+          "count": 0,
+          "maxMs": null,
+          "minMs": null,
+          "p50Ms": null,
+          "p90Ms": null,
+          "p95Ms": null,
+          "p99Ms": null,
+          "totalMs": 0
+        }
+      },
+      "error": null,
+      "fileName": "access.log",
+      "fileNames": [
+        "access.log"
+      ],
+      "fileSize": 1043110,
+      "hasData": true,
+      "report": {
+        "clientCount": 250,
+        "clients": "100 rows #7755414b97d5",
+        "dailyStats": "3 rows #8098e1b4871d",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "diagnostics": {
+          "invalidTimingCount": 0,
+          "matchedLines": 5000,
+          "totalLines": 5000,
+          "unmatchedCount": 0,
+          "unmatchedSample": []
+        },
+        "endpointCount": 36,
+        "endpoints": "36 rows #e04db2172138",
+        "errorGroupCounts": [
+          72,
+          36
+        ],
+        "errors": "108 rows #6e11ca132bcf",
+        "familyCounts": [
+          0,
+          0,
+          2744,
+          563,
+          1106,
+          587
+        ],
+        "fineMinutes": 30,
+        "fineStats": "144 rows #9e523646554d",
+        "hourlyStats": "72 rows #509ff8ea46f5",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "referrerCount": 7,
+        "referrers": "7 rows #de12adfcdf11",
+        "requests": [],
+        "siteCount": 2,
+        "sites": "2 rows #8ab1ee9ba024",
+        "statusCounts": [
+          {
+            "count": 2237,
+            "status": 200
+          },
+          {
+            "count": 507,
+            "status": 201
+          },
+          {
+            "count": 563,
+            "status": 304
+          },
+          {
+            "count": 559,
+            "status": 400
+          },
+          {
+            "count": 547,
+            "status": 404
+          },
+          {
+            "count": 587,
+            "status": 500
+          }
+        ],
+        "summary": "449 characters #342a9df5f0f8",
+        "userAgentCount": 4,
+        "userAgents": "4 rows #8f2635b4f57a"
+      },
+      "views": {
+        "client errors": "111958 characters #67f5927a88f8",
+        "exact urls": "196986 characters #bc61668be971",
+        "one client": "29398 characters #4ea633e5e36e",
+        "one day": "99369 characters #d3e0ad9e0786",
+        "one method": "103102 characters #69311533ecd3",
+        "one status": "104336 characters #f88a57cd1e1c",
+        "search": "92198 characters #adb69255db10",
+        "slow requests": "107637 characters #3e06d6d17035"
+      }
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "error": null,
+      "fileName": "api-out.log",
+      "fileNames": [
+        "api-out.log"
+      ],
+      "fileSize": 961340,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #8fcadcc99a74",
+        "cron": "3 rows #d497b19acbbb",
+        "cronSummary": {
+          "dones": 770,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 770
+        },
+        "dailyStats": "3 rows #252b05df59f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #78f840ae7755",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 2053,
+          "matched": 6215,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 4229
+        },
+        "unmatchedCount": 4229,
+        "unmatchedSample": "40 rows #03b542b62926"
+      },
+      "views": {
+        "exact paths": "1089249 characters #f8d10eaface4",
+        "failed cron jobs": "27630 characters #5d070cdd7706",
+        "one cron job": "27837 characters #1a9814d982ec",
+        "one day": "28061 characters #65e73889fdd9",
+        "paths without query": "861122 characters #1a79f17c9f0d",
+        "server errors": "27947 characters #d50f684c848a",
+        "slow requests": "28197 characters #98b2f53fae09"
+      }
+    },
+    "workbooks": {
+      "mongo": {
+        "[Content_Types].xml": "5365 characters #b7814c90ec62",
+        "_rels/.rels": "616 characters #acd2bfbd5f72",
+        "docProps/app.xml": "1144 characters #729392dd9c11",
+        "docProps/core.xml": "623 characters #0afcfccdc790",
+        "xl/_rels/workbook.xml.rels": "2359 characters #fd6d219d98d5",
+        "xl/charts/chart1.xml": "1609 characters #dce603cebe6d",
+        "xl/charts/chart2.xml": "1609 characters #4bd81fa96f9a",
+        "xl/charts/chart3.xml": "1609 characters #9d488d2be424",
+        "xl/charts/chart4.xml": "17364 characters #1175ce2eff21",
+        "xl/charts/chart5.xml": "24728 characters #d26babcbf378",
+        "xl/charts/chart6.xml": "4450 characters #df377152a04c",
+        "xl/charts/chart7.xml": "10178 characters #2c6ce0cc5dee",
+        "xl/drawings/_rels/drawing1.xml.rels": "1161 characters #be28e728f379",
+        "xl/drawings/drawing1.xml": "5459 characters #880d6d17b18b",
+        "xl/styles.xml": "19118 characters #f434c7faf2c4",
+        "xl/tables/table1.xml": "2132 characters #7b859752442c",
+        "xl/tables/table10.xml": "876 characters #aaac4d6a2ae0",
+        "xl/tables/table11.xml": "673 characters #8d28d8a33624",
+        "xl/tables/table12.xml": "723 characters #034f337e140d",
+        "xl/tables/table2.xml": "864 characters #477631afdd5d",
+        "xl/tables/table3.xml": "1285 characters #2f77a011a515",
+        "xl/tables/table4.xml": "1861 characters #42775bd19927",
+        "xl/tables/table5.xml": "1057 characters #fe13cc0877d6",
+        "xl/tables/table6.xml": "2294 characters #0db6aae6b51d",
+        "xl/tables/table7.xml": "2041 characters #10f363954aab",
+        "xl/tables/table8.xml": "715 characters #004e31bfc4e6",
+        "xl/tables/table9.xml": "871 characters #684a2a27a9aa",
+        "xl/theme/theme1.xml": "1954 characters #0d4201c60502",
+        "xl/workbook.xml": "2339 characters #2307e51b57fc",
+        "xl/worksheets/_rels/sheet1.xml.rels": "309 characters #4e1f34a50457",
+        "xl/worksheets/_rels/sheet10.xml.rels": "310 characters #f3c813f1c382",
+        "xl/worksheets/_rels/sheet11.xml.rels": "310 characters #1155854ae3d4",
+        "xl/worksheets/_rels/sheet12.xml.rels": "310 characters #bdd25a8b5004",
+        "xl/worksheets/_rels/sheet13.xml.rels": "315 characters #71f85afd4066",
+        "xl/worksheets/_rels/sheet2.xml.rels": "309 characters #2bc31dbfa68c",
+        "xl/worksheets/_rels/sheet3.xml.rels": "309 characters #6977e5f1d7e0",
+        "xl/worksheets/_rels/sheet4.xml.rels": "309 characters #a44f296002a3",
+        "xl/worksheets/_rels/sheet5.xml.rels": "309 characters #6000448e513d",
+        "xl/worksheets/_rels/sheet6.xml.rels": "309 characters #1f6e6ffafb0b",
+        "xl/worksheets/_rels/sheet7.xml.rels": "309 characters #d6a95d6e5e11",
+        "xl/worksheets/_rels/sheet8.xml.rels": "309 characters #325dec0e0997",
+        "xl/worksheets/_rels/sheet9.xml.rels": "309 characters #2bae78bf83bb",
+        "xl/worksheets/sheet1.xml": "41733 characters #ca01131aeaae",
+        "xl/worksheets/sheet10.xml": "27304 characters #975d659615ee",
+        "xl/worksheets/sheet11.xml": "15158 characters #8b42c8eda7d4",
+        "xl/worksheets/sheet12.xml": "7756 characters #5a6b6cbc9ac7",
+        "xl/worksheets/sheet13.xml": "44009 characters #b2b0538a3bf3",
+        "xl/worksheets/sheet2.xml": "16770 characters #a43aeba30486",
+        "xl/worksheets/sheet3.xml": "16333 characters #35fc736574d8",
+        "xl/worksheets/sheet4.xml": "12396 characters #1fa5f1b2e6d7",
+        "xl/worksheets/sheet5.xml": "236022 characters #531db30c77c9",
+        "xl/worksheets/sheet6.xml": "11446 characters #27cea4b6be64",
+        "xl/worksheets/sheet7.xml": "13895 characters #aca74bbc0c1f",
+        "xl/worksheets/sheet8.xml": "3592 characters #56edf9af8d4a",
+        "xl/worksheets/sheet9.xml": "5350 characters #b75de7a33785"
+      },
+      "nginx": {
+        "[Content_Types].xml": "5746 characters #45ddbed1d002",
+        "_rels/.rels": "616 characters #acd2bfbd5f72",
+        "docProps/app.xml": "1134 characters #e6d4aba4dbc0",
+        "docProps/core.xml": "621 characters #55ac4bd6ce66",
+        "xl/_rels/workbook.xml.rels": "2359 characters #fd6d219d98d5",
+        "xl/charts/chart1.xml": "1615 characters #3935a01c412a",
+        "xl/charts/chart10.xml": "4449 characters #9144aceffa0e",
+        "xl/charts/chart11.xml": "5762 characters #75be74fd946d",
+        "xl/charts/chart2.xml": "1615 characters #2b7307f4b5e6",
+        "xl/charts/chart3.xml": "1615 characters #f12fd06a43df",
+        "xl/charts/chart4.xml": "1615 characters #ba8d644a1fa5",
+        "xl/charts/chart5.xml": "1615 characters #06366b98aa4b",
+        "xl/charts/chart6.xml": "42868 characters #6bb01e584b65",
+        "xl/charts/chart7.xml": "44539 characters #5db5229fab18",
+        "xl/charts/chart8.xml": "17313 characters #ea11f7301441",
+        "xl/charts/chart9.xml": "5512 characters #dd68ea7a625a",
+        "xl/drawings/_rels/drawing1.xml.rels": "1733 characters #b36cdfa74ace",
+        "xl/drawings/drawing1.xml": "8395 characters #1d71e1707dda",
+        "xl/styles.xml": "22770 characters #af869f19e1b9",
+        "xl/tables/table1.xml": "1487 characters #8c6c34e01865",
+        "xl/tables/table10.xml": "1503 characters #416c5d29bc03",
+        "xl/tables/table11.xml": "715 characters #ac486e172b09",
+        "xl/tables/table2.xml": "857 characters #e53afa515893",
+        "xl/tables/table3.xml": "673 characters #225023d3a7cb",
+        "xl/tables/table4.xml": "1040 characters #de1aae5f66ce",
+        "xl/tables/table5.xml": "1061 characters #ceb0e8ebbcf6",
+        "xl/tables/table6.xml": "1049 characters #f267681e5655",
+        "xl/tables/table7.xml": "1169 characters #183c48afe416",
+        "xl/tables/table8.xml": "1480 characters #0516478e6e85",
+        "xl/tables/table9.xml": "1488 characters #4e3e8f8e4aa0",
+        "xl/theme/theme1.xml": "1954 characters #c4c5e4768fc4",
+        "xl/workbook.xml": "2320 characters #ea7346bbdaab",
+        "xl/worksheets/_rels/sheet1.xml.rels": "309 characters #4e1f34a50457",
+        "xl/worksheets/_rels/sheet10.xml.rels": "310 characters #f3c813f1c382",
+        "xl/worksheets/_rels/sheet12.xml.rels": "310 characters #1155854ae3d4",
+        "xl/worksheets/_rels/sheet13.xml.rels": "315 characters #71f85afd4066",
+        "xl/worksheets/_rels/sheet2.xml.rels": "309 characters #2bc31dbfa68c",
+        "xl/worksheets/_rels/sheet3.xml.rels": "309 characters #6977e5f1d7e0",
+        "xl/worksheets/_rels/sheet4.xml.rels": "309 characters #a44f296002a3",
+        "xl/worksheets/_rels/sheet5.xml.rels": "309 characters #6000448e513d",
+        "xl/worksheets/_rels/sheet6.xml.rels": "309 characters #1f6e6ffafb0b",
+        "xl/worksheets/_rels/sheet7.xml.rels": "309 characters #d6a95d6e5e11",
+        "xl/worksheets/_rels/sheet8.xml.rels": "309 characters #325dec0e0997",
+        "xl/worksheets/_rels/sheet9.xml.rels": "309 characters #2bae78bf83bb",
+        "xl/worksheets/sheet1.xml": "30452 characters #37269d7c6c11",
+        "xl/worksheets/sheet10.xml": "92764 characters #144c0db23980",
+        "xl/worksheets/sheet11.xml": "11004 characters #50cdc6025117",
+        "xl/worksheets/sheet12.xml": "7727 characters #b9a6ec0a8a54",
+        "xl/worksheets/sheet13.xml": "60291 characters #d22c62b2cf57",
+        "xl/worksheets/sheet2.xml": "57708 characters #f8169919d377",
+        "xl/worksheets/sheet3.xml": "4465 characters #67d8dca25fe1",
+        "xl/worksheets/sheet4.xml": "35857 characters #b47da7a4c7a9",
+        "xl/worksheets/sheet5.xml": "5408 characters #ec13908cbf4f",
+        "xl/worksheets/sheet6.xml": "6923 characters #6c311bd68549",
+        "xl/worksheets/sheet7.xml": "7234 characters #49614d8cf44f",
+        "xl/worksheets/sheet8.xml": "8851 characters #7039e2694eeb",
+        "xl/worksheets/sheet9.xml": "49688 characters #b5d825329ec7"
+      },
+      "pm2": {
+        "[Content_Types].xml": "3866 characters #dbd6782170c9",
+        "_rels/.rels": "616 characters #acd2bfbd5f72",
+        "docProps/app.xml": "988 characters #ec80b16ff248",
+        "docProps/core.xml": "621 characters #73c75e7e77f1",
+        "xl/_rels/workbook.xml.rels": "1615 characters #0fb7a7348ca7",
+        "xl/charts/chart1.xml": "1609 characters #5531304e82b9",
+        "xl/charts/chart2.xml": "1609 characters #05bc0c440827",
+        "xl/charts/chart3.xml": "1609 characters #e0ce923f8bfc",
+        "xl/charts/chart4.xml": "17420 characters #ee0a75c0e579",
+        "xl/charts/chart5.xml": "24662 characters #ab1e71ed94ef",
+        "xl/charts/chart6.xml": "4842 characters #53d313912839",
+        "xl/charts/chart7.xml": "5762 characters #ab5d6429d3cb",
+        "xl/drawings/_rels/drawing1.xml.rels": "1161 characters #be28e728f379",
+        "xl/drawings/drawing1.xml": "5456 characters #e04a40abaa3c",
+        "xl/styles.xml": "20472 characters #5c78306fea2b",
+        "xl/tables/table1.xml": "1642 characters #87024b4a5305",
+        "xl/tables/table2.xml": "1027 characters #23d422a73ab2",
+        "xl/tables/table3.xml": "1130 characters #e9d76ccba3e1",
+        "xl/tables/table4.xml": "1022 characters #7e173ea427a5",
+        "xl/tables/table5.xml": "714 characters #573a5cffa424",
+        "xl/tables/table6.xml": "509 characters #1ab1a1e334ec",
+        "xl/theme/theme1.xml": "1954 characters #7c55ada90779",
+        "xl/workbook.xml": "1590 characters #82c057f4077a",
+        "xl/worksheets/_rels/sheet1.xml.rels": "309 characters #4e1f34a50457",
+        "xl/worksheets/_rels/sheet2.xml.rels": "309 characters #2bc31dbfa68c",
+        "xl/worksheets/_rels/sheet3.xml.rels": "309 characters #6977e5f1d7e0",
+        "xl/worksheets/_rels/sheet4.xml.rels": "309 characters #a44f296002a3",
+        "xl/worksheets/_rels/sheet6.xml.rels": "309 characters #6000448e513d",
+        "xl/worksheets/_rels/sheet7.xml.rels": "309 characters #1f6e6ffafb0b",
+        "xl/worksheets/_rels/sheet8.xml.rels": "315 characters #71f85afd4066",
+        "xl/worksheets/sheet1.xml": "40111 characters #f54e22bdf1c3",
+        "xl/worksheets/sheet2.xml": "6169 characters #f62d69071698",
+        "xl/worksheets/sheet3.xml": "6562 characters #74c6fc01cd3f",
+        "xl/worksheets/sheet4.xml": "30908 characters #385251c7bd48",
+        "xl/worksheets/sheet5.xml": "10986 characters #3b4d4f780ff5",
+        "xl/worksheets/sheet6.xml": "7860 characters #d26e12deed86",
+        "xl/worksheets/sheet7.xml": "8499 characters #f63409ab1ac7",
+        "xl/worksheets/sheet8.xml": "37469 characters #ff87fe7e3513"
+      }
+    }
+  },
+  "zip in a zip": {
+    "mongo": {
+      "again": {
+        "collscans": 555,
+        "count": 1653,
+        "cpuMs": 81,
+        "disk": 0,
+        "docs": 73978700,
+        "failed": 0,
+        "firstAt": 1767570000000,
+        "keysRead": 49991200,
+        "lastAt": 1767830000000,
+        "maxMs": 3099,
+        "minMs": 104,
+        "p50Ms": 1610,
+        "p95Ms": 2944,
+        "p99Ms": 3074,
+        "planningMs": 0,
+        "readKb": 783181,
+        "readMs": 7591,
+        "replanned": 0,
+        "responseBytes": 8324500,
+        "returned": 33060,
+        "slowPlans": 0,
+        "sorts": 1653,
+        "totalMs": 2658850
+      },
+      "error": null,
+      "fileName": "mongod.log",
+      "fileNames": [
+        "mongod.log"
+      ],
+      "fileSize": 1317070,
+      "hasData": true,
+      "report": {
+        "clientCount": 6,
+        "clients": "6 rows #93b635f99ceb",
+        "collections": "6 rows #1aad0013692b",
+        "connections": "3087 characters #ba0ba6fac756",
+        "daily": "3 rows #4c443129613e",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "drivers": [
+          {
+            "app": "",
+            "connections": 104,
+            "name": "nodejs",
+            "os": "",
+            "platform": "",
+            "version": "6.1.0"
+          }
+        ],
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          70,
+          147,
+          270,
+          828,
+          338,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "events": [],
+        "hourly": "72 rows #2298846e9b3a",
+        "indexes": "12 rows #2c03851a8842",
+        "issues": "329 characters #b3480061cacf",
+        "operations": "300 rows #01328d050ea8",
+        "options": "208 characters #fe6b2653df94",
+        "shapes": "26 rows #63a2cc172d9c",
+        "span": {
+          "from": 1767570000000,
+          "to": 1767830000000
+        },
+        "suggestions": "24 rows #b0637bab2d5b",
+        "summary": "353 characters #b4674353eb2a",
+        "totalLines": 2000,
+        "users": "2 rows #4b820639d229"
+      }
+    },
+    "nginx": {
+      "again": {
+        "bodyBytes": 220987000,
+        "count": 5000,
+        "errorCount": 1693,
+        "requestBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          386,
+          735,
+          1365,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "requestTime": {
+          "avgMs": 549.62,
+          "count": 2502,
+          "maxMs": 999,
+          "minMs": 100,
+          "p50Ms": 539.27,
+          "p90Ms": 907.08,
+          "p95Ms": 963.17,
+          "p99Ms": 982.63,
+          "totalMs": 1375140
+        },
+        "serverErrorCount": 587,
+        "uniqueClients": 250,
+        "upstreamBins": [],
+        "upstreamTime": {
+          "avgMs": null,
+          "count": 0,
+          "maxMs": null,
+          "minMs": null,
+          "p50Ms": null,
+          "p90Ms": null,
+          "p95Ms": null,
+          "p99Ms": null,
+          "totalMs": 0
+        }
+      },
+      "error": null,
+      "fileName": "access.log",
+      "fileNames": [
+        "access.log"
+      ],
+      "fileSize": 1043110,
+      "hasData": true,
+      "report": {
+        "clientCount": 250,
+        "clients": "100 rows #7755414b97d5",
+        "dailyStats": "3 rows #8098e1b4871d",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "diagnostics": {
+          "invalidTimingCount": 0,
+          "matchedLines": 5000,
+          "totalLines": 5000,
+          "unmatchedCount": 0,
+          "unmatchedSample": []
+        },
+        "endpointCount": 36,
+        "endpoints": "36 rows #e04db2172138",
+        "errorGroupCounts": [
+          72,
+          36
+        ],
+        "errors": "108 rows #6e11ca132bcf",
+        "familyCounts": [
+          0,
+          0,
+          2744,
+          563,
+          1106,
+          587
+        ],
+        "fineMinutes": 30,
+        "fineStats": "144 rows #9e523646554d",
+        "hourlyStats": "72 rows #509ff8ea46f5",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "referrerCount": 7,
+        "referrers": "7 rows #de12adfcdf11",
+        "requests": [],
+        "siteCount": 2,
+        "sites": "2 rows #8ab1ee9ba024",
+        "statusCounts": [
+          {
+            "count": 2237,
+            "status": 200
+          },
+          {
+            "count": 507,
+            "status": 201
+          },
+          {
+            "count": 563,
+            "status": 304
+          },
+          {
+            "count": 559,
+            "status": 400
+          },
+          {
+            "count": 547,
+            "status": 404
+          },
+          {
+            "count": 587,
+            "status": 500
+          }
+        ],
+        "summary": "449 characters #342a9df5f0f8",
+        "userAgentCount": 4,
+        "userAgents": "4 rows #8f2635b4f57a"
+      }
+    },
+    "pm2": {
+      "again": {
+        "avg": 598.619,
+        "errors": 3083,
+        "matched": 9303,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 6329
+      },
+      "error": null,
+      "fileName": "2 log files (api-out.log, ...)",
+      "fileNames": [
+        "api-out.log",
+        "api-out.log.1"
+      ],
+      "fileSize": 1442040,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #621fa2f39ef0",
+        "cron": "3 rows #a1abca243e83",
+        "cronSummary": {
+          "dones": 1177,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 1177
+        },
+        "dailyStats": "3 rows #cecdaa3685f6",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #fffd94deef01",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 598.619,
+          "errors": 3083,
+          "matched": 9303,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 6329
+        },
+        "unmatchedCount": 6329,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "zip with large logs": {
+    "mongo": {
+      "again": {
+        "collscans": 22200,
+        "count": 66120,
+        "cpuMs": 3240,
+        "disk": 0,
+        "docs": 2959150000,
+        "failed": 0,
+        "firstAt": 1767570000000,
+        "keysRead": 1999650000,
+        "lastAt": 1767830000000,
+        "maxMs": 3099,
+        "minMs": 104,
+        "p50Ms": 1610,
+        "p95Ms": 2944,
+        "p99Ms": 3074,
+        "planningMs": 0,
+        "readKb": 31327200,
+        "readMs": 303640,
+        "replanned": 0,
+        "responseBytes": 332980000,
+        "returned": 1322400,
+        "slowPlans": 0,
+        "sorts": 66120,
+        "totalMs": 106354000
+      },
+      "error": null,
+      "fileName": "mongod.log",
+      "fileNames": [
+        "mongod.log"
+      ],
+      "fileSize": 52682800,
+      "hasData": true,
+      "report": {
+        "clientCount": 6,
+        "clients": "6 rows #93b1154947b6",
+        "collections": "6 rows #615740e402c4",
+        "connections": "3159 characters #f4b7733f9870",
+        "daily": "3 rows #8c470b40f1f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "drivers": [
+          {
+            "app": "",
+            "connections": 4160,
+            "name": "nodejs",
+            "os": "",
+            "platform": "",
+            "version": "6.1.0"
+          }
+        ],
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          2800,
+          5880,
+          10800,
+          33120,
+          13520,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "events": [],
+        "hourly": "72 rows #92d315887e3f",
+        "indexes": "12 rows #118d6ecd95e4",
+        "issues": "342 characters #5905e50199e4",
+        "operations": "300 rows #7ab4590c21a3",
+        "options": "208 characters #fe6b2653df94",
+        "shapes": "26 rows #a60b0cb7d43e",
+        "span": {
+          "from": 1767570000000,
+          "to": 1767830000000
+        },
+        "suggestions": "24 rows #d71b7732e899",
+        "summary": "373 characters #62e321efe8ee",
+        "totalLines": 80000,
+        "users": "2 rows #610a305e9e42"
+      }
+    },
+    "nginx": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 82120,
+        "matched": 248600,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 169160
+      },
+      "error": null,
+      "fileName": "api-out.log",
+      "fileNames": [
+        "api-out.log"
+      ],
+      "fileSize": 38453600,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #8823f4d697ac",
+        "cron": "3 rows #c76ddf53bd63",
+        "cronSummary": {
+          "dones": 30800,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 30800
+        },
+        "dailyStats": "3 rows #74b4ea40bf82",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #2ff46d8a738d",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 82120,
+          "matched": 248600,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 169160
+        },
+        "unmatchedCount": 169160,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "zip with a damaged log": {
+    "mongo": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "error": null,
+      "fileName": "api-out.log",
+      "fileNames": [
+        "api-out.log"
+      ],
+      "fileSize": 961340,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #8fcadcc99a74",
+        "cron": "3 rows #d497b19acbbb",
+        "cronSummary": {
+          "dones": 770,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 770
+        },
+        "dailyStats": "3 rows #252b05df59f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #78f840ae7755",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 2053,
+          "matched": 6215,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 4229
+        },
+        "unmatchedCount": 4229,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "zip with a damaged access log": {
+    "mongo": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "again": {
+        "avg": 593.732,
+        "errors": 1030,
+        "matched": 3088,
+        "max": 1198.69,
+        "p95Ms": 1153.13,
+        "slow": 0,
+        "unmatched": 2100
+      },
+      "error": null,
+      "fileName": "api-2-out.log",
+      "fileNames": [
+        "api-2-out.log"
+      ],
+      "fileSize": 480695,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #64c9046177cb",
+        "cron": "3 rows #105c52de490a",
+        "cronSummary": {
+          "dones": 407,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3983,
+          "starts": 407
+        },
+        "dailyStats": "2 rows #672bf29a245c",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06"
+        ],
+        "hourlyStats": "24 rows #dbfbb5df0cae",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 593.732,
+          "errors": 1030,
+          "matched": 3088,
+          "max": 1198.69,
+          "p95Ms": 1153.13,
+          "slow": 0,
+          "unmatched": 2100
+        },
+        "unmatchedCount": 2100,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "zip with only a damaged log": {
+    "mongo": {
+      "error": "Could not read \\damaged-only.zip/api-out.log: the entry is damaged",
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "error": "Could not read \\damaged-only.zip/api-out.log: the entry is damaged",
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "error": "Could not read \\damaged-only.zip/api-out.log: the entry is damaged",
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    }
+  },
+  "a log beside a damaged access log": {
+    "mongo": {
+      "again": {
+        "collscans": 555,
+        "count": 1653,
+        "cpuMs": 81,
+        "disk": 0,
+        "docs": 73978700,
+        "failed": 0,
+        "firstAt": 1767570000000,
+        "keysRead": 49991200,
+        "lastAt": 1767830000000,
+        "maxMs": 3099,
+        "minMs": 104,
+        "p50Ms": 1610,
+        "p95Ms": 2944,
+        "p99Ms": 3074,
+        "planningMs": 0,
+        "readKb": 783181,
+        "readMs": 7591,
+        "replanned": 0,
+        "responseBytes": 8324500,
+        "returned": 33060,
+        "slowPlans": 0,
+        "sorts": 1653,
+        "totalMs": 2658850
+      },
+      "error": null,
+      "fileName": "mongod.log",
+      "fileNames": [
+        "mongod.log"
+      ],
+      "fileSize": 1317070,
+      "hasData": true,
+      "report": {
+        "clientCount": 6,
+        "clients": "6 rows #93b635f99ceb",
+        "collections": "6 rows #1aad0013692b",
+        "connections": "3087 characters #ba0ba6fac756",
+        "daily": "3 rows #4c443129613e",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "drivers": [
+          {
+            "app": "",
+            "connections": 104,
+            "name": "nodejs",
+            "os": "",
+            "platform": "",
+            "version": "6.1.0"
+          }
+        ],
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          70,
+          147,
+          270,
+          828,
+          338,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "events": [],
+        "hourly": "72 rows #2298846e9b3a",
+        "indexes": "12 rows #2c03851a8842",
+        "issues": "329 characters #b3480061cacf",
+        "operations": "300 rows #01328d050ea8",
+        "options": "208 characters #fe6b2653df94",
+        "shapes": "26 rows #63a2cc172d9c",
+        "span": {
+          "from": 1767570000000,
+          "to": 1767830000000
+        },
+        "suggestions": "24 rows #b0637bab2d5b",
+        "summary": "353 characters #b4674353eb2a",
+        "totalLines": 2000,
+        "users": "2 rows #4b820639d229"
+      }
+    },
+    "nginx": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "again": {
+        "avg": 593.732,
+        "errors": 1030,
+        "matched": 3088,
+        "max": 1198.69,
+        "p95Ms": 1153.13,
+        "slow": 0,
+        "unmatched": 2100
+      },
+      "error": null,
+      "fileName": "api-2-out.log",
+      "fileNames": [
+        "api-2-out.log"
+      ],
+      "fileSize": 480695,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #64c9046177cb",
+        "cron": "3 rows #105c52de490a",
+        "cronSummary": {
+          "dones": 407,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3983,
+          "starts": 407
+        },
+        "dailyStats": "2 rows #672bf29a245c",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06"
+        ],
+        "hourlyStats": "24 rows #dbfbb5df0cae",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 593.732,
+          "errors": 1030,
+          "matched": 3088,
+          "max": 1198.69,
+          "p95Ms": 1153.13,
+          "slow": 0,
+          "unmatched": 2100
+        },
+        "unmatchedCount": 2100,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "cut zip": {
+    "mongo": {
+      "error": "Could not read \\cut.zip: End of Central Directory record not found",
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "error": "Could not read \\cut.zip: End of Central Directory record not found",
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "error": "Could not read \\cut.zip: End of Central Directory record not found",
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    }
+  },
+  "a log beside a cut zip": {
+    "mongo": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "error": null,
+      "fileName": "api-out.log",
+      "fileNames": [
+        "api-out.log"
+      ],
+      "fileSize": 961340,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #8fcadcc99a74",
+        "cron": "3 rows #d497b19acbbb",
+        "cronSummary": {
+          "dones": 770,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 770
+        },
+        "dailyStats": "3 rows #252b05df59f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #78f840ae7755",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 2053,
+          "matched": 6215,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 4229
+        },
+        "unmatchedCount": 4229,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "cut gzip": {
+    "mongo": {
+      "error": "Could not read \\cut.log.gz: Gzip data is damaged or cut off",
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "error": "Could not read \\cut.log.gz: Gzip data is damaged or cut off",
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "error": "Could not read \\cut.log.gz: Gzip data is damaged or cut off",
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    }
+  },
+  "a log beside a cut gzip": {
+    "mongo": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "error": null,
+      "fileName": "api-out.log",
+      "fileNames": [
+        "api-out.log"
+      ],
+      "fileSize": 961340,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #8fcadcc99a74",
+        "cron": "3 rows #d497b19acbbb",
+        "cronSummary": {
+          "dones": 770,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 770
+        },
+        "dailyStats": "3 rows #252b05df59f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #78f840ae7755",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 2053,
+          "matched": 6215,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 4229
+        },
+        "unmatchedCount": 4229,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "an access log beside a cut gzip": {
+    "mongo": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "again": {
+        "bodyBytes": 220987000,
+        "count": 5000,
+        "errorCount": 1693,
+        "requestBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          386,
+          735,
+          1365,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "requestTime": {
+          "avgMs": 549.62,
+          "count": 2502,
+          "maxMs": 999,
+          "minMs": 100,
+          "p50Ms": 539.27,
+          "p90Ms": 907.08,
+          "p95Ms": 963.17,
+          "p99Ms": 982.63,
+          "totalMs": 1375140
+        },
+        "serverErrorCount": 587,
+        "uniqueClients": 250,
+        "upstreamBins": [],
+        "upstreamTime": {
+          "avgMs": null,
+          "count": 0,
+          "maxMs": null,
+          "minMs": null,
+          "p50Ms": null,
+          "p90Ms": null,
+          "p95Ms": null,
+          "p99Ms": null,
+          "totalMs": 0
+        }
+      },
+      "error": null,
+      "fileName": "access.log",
+      "fileNames": [
+        "access.log"
+      ],
+      "fileSize": 1043110,
+      "hasData": true,
+      "report": {
+        "clientCount": 250,
+        "clients": "100 rows #7755414b97d5",
+        "dailyStats": "3 rows #8098e1b4871d",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "diagnostics": {
+          "invalidTimingCount": 0,
+          "matchedLines": 5000,
+          "totalLines": 5000,
+          "unmatchedCount": 0,
+          "unmatchedSample": []
+        },
+        "endpointCount": 36,
+        "endpoints": "36 rows #e04db2172138",
+        "errorGroupCounts": [
+          72,
+          36
+        ],
+        "errors": "108 rows #6e11ca132bcf",
+        "familyCounts": [
+          0,
+          0,
+          2744,
+          563,
+          1106,
+          587
+        ],
+        "fineMinutes": 30,
+        "fineStats": "144 rows #9e523646554d",
+        "hourlyStats": "72 rows #509ff8ea46f5",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "referrerCount": 7,
+        "referrers": "7 rows #de12adfcdf11",
+        "requests": [],
+        "siteCount": 2,
+        "sites": "2 rows #8ab1ee9ba024",
+        "statusCounts": [
+          {
+            "count": 2237,
+            "status": 200
+          },
+          {
+            "count": 507,
+            "status": 201
+          },
+          {
+            "count": 563,
+            "status": 304
+          },
+          {
+            "count": 559,
+            "status": 400
+          },
+          {
+            "count": 547,
+            "status": 404
+          },
+          {
+            "count": 587,
+            "status": 500
+          }
+        ],
+        "summary": "449 characters #342a9df5f0f8",
+        "userAgentCount": 4,
+        "userAgents": "4 rows #8f2635b4f57a"
+      }
+    },
+    "pm2": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    }
+  },
+  "only a log that is ignored": {
+    "mongo": {
+      "error": "No valid log files found",
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "error": "No valid log files found",
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "error": "No valid log files found",
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    }
+  },
+  "tar": {
+    "mongo": {
+      "again": {
+        "collscans": 555,
+        "count": 1653,
+        "cpuMs": 81,
+        "disk": 0,
+        "docs": 73978700,
+        "failed": 0,
+        "firstAt": 1767570000000,
+        "keysRead": 49991200,
+        "lastAt": 1767830000000,
+        "maxMs": 3099,
+        "minMs": 104,
+        "p50Ms": 1610,
+        "p95Ms": 2944,
+        "p99Ms": 3074,
+        "planningMs": 0,
+        "readKb": 783181,
+        "readMs": 7591,
+        "replanned": 0,
+        "responseBytes": 8324500,
+        "returned": 33060,
+        "slowPlans": 0,
+        "sorts": 1653,
+        "totalMs": 2658850
+      },
+      "error": null,
+      "fileName": "mongod.log",
+      "fileNames": [
+        "mongod.log"
+      ],
+      "fileSize": 1317070,
+      "hasData": true,
+      "report": {
+        "clientCount": 6,
+        "clients": "6 rows #93b635f99ceb",
+        "collections": "6 rows #1aad0013692b",
+        "connections": "3087 characters #ba0ba6fac756",
+        "daily": "3 rows #4c443129613e",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "drivers": [
+          {
+            "app": "",
+            "connections": 104,
+            "name": "nodejs",
+            "os": "",
+            "platform": "",
+            "version": "6.1.0"
+          }
+        ],
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          70,
+          147,
+          270,
+          828,
+          338,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "events": [],
+        "hourly": "72 rows #2298846e9b3a",
+        "indexes": "12 rows #2c03851a8842",
+        "issues": "329 characters #b3480061cacf",
+        "operations": "300 rows #01328d050ea8",
+        "options": "208 characters #fe6b2653df94",
+        "shapes": "26 rows #63a2cc172d9c",
+        "span": {
+          "from": 1767570000000,
+          "to": 1767830000000
+        },
+        "suggestions": "24 rows #b0637bab2d5b",
+        "summary": "353 characters #b4674353eb2a",
+        "totalLines": 2000,
+        "users": "2 rows #4b820639d229"
+      }
+    },
+    "nginx": {
+      "again": {
+        "bodyBytes": 220987000,
+        "count": 5000,
+        "errorCount": 1693,
+        "requestBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          386,
+          735,
+          1365,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "requestTime": {
+          "avgMs": 549.62,
+          "count": 2502,
+          "maxMs": 999,
+          "minMs": 100,
+          "p50Ms": 539.27,
+          "p90Ms": 907.08,
+          "p95Ms": 963.17,
+          "p99Ms": 982.63,
+          "totalMs": 1375140
+        },
+        "serverErrorCount": 587,
+        "uniqueClients": 250,
+        "upstreamBins": [],
+        "upstreamTime": {
+          "avgMs": null,
+          "count": 0,
+          "maxMs": null,
+          "minMs": null,
+          "p50Ms": null,
+          "p90Ms": null,
+          "p95Ms": null,
+          "p99Ms": null,
+          "totalMs": 0
+        }
+      },
+      "error": null,
+      "fileName": "access.log",
+      "fileNames": [
+        "access.log"
+      ],
+      "fileSize": 1043110,
+      "hasData": true,
+      "report": {
+        "clientCount": 250,
+        "clients": "100 rows #7755414b97d5",
+        "dailyStats": "3 rows #8098e1b4871d",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "diagnostics": {
+          "invalidTimingCount": 0,
+          "matchedLines": 5000,
+          "totalLines": 5000,
+          "unmatchedCount": 0,
+          "unmatchedSample": []
+        },
+        "endpointCount": 36,
+        "endpoints": "36 rows #e04db2172138",
+        "errorGroupCounts": [
+          72,
+          36
+        ],
+        "errors": "108 rows #6e11ca132bcf",
+        "familyCounts": [
+          0,
+          0,
+          2744,
+          563,
+          1106,
+          587
+        ],
+        "fineMinutes": 30,
+        "fineStats": "144 rows #9e523646554d",
+        "hourlyStats": "72 rows #509ff8ea46f5",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "referrerCount": 7,
+        "referrers": "7 rows #de12adfcdf11",
+        "requests": [],
+        "siteCount": 2,
+        "sites": "2 rows #8ab1ee9ba024",
+        "statusCounts": [
+          {
+            "count": 2237,
+            "status": 200
+          },
+          {
+            "count": 507,
+            "status": 201
+          },
+          {
+            "count": 563,
+            "status": 304
+          },
+          {
+            "count": 559,
+            "status": 400
+          },
+          {
+            "count": 547,
+            "status": 404
+          },
+          {
+            "count": 587,
+            "status": 500
+          }
+        ],
+        "summary": "449 characters #342a9df5f0f8",
+        "userAgentCount": 4,
+        "userAgents": "4 rows #8f2635b4f57a"
+      }
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "error": null,
+      "fileName": "api-out.log",
+      "fileNames": [
+        "api-out.log"
+      ],
+      "fileSize": 961340,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #8fcadcc99a74",
+        "cron": "3 rows #d497b19acbbb",
+        "cronSummary": {
+          "dones": 770,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 770
+        },
+        "dailyStats": "3 rows #252b05df59f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #78f840ae7755",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 2053,
+          "matched": 6215,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 4229
+        },
+        "unmatchedCount": 4229,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "gzip tar": {
+    "mongo": {
+      "again": {
+        "collscans": 555,
+        "count": 1653,
+        "cpuMs": 81,
+        "disk": 0,
+        "docs": 73978700,
+        "failed": 0,
+        "firstAt": 1767570000000,
+        "keysRead": 49991200,
+        "lastAt": 1767830000000,
+        "maxMs": 3099,
+        "minMs": 104,
+        "p50Ms": 1610,
+        "p95Ms": 2944,
+        "p99Ms": 3074,
+        "planningMs": 0,
+        "readKb": 783181,
+        "readMs": 7591,
+        "replanned": 0,
+        "responseBytes": 8324500,
+        "returned": 33060,
+        "slowPlans": 0,
+        "sorts": 1653,
+        "totalMs": 2658850
+      },
+      "error": null,
+      "fileName": "mongod.log",
+      "fileNames": [
+        "mongod.log"
+      ],
+      "fileSize": 1317070,
+      "hasData": true,
+      "report": {
+        "clientCount": 6,
+        "clients": "6 rows #93b635f99ceb",
+        "collections": "6 rows #1aad0013692b",
+        "connections": "3087 characters #ba0ba6fac756",
+        "daily": "3 rows #4c443129613e",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "drivers": [
+          {
+            "app": "",
+            "connections": 104,
+            "name": "nodejs",
+            "os": "",
+            "platform": "",
+            "version": "6.1.0"
+          }
+        ],
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          70,
+          147,
+          270,
+          828,
+          338,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "events": [],
+        "hourly": "72 rows #2298846e9b3a",
+        "indexes": "12 rows #2c03851a8842",
+        "issues": "329 characters #b3480061cacf",
+        "operations": "300 rows #01328d050ea8",
+        "options": "208 characters #fe6b2653df94",
+        "shapes": "26 rows #63a2cc172d9c",
+        "span": {
+          "from": 1767570000000,
+          "to": 1767830000000
+        },
+        "suggestions": "24 rows #b0637bab2d5b",
+        "summary": "353 characters #b4674353eb2a",
+        "totalLines": 2000,
+        "users": "2 rows #4b820639d229"
+      }
+    },
+    "nginx": {
+      "again": {
+        "bodyBytes": 220987000,
+        "count": 5000,
+        "errorCount": 1693,
+        "requestBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          386,
+          735,
+          1365,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "requestTime": {
+          "avgMs": 549.62,
+          "count": 2502,
+          "maxMs": 999,
+          "minMs": 100,
+          "p50Ms": 539.27,
+          "p90Ms": 907.08,
+          "p95Ms": 963.17,
+          "p99Ms": 982.63,
+          "totalMs": 1375140
+        },
+        "serverErrorCount": 587,
+        "uniqueClients": 250,
+        "upstreamBins": [],
+        "upstreamTime": {
+          "avgMs": null,
+          "count": 0,
+          "maxMs": null,
+          "minMs": null,
+          "p50Ms": null,
+          "p90Ms": null,
+          "p95Ms": null,
+          "p99Ms": null,
+          "totalMs": 0
+        }
+      },
+      "error": null,
+      "fileName": "access.log",
+      "fileNames": [
+        "access.log"
+      ],
+      "fileSize": 1043110,
+      "hasData": true,
+      "report": {
+        "clientCount": 250,
+        "clients": "100 rows #7755414b97d5",
+        "dailyStats": "3 rows #8098e1b4871d",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "diagnostics": {
+          "invalidTimingCount": 0,
+          "matchedLines": 5000,
+          "totalLines": 5000,
+          "unmatchedCount": 0,
+          "unmatchedSample": []
+        },
+        "endpointCount": 36,
+        "endpoints": "36 rows #e04db2172138",
+        "errorGroupCounts": [
+          72,
+          36
+        ],
+        "errors": "108 rows #6e11ca132bcf",
+        "familyCounts": [
+          0,
+          0,
+          2744,
+          563,
+          1106,
+          587
+        ],
+        "fineMinutes": 30,
+        "fineStats": "144 rows #9e523646554d",
+        "hourlyStats": "72 rows #509ff8ea46f5",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "referrerCount": 7,
+        "referrers": "7 rows #de12adfcdf11",
+        "requests": [],
+        "siteCount": 2,
+        "sites": "2 rows #8ab1ee9ba024",
+        "statusCounts": [
+          {
+            "count": 2237,
+            "status": 200
+          },
+          {
+            "count": 507,
+            "status": 201
+          },
+          {
+            "count": 563,
+            "status": 304
+          },
+          {
+            "count": 559,
+            "status": 400
+          },
+          {
+            "count": 547,
+            "status": 404
+          },
+          {
+            "count": 587,
+            "status": 500
+          }
+        ],
+        "summary": "449 characters #342a9df5f0f8",
+        "userAgentCount": 4,
+        "userAgents": "4 rows #8f2635b4f57a"
+      }
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "error": null,
+      "fileName": "api-out.log",
+      "fileNames": [
+        "api-out.log"
+      ],
+      "fileSize": 961340,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #8fcadcc99a74",
+        "cron": "3 rows #d497b19acbbb",
+        "cronSummary": {
+          "dones": 770,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 770
+        },
+        "dailyStats": "3 rows #252b05df59f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #78f840ae7755",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 2053,
+          "matched": 6215,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 4229
+        },
+        "unmatchedCount": 4229,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "bzip2 tar": {
+    "mongo": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "again": {
+        "avg": 0,
+        "errors": 0,
+        "matched": 0,
+        "max": 0,
+        "p95Ms": 0,
+        "slow": 0,
+        "unmatched": 489
+      },
+      "error": null,
+      "fileName": "2 log files (api-out.log, ...)",
+      "fileNames": [
+        "api-out.log",
+        "service-service-service-service-service-service-service-service-service-service-service-service-service-service-service-out.log"
+      ],
+      "fileSize": 27713,
+      "hasData": true,
+      "report": {
+        "api": [],
+        "cron": [],
+        "cronSummary": {
+          "dones": 0,
+          "fails": 0,
+          "jobs": 0,
+          "slowestRun": 0,
+          "starts": 0
+        },
+        "dailyStats": [],
+        "dates": [],
+        "hourlyStats": "24 rows #ddd96862adaa",
+        "methods": [],
+        "summary": {
+          "avg": 0,
+          "errors": 0,
+          "matched": 0,
+          "max": 0,
+          "p95Ms": 0,
+          "slow": 0,
+          "unmatched": 489
+        },
+        "unmatchedCount": 489,
+        "unmatchedSample": "40 rows #3e524ddbb912"
+      }
+    }
+  },
+  "xz tar": {
+    "mongo": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "again": {
+        "avg": 0,
+        "errors": 0,
+        "matched": 0,
+        "max": 0,
+        "p95Ms": 0,
+        "slow": 0,
+        "unmatched": 489
+      },
+      "error": null,
+      "fileName": "2 log files (api-out.log, ...)",
+      "fileNames": [
+        "api-out.log",
+        "service-service-service-service-service-service-service-service-service-service-service-service-service-service-service-out.log"
+      ],
+      "fileSize": 27713,
+      "hasData": true,
+      "report": {
+        "api": [],
+        "cron": [],
+        "cronSummary": {
+          "dones": 0,
+          "fails": 0,
+          "jobs": 0,
+          "slowestRun": 0,
+          "starts": 0
+        },
+        "dailyStats": [],
+        "dates": [],
+        "hourlyStats": "24 rows #ddd96862adaa",
+        "methods": [],
+        "summary": {
+          "avg": 0,
+          "errors": 0,
+          "matched": 0,
+          "max": 0,
+          "p95Ms": 0,
+          "slow": 0,
+          "unmatched": 489
+        },
+        "unmatchedCount": 489,
+        "unmatchedSample": "40 rows #3e524ddbb912"
+      }
+    }
+  },
+  "7z": {
+    "mongo": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "again": {
+        "avg": 0,
+        "errors": 0,
+        "matched": 0,
+        "max": 0,
+        "p95Ms": 0,
+        "slow": 0,
+        "unmatched": 489
+      },
+      "error": null,
+      "fileName": "2 log files (api-out.log, ...)",
+      "fileNames": [
+        "api-out.log",
+        "b-out.log"
+      ],
+      "fileSize": 27713,
+      "hasData": true,
+      "report": {
+        "api": [],
+        "cron": [],
+        "cronSummary": {
+          "dones": 0,
+          "fails": 0,
+          "jobs": 0,
+          "slowestRun": 0,
+          "starts": 0
+        },
+        "dailyStats": [],
+        "dates": [],
+        "hourlyStats": "24 rows #ddd96862adaa",
+        "methods": [],
+        "summary": {
+          "avg": 0,
+          "errors": 0,
+          "matched": 0,
+          "max": 0,
+          "p95Ms": 0,
+          "slow": 0,
+          "unmatched": 489
+        },
+        "unmatchedCount": 489,
+        "unmatchedSample": "40 rows #3e524ddbb912"
+      }
+    }
+  },
+  "the same log twice": {
+    "mongo": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "error": null,
+      "fileName": "api-out.log",
+      "fileNames": [
+        "api-out.log"
+      ],
+      "fileSize": 961340,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #8fcadcc99a74",
+        "cron": "3 rows #d497b19acbbb",
+        "cronSummary": {
+          "dones": 770,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 770
+        },
+        "dailyStats": "3 rows #252b05df59f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #78f840ae7755",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 2053,
+          "matched": 6215,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 4229
+        },
+        "unmatchedCount": 4229,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "more logs appended": {
+    "mongo": {
+      "again": {
+        "collscans": 272,
+        "count": 822,
+        "cpuMs": 37,
+        "disk": 0,
+        "docs": 36511100,
+        "failed": 0,
+        "firstAt": 1767570000000,
+        "keysRead": 25434600,
+        "lastAt": 1767700000000,
+        "maxMs": 3095,
+        "minMs": 107,
+        "p50Ms": 1594,
+        "p95Ms": 2941,
+        "p99Ms": 3074,
+        "planningMs": 0,
+        "readKb": 394027,
+        "readMs": 3759,
+        "replanned": 0,
+        "responseBytes": 4172560,
+        "returned": 16440,
+        "slowPlans": 0,
+        "sorts": 822,
+        "totalMs": 1310720
+      },
+      "error": null,
+      "fileName": "mongod-2.log",
+      "fileNames": [
+        "mongod-2.log"
+      ],
+      "fileSize": 658946,
+      "hasData": true,
+      "report": {
+        "clientCount": 6,
+        "clients": "6 rows #3146ab2e0326",
+        "collections": "6 rows #d75f62c937a0",
+        "connections": "1737 characters #ed0a36a7a99e",
+        "daily": "2 rows #ef496be21d05",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06"
+        ],
+        "drivers": [
+          {
+            "app": "",
+            "connections": 54,
+            "name": "nodejs",
+            "os": "",
+            "platform": "",
+            "version": "6.1.0"
+          }
+        ],
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          37,
+          71,
+          137,
+          424,
+          153,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "events": [],
+        "hourly": "37 rows #aacec7d3401c",
+        "indexes": "12 rows #e4352dcb8a71",
+        "issues": "326 characters #20a478290561",
+        "operations": "300 rows #37e66ebbe3be",
+        "options": {
+          "collections": [
+            "shop.invoices",
+            "shop.orders",
+            "shop.products",
+            "shop.reports",
+            "shop.sessions",
+            "shop.users"
+          ],
+          "days": [
+            1767570000000,
+            1767660000000
+          ],
+          "operations": [
+            "find",
+            "aggregate"
+          ],
+          "users": [
+            "app"
+          ]
+        },
+        "shapes": "25 rows #095b858dee45",
+        "span": {
+          "from": 1767570000000,
+          "to": 1767700000000
+        },
+        "suggestions": "24 rows #01a9e3fb8cd0",
+        "summary": "351 characters #64a169c2840c",
+        "totalLines": 1009,
+        "users": "2 rows #bebb35cc0247"
+      }
+    },
+    "nginx": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "again": {
+        "avg": 598.619,
+        "errors": 3083,
+        "matched": 9303,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 6329
+      },
+      "error": null,
+      "fileName": "2 log files (api-out.log, ...)",
+      "fileNames": [
+        "api-out.log",
+        "api-2-out.log"
+      ],
+      "fileSize": 1442040,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #621fa2f39ef0",
+        "cron": "3 rows #a1abca243e83",
+        "cronSummary": {
+          "dones": 1177,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 1177
+        },
+        "dailyStats": "3 rows #cecdaa3685f6",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #fffd94deef01",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 598.619,
+          "errors": 3083,
+          "matched": 9303,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 6329
+        },
+        "unmatchedCount": 6329,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "a loaded log appended": {
+    "mongo": {
+      "again": {
+        "collscans": 555,
+        "count": 1653,
+        "cpuMs": 81,
+        "disk": 0,
+        "docs": 73978700,
+        "failed": 0,
+        "firstAt": 1767570000000,
+        "keysRead": 49991200,
+        "lastAt": 1767830000000,
+        "maxMs": 3099,
+        "minMs": 104,
+        "p50Ms": 1610,
+        "p95Ms": 2944,
+        "p99Ms": 3074,
+        "planningMs": 0,
+        "readKb": 783181,
+        "readMs": 7591,
+        "replanned": 0,
+        "responseBytes": 8324500,
+        "returned": 33060,
+        "slowPlans": 0,
+        "sorts": 1653,
+        "totalMs": 2658850
+      },
+      "error": null,
+      "fileName": "mongod.log",
+      "fileNames": [
+        "mongod.log"
+      ],
+      "fileSize": 1317070,
+      "hasData": true,
+      "report": {
+        "clientCount": 6,
+        "clients": "6 rows #93b635f99ceb",
+        "collections": "6 rows #1aad0013692b",
+        "connections": "3087 characters #ba0ba6fac756",
+        "daily": "3 rows #4c443129613e",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "drivers": [
+          {
+            "app": "",
+            "connections": 104,
+            "name": "nodejs",
+            "os": "",
+            "platform": "",
+            "version": "6.1.0"
+          }
+        ],
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          70,
+          147,
+          270,
+          828,
+          338,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "events": [],
+        "hourly": "72 rows #2298846e9b3a",
+        "indexes": "12 rows #2c03851a8842",
+        "issues": "329 characters #b3480061cacf",
+        "operations": "300 rows #01328d050ea8",
+        "options": "208 characters #fe6b2653df94",
+        "shapes": "26 rows #63a2cc172d9c",
+        "span": {
+          "from": 1767570000000,
+          "to": 1767830000000
+        },
+        "suggestions": "24 rows #b0637bab2d5b",
+        "summary": "353 characters #b4674353eb2a",
+        "totalLines": 2000,
+        "users": "2 rows #4b820639d229"
+      }
+    },
+    "nginx": {
+      "again": {
+        "bodyBytes": 220987000,
+        "count": 5000,
+        "errorCount": 1693,
+        "requestBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          386,
+          735,
+          1365,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "requestTime": {
+          "avgMs": 549.62,
+          "count": 2502,
+          "maxMs": 999,
+          "minMs": 100,
+          "p50Ms": 539.27,
+          "p90Ms": 907.08,
+          "p95Ms": 963.17,
+          "p99Ms": 982.63,
+          "totalMs": 1375140
+        },
+        "serverErrorCount": 587,
+        "uniqueClients": 250,
+        "upstreamBins": [],
+        "upstreamTime": {
+          "avgMs": null,
+          "count": 0,
+          "maxMs": null,
+          "minMs": null,
+          "p50Ms": null,
+          "p90Ms": null,
+          "p95Ms": null,
+          "p99Ms": null,
+          "totalMs": 0
+        }
+      },
+      "error": null,
+      "fileName": "access.log",
+      "fileNames": [
+        "access.log"
+      ],
+      "fileSize": 1043110,
+      "hasData": true,
+      "report": {
+        "clientCount": 250,
+        "clients": "100 rows #7755414b97d5",
+        "dailyStats": "3 rows #8098e1b4871d",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "diagnostics": {
+          "invalidTimingCount": 0,
+          "matchedLines": 5000,
+          "totalLines": 5000,
+          "unmatchedCount": 0,
+          "unmatchedSample": []
+        },
+        "endpointCount": 36,
+        "endpoints": "36 rows #e04db2172138",
+        "errorGroupCounts": [
+          72,
+          36
+        ],
+        "errors": "108 rows #6e11ca132bcf",
+        "familyCounts": [
+          0,
+          0,
+          2744,
+          563,
+          1106,
+          587
+        ],
+        "fineMinutes": 30,
+        "fineStats": "144 rows #9e523646554d",
+        "hourlyStats": "72 rows #509ff8ea46f5",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "referrerCount": 7,
+        "referrers": "7 rows #de12adfcdf11",
+        "requests": [],
+        "siteCount": 2,
+        "sites": "2 rows #8ab1ee9ba024",
+        "statusCounts": [
+          {
+            "count": 2237,
+            "status": 200
+          },
+          {
+            "count": 507,
+            "status": 201
+          },
+          {
+            "count": 563,
+            "status": 304
+          },
+          {
+            "count": 559,
+            "status": 400
+          },
+          {
+            "count": 547,
+            "status": 404
+          },
+          {
+            "count": 587,
+            "status": 500
+          }
+        ],
+        "summary": "449 characters #342a9df5f0f8",
+        "userAgentCount": 4,
+        "userAgents": "4 rows #8f2635b4f57a"
+      }
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "error": null,
+      "fileName": "api-out.log",
+      "fileNames": [
+        "api-out.log"
+      ],
+      "fileSize": 961340,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #8fcadcc99a74",
+        "cron": "3 rows #d497b19acbbb",
+        "cronSummary": {
+          "dones": 770,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 770
+        },
+        "dailyStats": "3 rows #252b05df59f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #78f840ae7755",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 2053,
+          "matched": 6215,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 4229
+        },
+        "unmatchedCount": 4229,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "pasted pm2 log": {
+    "mongo": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #8fcadcc99a74",
+        "cron": "3 rows #d497b19acbbb",
+        "cronSummary": {
+          "dones": 770,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 770
+        },
+        "dailyStats": "3 rows #252b05df59f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #78f840ae7755",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 2053,
+          "matched": 6215,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 4229
+        },
+        "unmatchedCount": 4229,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "pasted mongo log": {
+    "mongo": {
+      "again": {
+        "collscans": 555,
+        "count": 1653,
+        "cpuMs": 81,
+        "disk": 0,
+        "docs": 73978700,
+        "failed": 0,
+        "firstAt": 1767570000000,
+        "keysRead": 49991200,
+        "lastAt": 1767830000000,
+        "maxMs": 3099,
+        "minMs": 104,
+        "p50Ms": 1610,
+        "p95Ms": 2944,
+        "p99Ms": 3074,
+        "planningMs": 0,
+        "readKb": 783181,
+        "readMs": 7591,
+        "replanned": 0,
+        "responseBytes": 8324500,
+        "returned": 33060,
+        "slowPlans": 0,
+        "sorts": 1653,
+        "totalMs": 2658850
+      },
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": true,
+      "report": {
+        "clientCount": 6,
+        "clients": "6 rows #93b635f99ceb",
+        "collections": "6 rows #1aad0013692b",
+        "connections": "3087 characters #ba0ba6fac756",
+        "daily": "3 rows #4c443129613e",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "drivers": [
+          {
+            "app": "",
+            "connections": 104,
+            "name": "nodejs",
+            "os": "",
+            "platform": "",
+            "version": "6.1.0"
+          }
+        ],
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          70,
+          147,
+          270,
+          828,
+          338,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "events": [],
+        "hourly": "72 rows #2298846e9b3a",
+        "indexes": "12 rows #2c03851a8842",
+        "issues": "329 characters #b3480061cacf",
+        "operations": "300 rows #01328d050ea8",
+        "options": "208 characters #fe6b2653df94",
+        "shapes": "26 rows #63a2cc172d9c",
+        "span": {
+          "from": 1767570000000,
+          "to": 1767830000000
+        },
+        "suggestions": "24 rows #b0637bab2d5b",
+        "summary": "353 characters #b4674353eb2a",
+        "totalLines": 2000,
+        "users": "2 rows #4b820639d229"
+      }
+    },
+    "nginx": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    }
+  },
+  "pasted nginx log": {
+    "mongo": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "again": {
+        "bodyBytes": 220987000,
+        "count": 5000,
+        "errorCount": 1693,
+        "requestBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          386,
+          735,
+          1365,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "requestTime": {
+          "avgMs": 549.62,
+          "count": 2502,
+          "maxMs": 999,
+          "minMs": 100,
+          "p50Ms": 539.27,
+          "p90Ms": 907.08,
+          "p95Ms": 963.17,
+          "p99Ms": 982.63,
+          "totalMs": 1375140
+        },
+        "serverErrorCount": 587,
+        "uniqueClients": 250,
+        "upstreamBins": [],
+        "upstreamTime": {
+          "avgMs": null,
+          "count": 0,
+          "maxMs": null,
+          "minMs": null,
+          "p50Ms": null,
+          "p90Ms": null,
+          "p95Ms": null,
+          "p99Ms": null,
+          "totalMs": 0
+        }
+      },
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": true,
+      "report": {
+        "clientCount": 250,
+        "clients": "100 rows #7755414b97d5",
+        "dailyStats": "3 rows #8098e1b4871d",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "diagnostics": {
+          "invalidTimingCount": 0,
+          "matchedLines": 5000,
+          "totalLines": 5000,
+          "unmatchedCount": 0,
+          "unmatchedSample": []
+        },
+        "endpointCount": 36,
+        "endpoints": "36 rows #e04db2172138",
+        "errorGroupCounts": [
+          72,
+          36
+        ],
+        "errors": "108 rows #6e11ca132bcf",
+        "familyCounts": [
+          0,
+          0,
+          2744,
+          563,
+          1106,
+          587
+        ],
+        "fineMinutes": 30,
+        "fineStats": "144 rows #9e523646554d",
+        "hourlyStats": "72 rows #509ff8ea46f5",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "referrerCount": 7,
+        "referrers": "7 rows #de12adfcdf11",
+        "requests": [],
+        "siteCount": 2,
+        "sites": "2 rows #8ab1ee9ba024",
+        "statusCounts": [
+          {
+            "count": 2237,
+            "status": 200
+          },
+          {
+            "count": 507,
+            "status": 201
+          },
+          {
+            "count": 563,
+            "status": 304
+          },
+          {
+            "count": 559,
+            "status": 400
+          },
+          {
+            "count": 547,
+            "status": 404
+          },
+          {
+            "count": 587,
+            "status": 500
+          }
+        ],
+        "summary": "449 characters #342a9df5f0f8",
+        "userAgentCount": 4,
+        "userAgents": "4 rows #8f2635b4f57a"
+      }
+    },
+    "pm2": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    }
+  },
+  "pastes after an import": {
+    "mongo": {
+      "again": {
+        "collscans": 272,
+        "count": 822,
+        "cpuMs": 37,
+        "disk": 0,
+        "docs": 36511100,
+        "failed": 0,
+        "firstAt": 1767570000000,
+        "keysRead": 25434600,
+        "lastAt": 1767700000000,
+        "maxMs": 3095,
+        "minMs": 107,
+        "p50Ms": 1594,
+        "p95Ms": 2941,
+        "p99Ms": 3074,
+        "planningMs": 0,
+        "readKb": 394027,
+        "readMs": 3759,
+        "replanned": 0,
+        "responseBytes": 4172560,
+        "returned": 16440,
+        "slowPlans": 0,
+        "sorts": 822,
+        "totalMs": 1310720
+      },
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": true,
+      "report": {
+        "clientCount": 6,
+        "clients": "6 rows #3146ab2e0326",
+        "collections": "6 rows #d75f62c937a0",
+        "connections": "1737 characters #ed0a36a7a99e",
+        "daily": "2 rows #ef496be21d05",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06"
+        ],
+        "drivers": [
+          {
+            "app": "",
+            "connections": 54,
+            "name": "nodejs",
+            "os": "",
+            "platform": "",
+            "version": "6.1.0"
+          }
+        ],
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          37,
+          71,
+          137,
+          424,
+          153,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "events": [],
+        "hourly": "37 rows #aacec7d3401c",
+        "indexes": "12 rows #e4352dcb8a71",
+        "issues": "326 characters #20a478290561",
+        "operations": "300 rows #37e66ebbe3be",
+        "options": {
+          "collections": [
+            "shop.invoices",
+            "shop.orders",
+            "shop.products",
+            "shop.reports",
+            "shop.sessions",
+            "shop.users"
+          ],
+          "days": [
+            1767570000000,
+            1767660000000
+          ],
+          "operations": [
+            "find",
+            "aggregate"
+          ],
+          "users": [
+            "app"
+          ]
+        },
+        "shapes": "25 rows #095b858dee45",
+        "span": {
+          "from": 1767570000000,
+          "to": 1767700000000
+        },
+        "suggestions": "24 rows #01a9e3fb8cd0",
+        "summary": "351 characters #64a169c2840c",
+        "totalLines": 1009,
+        "users": "2 rows #bebb35cc0247"
+      }
+    },
+    "nginx": {
+      "again": {
+        "bodyBytes": 110076000,
+        "count": 2496,
+        "errorCount": 837,
+        "requestBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          198,
+          378,
+          686,
+          8,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "requestTime": {
+          "avgMs": 549.65,
+          "count": 1270,
+          "maxMs": 999,
+          "minMs": 100,
+          "p50Ms": 539.27,
+          "p90Ms": 907.08,
+          "p95Ms": 944.1,
+          "p99Ms": 982.63,
+          "totalMs": 698054
+        },
+        "serverErrorCount": 302,
+        "uniqueClients": 250,
+        "upstreamBins": [],
+        "upstreamTime": {
+          "avgMs": null,
+          "count": 0,
+          "maxMs": null,
+          "minMs": null,
+          "p50Ms": null,
+          "p90Ms": null,
+          "p95Ms": null,
+          "p99Ms": null,
+          "totalMs": 0
+        }
+      },
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": true,
+      "report": {
+        "clientCount": 250,
+        "clients": "100 rows #eaee2cebd8b7",
+        "dailyStats": "2 rows #42a63f98da36",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06"
+        ],
+        "diagnostics": {
+          "invalidTimingCount": 0,
+          "matchedLines": 2496,
+          "totalLines": 2496,
+          "unmatchedCount": 0,
+          "unmatchedSample": []
+        },
+        "endpointCount": 36,
+        "endpoints": "36 rows #b026f5c43352",
+        "errorGroupCounts": [
+          72,
+          36
+        ],
+        "errors": "108 rows #55b0b175d449",
+        "familyCounts": [
+          0,
+          0,
+          1389,
+          270,
+          535,
+          302
+        ],
+        "fineMinutes": 15,
+        "fineStats": "144 rows #0ce9c730af28",
+        "hourlyStats": "36 rows #de57f6ed2d28",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "referrerCount": 7,
+        "referrers": "7 rows #42afc759161d",
+        "requests": [],
+        "siteCount": 2,
+        "sites": "2 rows #3ad7140bc42c",
+        "statusCounts": [
+          {
+            "count": 1143,
+            "status": 200
+          },
+          {
+            "count": 246,
+            "status": 201
+          },
+          {
+            "count": 270,
+            "status": 304
+          },
+          {
+            "count": 280,
+            "status": 400
+          },
+          {
+            "count": 255,
+            "status": 404
+          },
+          {
+            "count": 302,
+            "status": 500
+          }
+        ],
+        "summary": "444 characters #77f8e14cbb68",
+        "userAgentCount": 4,
+        "userAgents": "4 rows #004af5bed8b6"
+      }
+    },
+    "pm2": {
+      "again": {
+        "avg": 593.732,
+        "errors": 1030,
+        "matched": 3088,
+        "max": 1198.69,
+        "p95Ms": 1153.13,
+        "slow": 0,
+        "unmatched": 2100
+      },
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #64c9046177cb",
+        "cron": "3 rows #105c52de490a",
+        "cronSummary": {
+          "dones": 407,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3983,
+          "starts": 407
+        },
+        "dailyStats": "2 rows #672bf29a245c",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06"
+        ],
+        "hourlyStats": "24 rows #dbfbb5df0cae",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 593.732,
+          "errors": 1030,
+          "matched": 3088,
+          "max": 1198.69,
+          "p95Ms": 1153.13,
+          "slow": 0,
+          "unmatched": 2100
+        },
+        "unmatchedCount": 2100,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "a log appended to a paste": {
+    "mongo": {
+      "again": {
+        "collscans": 272,
+        "count": 822,
+        "cpuMs": 37,
+        "disk": 0,
+        "docs": 36511100,
+        "failed": 0,
+        "firstAt": 1767570000000,
+        "keysRead": 25434600,
+        "lastAt": 1767700000000,
+        "maxMs": 3095,
+        "minMs": 107,
+        "p50Ms": 1594,
+        "p95Ms": 2941,
+        "p99Ms": 3074,
+        "planningMs": 0,
+        "readKb": 394027,
+        "readMs": 3759,
+        "replanned": 0,
+        "responseBytes": 4172560,
+        "returned": 16440,
+        "slowPlans": 0,
+        "sorts": 822,
+        "totalMs": 1310720
+      },
+      "error": null,
+      "fileName": "mongod-2.log",
+      "fileNames": [
+        "mongod-2.log"
+      ],
+      "fileSize": 658946,
+      "hasData": true,
+      "report": {
+        "clientCount": 6,
+        "clients": "6 rows #3146ab2e0326",
+        "collections": "6 rows #d75f62c937a0",
+        "connections": "1737 characters #ed0a36a7a99e",
+        "daily": "2 rows #ef496be21d05",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06"
+        ],
+        "drivers": [
+          {
+            "app": "",
+            "connections": 54,
+            "name": "nodejs",
+            "os": "",
+            "platform": "",
+            "version": "6.1.0"
+          }
+        ],
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          37,
+          71,
+          137,
+          424,
+          153,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "events": [],
+        "hourly": "37 rows #aacec7d3401c",
+        "indexes": "12 rows #e4352dcb8a71",
+        "issues": "326 characters #20a478290561",
+        "operations": "300 rows #37e66ebbe3be",
+        "options": {
+          "collections": [
+            "shop.invoices",
+            "shop.orders",
+            "shop.products",
+            "shop.reports",
+            "shop.sessions",
+            "shop.users"
+          ],
+          "days": [
+            1767570000000,
+            1767660000000
+          ],
+          "operations": [
+            "find",
+            "aggregate"
+          ],
+          "users": [
+            "app"
+          ]
+        },
+        "shapes": "25 rows #095b858dee45",
+        "span": {
+          "from": 1767570000000,
+          "to": 1767700000000
+        },
+        "suggestions": "24 rows #01a9e3fb8cd0",
+        "summary": "351 characters #64a169c2840c",
+        "totalLines": 1009,
+        "users": "2 rows #bebb35cc0247"
+      }
+    },
+    "nginx": {
+      "again": {
+        "bodyBytes": 220987000,
+        "count": 5000,
+        "errorCount": 1693,
+        "requestBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          386,
+          735,
+          1365,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "requestTime": {
+          "avgMs": 549.62,
+          "count": 2502,
+          "maxMs": 999,
+          "minMs": 100,
+          "p50Ms": 539.27,
+          "p90Ms": 907.08,
+          "p95Ms": 963.17,
+          "p99Ms": 982.63,
+          "totalMs": 1375140
+        },
+        "serverErrorCount": 587,
+        "uniqueClients": 250,
+        "upstreamBins": [],
+        "upstreamTime": {
+          "avgMs": null,
+          "count": 0,
+          "maxMs": null,
+          "minMs": null,
+          "p50Ms": null,
+          "p90Ms": null,
+          "p95Ms": null,
+          "p99Ms": null,
+          "totalMs": 0
+        }
+      },
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": true,
+      "report": {
+        "clientCount": 250,
+        "clients": "100 rows #7755414b97d5",
+        "dailyStats": "3 rows #8098e1b4871d",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "diagnostics": {
+          "invalidTimingCount": 0,
+          "matchedLines": 5000,
+          "totalLines": 5000,
+          "unmatchedCount": 0,
+          "unmatchedSample": []
+        },
+        "endpointCount": 36,
+        "endpoints": "36 rows #e04db2172138",
+        "errorGroupCounts": [
+          72,
+          36
+        ],
+        "errors": "108 rows #6e11ca132bcf",
+        "familyCounts": [
+          0,
+          0,
+          2744,
+          563,
+          1106,
+          587
+        ],
+        "fineMinutes": 30,
+        "fineStats": "144 rows #9e523646554d",
+        "hourlyStats": "72 rows #509ff8ea46f5",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "referrerCount": 7,
+        "referrers": "7 rows #de12adfcdf11",
+        "requests": [],
+        "siteCount": 2,
+        "sites": "2 rows #8ab1ee9ba024",
+        "statusCounts": [
+          {
+            "count": 2237,
+            "status": 200
+          },
+          {
+            "count": 507,
+            "status": 201
+          },
+          {
+            "count": 563,
+            "status": 304
+          },
+          {
+            "count": 559,
+            "status": 400
+          },
+          {
+            "count": 547,
+            "status": 404
+          },
+          {
+            "count": 587,
+            "status": 500
+          }
+        ],
+        "summary": "449 characters #342a9df5f0f8",
+        "userAgentCount": 4,
+        "userAgents": "4 rows #8f2635b4f57a"
+      }
+    },
+    "pm2": {
+      "again": {
+        "avg": 593.732,
+        "errors": 1030,
+        "matched": 3088,
+        "max": 1198.69,
+        "p95Ms": 1153.13,
+        "slow": 0,
+        "unmatched": 2100
+      },
+      "error": null,
+      "fileName": "api-2-out.log",
+      "fileNames": [
+        "api-2-out.log"
+      ],
+      "fileSize": 480695,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #64c9046177cb",
+        "cron": "3 rows #105c52de490a",
+        "cronSummary": {
+          "dones": 407,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3983,
+          "starts": 407
+        },
+        "dailyStats": "2 rows #672bf29a245c",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06"
+        ],
+        "hourlyStats": "24 rows #dbfbb5df0cae",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 593.732,
+          "errors": 1030,
+          "matched": 3088,
+          "max": 1198.69,
+          "p95Ms": 1153.13,
+          "slow": 0,
+          "unmatched": 2100
+        },
+        "unmatchedCount": 2100,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "a cleared dashboard": {
+    "mongo": {
+      "error": null,
+      "fileName": null,
+      "fileNames": [],
+      "fileSize": null,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "again": {
+        "bodyBytes": 220987000,
+        "count": 5000,
+        "errorCount": 1693,
+        "requestBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          386,
+          735,
+          1365,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "requestTime": {
+          "avgMs": 549.62,
+          "count": 2502,
+          "maxMs": 999,
+          "minMs": 100,
+          "p50Ms": 539.27,
+          "p90Ms": 907.08,
+          "p95Ms": 963.17,
+          "p99Ms": 982.63,
+          "totalMs": 1375140
+        },
+        "serverErrorCount": 587,
+        "uniqueClients": 250,
+        "upstreamBins": [],
+        "upstreamTime": {
+          "avgMs": null,
+          "count": 0,
+          "maxMs": null,
+          "minMs": null,
+          "p50Ms": null,
+          "p90Ms": null,
+          "p95Ms": null,
+          "p99Ms": null,
+          "totalMs": 0
+        }
+      },
+      "error": null,
+      "fileName": "access.log",
+      "fileNames": [
+        "access.log"
+      ],
+      "fileSize": 1043110,
+      "hasData": true,
+      "report": {
+        "clientCount": 250,
+        "clients": "100 rows #7755414b97d5",
+        "dailyStats": "3 rows #8098e1b4871d",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "diagnostics": {
+          "invalidTimingCount": 0,
+          "matchedLines": 5000,
+          "totalLines": 5000,
+          "unmatchedCount": 0,
+          "unmatchedSample": []
+        },
+        "endpointCount": 36,
+        "endpoints": "36 rows #e04db2172138",
+        "errorGroupCounts": [
+          72,
+          36
+        ],
+        "errors": "108 rows #6e11ca132bcf",
+        "familyCounts": [
+          0,
+          0,
+          2744,
+          563,
+          1106,
+          587
+        ],
+        "fineMinutes": 30,
+        "fineStats": "144 rows #9e523646554d",
+        "hourlyStats": "72 rows #509ff8ea46f5",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "referrerCount": 7,
+        "referrers": "7 rows #de12adfcdf11",
+        "requests": [],
+        "siteCount": 2,
+        "sites": "2 rows #8ab1ee9ba024",
+        "statusCounts": [
+          {
+            "count": 2237,
+            "status": 200
+          },
+          {
+            "count": 507,
+            "status": 201
+          },
+          {
+            "count": 563,
+            "status": 304
+          },
+          {
+            "count": 559,
+            "status": 400
+          },
+          {
+            "count": 547,
+            "status": 404
+          },
+          {
+            "count": 587,
+            "status": 500
+          }
+        ],
+        "summary": "449 characters #342a9df5f0f8",
+        "userAgentCount": 4,
+        "userAgents": "4 rows #8f2635b4f57a"
+      }
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "error": null,
+      "fileName": "api-out.log",
+      "fileNames": [
+        "api-out.log"
+      ],
+      "fileSize": 961340,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #8fcadcc99a74",
+        "cron": "3 rows #d497b19acbbb",
+        "cronSummary": {
+          "dones": 770,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 770
+        },
+        "dailyStats": "3 rows #252b05df59f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #78f840ae7755",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 2053,
+          "matched": 6215,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 4229
+        },
+        "unmatchedCount": 4229,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "a log appended after a clear": {
+    "mongo": {
+      "again": {
+        "collscans": 827,
+        "count": 2475,
+        "cpuMs": 118,
+        "disk": 0,
+        "docs": 110490000,
+        "failed": 0,
+        "firstAt": 1767570000000,
+        "keysRead": 75425900,
+        "lastAt": 1767830000000,
+        "maxMs": 3099,
+        "minMs": 104,
+        "p50Ms": 1599,
+        "p95Ms": 2943,
+        "p99Ms": 3074,
+        "planningMs": 0,
+        "readKb": 1177210,
+        "readMs": 11350,
+        "replanned": 0,
+        "responseBytes": 12497100,
+        "returned": 49500,
+        "slowPlans": 0,
+        "sorts": 2475,
+        "totalMs": 3969570
+      },
+      "error": null,
+      "fileName": "2 log files (mongod.log, ...)",
+      "fileNames": [
+        "mongod.log",
+        "mongod-2.log"
+      ],
+      "fileSize": 1976020,
+      "hasData": true,
+      "report": {
+        "clientCount": 6,
+        "clients": "6 rows #9afaa6af78fa",
+        "collections": "6 rows #9eda12bc3a7e",
+        "connections": "3087 characters #d074983101e7",
+        "daily": "3 rows #5f4be8e99b89",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "drivers": [
+          {
+            "app": "",
+            "connections": 158,
+            "name": "nodejs",
+            "os": "",
+            "platform": "",
+            "version": "6.1.0"
+          }
+        ],
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          107,
+          218,
+          407,
+          1252,
+          491,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "events": [],
+        "hourly": "72 rows #37f075e2eefb",
+        "indexes": "12 rows #24588cc79757",
+        "issues": "330 characters #c1595244f18f",
+        "operations": "300 rows #fff37bbc53cb",
+        "options": "208 characters #fe6b2653df94",
+        "shapes": "26 rows #c468a6dc788c",
+        "span": {
+          "from": 1767570000000,
+          "to": 1767830000000
+        },
+        "suggestions": "24 rows #36da8feee5c0",
+        "summary": "358 characters #31aa9911a0df",
+        "totalLines": 3009,
+        "users": "2 rows #a0fdba47f16b"
+      }
+    },
+    "nginx": {
+      "again": {
+        "bodyBytes": 220987000,
+        "count": 5000,
+        "errorCount": 1693,
+        "requestBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          386,
+          735,
+          1365,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "requestTime": {
+          "avgMs": 549.62,
+          "count": 2502,
+          "maxMs": 999,
+          "minMs": 100,
+          "p50Ms": 539.27,
+          "p90Ms": 907.08,
+          "p95Ms": 963.17,
+          "p99Ms": 982.63,
+          "totalMs": 1375140
+        },
+        "serverErrorCount": 587,
+        "uniqueClients": 250,
+        "upstreamBins": [],
+        "upstreamTime": {
+          "avgMs": null,
+          "count": 0,
+          "maxMs": null,
+          "minMs": null,
+          "p50Ms": null,
+          "p90Ms": null,
+          "p95Ms": null,
+          "p99Ms": null,
+          "totalMs": 0
+        }
+      },
+      "error": null,
+      "fileName": "access.log",
+      "fileNames": [
+        "access.log"
+      ],
+      "fileSize": 1043110,
+      "hasData": true,
+      "report": {
+        "clientCount": 250,
+        "clients": "100 rows #7755414b97d5",
+        "dailyStats": "3 rows #8098e1b4871d",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "diagnostics": {
+          "invalidTimingCount": 0,
+          "matchedLines": 5000,
+          "totalLines": 5000,
+          "unmatchedCount": 0,
+          "unmatchedSample": []
+        },
+        "endpointCount": 36,
+        "endpoints": "36 rows #e04db2172138",
+        "errorGroupCounts": [
+          72,
+          36
+        ],
+        "errors": "108 rows #6e11ca132bcf",
+        "familyCounts": [
+          0,
+          0,
+          2744,
+          563,
+          1106,
+          587
+        ],
+        "fineMinutes": 30,
+        "fineStats": "144 rows #9e523646554d",
+        "hourlyStats": "72 rows #509ff8ea46f5",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "referrerCount": 7,
+        "referrers": "7 rows #de12adfcdf11",
+        "requests": [],
+        "siteCount": 2,
+        "sites": "2 rows #8ab1ee9ba024",
+        "statusCounts": [
+          {
+            "count": 2237,
+            "status": 200
+          },
+          {
+            "count": 507,
+            "status": 201
+          },
+          {
+            "count": 563,
+            "status": 304
+          },
+          {
+            "count": 559,
+            "status": 400
+          },
+          {
+            "count": 547,
+            "status": 404
+          },
+          {
+            "count": 587,
+            "status": 500
+          }
+        ],
+        "summary": "449 characters #342a9df5f0f8",
+        "userAgentCount": 4,
+        "userAgents": "4 rows #8f2635b4f57a"
+      }
+    },
+    "pm2": {
+      "again": {
+        "avg": 593.732,
+        "errors": 1030,
+        "matched": 3088,
+        "max": 1198.69,
+        "p95Ms": 1153.13,
+        "slow": 0,
+        "unmatched": 2100
+      },
+      "error": null,
+      "fileName": "api-2-out.log",
+      "fileNames": [
+        "api-2-out.log"
+      ],
+      "fileSize": 480695,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #64c9046177cb",
+        "cron": "3 rows #105c52de490a",
+        "cronSummary": {
+          "dones": 407,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3983,
+          "starts": 407
+        },
+        "dailyStats": "2 rows #672bf29a245c",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06"
+        ],
+        "hourlyStats": "24 rows #dbfbb5df0cae",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 593.732,
+          "errors": 1030,
+          "matched": 3088,
+          "max": 1198.69,
+          "p95Ms": 1153.13,
+          "slow": 0,
+          "unmatched": 2100
+        },
+        "unmatchedCount": 2100,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "a second import replaces the first": {
+    "mongo": {
+      "again": {
+        "collscans": 555,
+        "count": 1653,
+        "cpuMs": 81,
+        "disk": 0,
+        "docs": 73978700,
+        "failed": 0,
+        "firstAt": 1767570000000,
+        "keysRead": 49991200,
+        "lastAt": 1767830000000,
+        "maxMs": 3099,
+        "minMs": 104,
+        "p50Ms": 1610,
+        "p95Ms": 2944,
+        "p99Ms": 3074,
+        "planningMs": 0,
+        "readKb": 783181,
+        "readMs": 7591,
+        "replanned": 0,
+        "responseBytes": 8324500,
+        "returned": 33060,
+        "slowPlans": 0,
+        "sorts": 1653,
+        "totalMs": 2658850
+      },
+      "error": null,
+      "fileName": "mongod.log",
+      "fileNames": [
+        "mongod.log"
+      ],
+      "fileSize": 1317070,
+      "hasData": true,
+      "report": {
+        "clientCount": 6,
+        "clients": "6 rows #93b635f99ceb",
+        "collections": "6 rows #1aad0013692b",
+        "connections": "3087 characters #ba0ba6fac756",
+        "daily": "3 rows #4c443129613e",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "drivers": [
+          {
+            "app": "",
+            "connections": 104,
+            "name": "nodejs",
+            "os": "",
+            "platform": "",
+            "version": "6.1.0"
+          }
+        ],
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          70,
+          147,
+          270,
+          828,
+          338,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "events": [],
+        "hourly": "72 rows #2298846e9b3a",
+        "indexes": "12 rows #2c03851a8842",
+        "issues": "329 characters #b3480061cacf",
+        "operations": "300 rows #01328d050ea8",
+        "options": "208 characters #fe6b2653df94",
+        "shapes": "26 rows #63a2cc172d9c",
+        "span": {
+          "from": 1767570000000,
+          "to": 1767830000000
+        },
+        "suggestions": "24 rows #b0637bab2d5b",
+        "summary": "353 characters #b4674353eb2a",
+        "totalLines": 2000,
+        "users": "2 rows #4b820639d229"
+      }
+    },
+    "nginx": {
+      "again": {
+        "bodyBytes": 220987000,
+        "count": 5000,
+        "errorCount": 1693,
+        "requestBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          386,
+          735,
+          1365,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "requestTime": {
+          "avgMs": 549.62,
+          "count": 2502,
+          "maxMs": 999,
+          "minMs": 100,
+          "p50Ms": 539.27,
+          "p90Ms": 907.08,
+          "p95Ms": 963.17,
+          "p99Ms": 982.63,
+          "totalMs": 1375140
+        },
+        "serverErrorCount": 587,
+        "uniqueClients": 250,
+        "upstreamBins": [],
+        "upstreamTime": {
+          "avgMs": null,
+          "count": 0,
+          "maxMs": null,
+          "minMs": null,
+          "p50Ms": null,
+          "p90Ms": null,
+          "p95Ms": null,
+          "p99Ms": null,
+          "totalMs": 0
+        }
+      },
+      "error": null,
+      "fileName": "access.log",
+      "fileNames": [
+        "access.log"
+      ],
+      "fileSize": 1043110,
+      "hasData": true,
+      "report": {
+        "clientCount": 250,
+        "clients": "100 rows #7755414b97d5",
+        "dailyStats": "3 rows #8098e1b4871d",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "diagnostics": {
+          "invalidTimingCount": 0,
+          "matchedLines": 5000,
+          "totalLines": 5000,
+          "unmatchedCount": 0,
+          "unmatchedSample": []
+        },
+        "endpointCount": 36,
+        "endpoints": "36 rows #e04db2172138",
+        "errorGroupCounts": [
+          72,
+          36
+        ],
+        "errors": "108 rows #6e11ca132bcf",
+        "familyCounts": [
+          0,
+          0,
+          2744,
+          563,
+          1106,
+          587
+        ],
+        "fineMinutes": 30,
+        "fineStats": "144 rows #9e523646554d",
+        "hourlyStats": "72 rows #509ff8ea46f5",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "referrerCount": 7,
+        "referrers": "7 rows #de12adfcdf11",
+        "requests": [],
+        "siteCount": 2,
+        "sites": "2 rows #8ab1ee9ba024",
+        "statusCounts": [
+          {
+            "count": 2237,
+            "status": 200
+          },
+          {
+            "count": 507,
+            "status": 201
+          },
+          {
+            "count": 563,
+            "status": 304
+          },
+          {
+            "count": 559,
+            "status": 400
+          },
+          {
+            "count": 547,
+            "status": 404
+          },
+          {
+            "count": 587,
+            "status": 500
+          }
+        ],
+        "summary": "449 characters #342a9df5f0f8",
+        "userAgentCount": 4,
+        "userAgents": "4 rows #8f2635b4f57a"
+      }
+    },
+    "pm2": {
+      "again": {
+        "avg": 593.732,
+        "errors": 1030,
+        "matched": 3088,
+        "max": 1198.69,
+        "p95Ms": 1153.13,
+        "slow": 0,
+        "unmatched": 2100
+      },
+      "error": null,
+      "fileName": "api-2-out.log",
+      "fileNames": [
+        "api-2-out.log"
+      ],
+      "fileSize": 480695,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #64c9046177cb",
+        "cron": "3 rows #105c52de490a",
+        "cronSummary": {
+          "dones": 407,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3983,
+          "starts": 407
+        },
+        "dailyStats": "2 rows #672bf29a245c",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06"
+        ],
+        "hourlyStats": "24 rows #dbfbb5df0cae",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 593.732,
+          "errors": 1030,
+          "matched": 3088,
+          "max": 1198.69,
+          "p95Ms": 1153.13,
+          "slow": 0,
+          "unmatched": 2100
+        },
+        "unmatchedCount": 2100,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  }
+}

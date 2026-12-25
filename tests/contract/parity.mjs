@@ -10,8 +10,12 @@ import { join } from "node:path";
 /** Differences that are there on purpose or wait for a decision, see `docs/architecture`. */
 const KNOWN = [
   {
-    why: "ADR 0003: only the browser counts the lines of unrecognized files in archives",
-    is: ({ path }) => /^pm2 (> .*)?(unmatched|unmatchedCount)$/.test(path),
+    why: "tasks.md: only the browser keeps the first part of a damaged PM2 log",
+    is: ({ title }) => title === "zip with only a damaged log",
+  },
+  {
+    why: "ADR 2: only the browser takes unrecognized files in archives for PM2 logs",
+    is: ({ path }) => /^pm2 (> .*)?(unmatched|unmatchedCount|fileNames?|fileSize)$/.test(path),
   },
 ];
 
@@ -55,36 +59,35 @@ function comparable(mode, report) {
       cron: sorted(report.cron, ({ name }) => name),
     };
   }
-  const { dates: _, ...rest } = report;
-  return mode === "mongo" ? rest : report;
+  return report;
 }
 
 let compared = 0;
 const problems = new Map();
-const names = readdirSync(folder).flatMap((file) => /^native (.+)\.json$/.exec(file)?.[1] ?? []);
+function check(title, mode, browser, desktop) {
+  compared++;
+  for (const found of compare(browser, desktop, mode)) {
+    if (KNOWN.some(({ is }) => is({ title, ...found }))) continue;
+    const values = `${JSON.stringify(found.a)} and ${JSON.stringify(found.b)}`.slice(0, 200);
+    problems.set(`${title}: ${found.path}`, values);
+  }
+}
+
+const names = readdirSync(folder).flatMap((file) => /^desktop (.+)\.json$/.exec(file)?.[1] ?? []);
 for (const name of names) {
-  const [browser, desktop] = [read("browser", name), read("native", name)];
+  const [browser, desktop] = [read("browser", name), read("desktop", name)];
   for (const mode of ["pm2", "mongo", "nginx"]) {
-    // The desktop only answers with the reports that an import changed.
-    if (!desktop[mode]) continue;
-    const { views = {}, ...report } = desktop[mode];
-    const pairs = [[name, browser[mode].report, report]];
+    // The targets word their errors differently.
+    const { views = {}, error: _, ...shown } = desktop[mode];
+    const { views: browserViews, error: _error, ...browserShown } = browser[mode];
+    for (const state of [shown, browserShown]) state.report &&= comparable(mode, state.report);
+    check(name, mode, browserShown, shown);
     for (const [view, filtered] of Object.entries(views)) {
-      pairs.push([`${name}, ${view}`, browser[mode].views[view], filtered]);
-    }
-    for (const [title, a, b] of pairs) {
-      compared++;
-      if (!a) {
-        problems.set(`${title}: only the desktop has a ${mode} report`, "");
-        continue;
-      }
-      for (const found of compare(comparable(mode, a), comparable(mode, b), mode)) {
-        if (KNOWN.some(({ is }) => is(found))) continue;
-        const values = `${JSON.stringify(found.a)} and ${JSON.stringify(found.b)}`.slice(0, 200);
-        problems.set(`${title}: ${found.path}`, values);
-      }
+      const reports = [browserViews[view], filtered].map((report) => comparable(mode, report));
+      check(`${name}, ${view}`, mode, ...reports);
     }
   }
+  if (desktop.details) check(name, "details", browser.details, desktop.details);
 }
 for (const [where, values] of problems) console.error(`${where}: ${values}`);
 console.log(

@@ -1,11 +1,14 @@
-/** What both contract tests share: their options, the comparison and the files it needs. */
+/** The options of `reports.mjs`, the files it needs, and the comparison. */
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { differences, digest } from "./digest.mjs";
 import { writeFixtures } from "./fixtures.mjs";
 
-const { values, positionals: files } = parseArgs({
+const {
+  values,
+  positionals: [target, ...files],
+} = parseArgs({
   allowPositionals: true,
   options: { update: { type: "boolean" }, dump: { type: "string" } },
 });
@@ -14,6 +17,7 @@ process.once("exit", () => fixtures && rmSync(fixtures, { recursive: true, force
 
 export function options() {
   return {
+    target,
     files,
     /** The path of a fixture, or of a file from the command line. */
     folder: (file) => (fixtures ? join(fixtures, file) : resolve(file)),
@@ -27,7 +31,6 @@ export function options() {
 
 /** Dumps the reports, then compares them with the ones in the repository. */
 export function finish(target, reports, problems = []) {
-  // The fixture folder has another name in each run.
   const text = JSON.stringify(reports);
   if (values.dump) {
     mkdirSync(values.dump, { recursive: true });

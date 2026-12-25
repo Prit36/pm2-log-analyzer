@@ -1,5 +1,10 @@
-/** Runs in the page of `browser.mjs`: looks at the app through its stores, like the UI does. */
-import { exportMode, uploadFiles } from "../../src/components/shell/actions";
+/** Runs in the page of `reports.mjs`: looks at the app through its stores, like the UI does. */
+import {
+  clearMode,
+  exportMode,
+  submitPaste,
+  uploadFiles,
+} from "../../src/components/shell/actions";
 import {
   fetchMongoDetail,
   fetchMongoLine,
@@ -13,10 +18,11 @@ import {
   reaggregate,
   warmUpPm2,
 } from "../../src/hooks/useParserWorker";
+import { handleNativePathsUpload } from "../../src/services/nativeBridge";
 import { DEFAULT_MONGO_FILTERS, type MongoDetailKind } from "../../src/mongo/types";
 import { DEFAULT_NGINX_FILTERS } from "../../src/nginx/types";
 import { analysisStore, DEFAULT_FILTERS } from "../../src/store/analysisStore";
-import type { AppMode } from "../../src/store/appModeStore";
+import { appModeStore, type AppMode } from "../../src/store/appModeStore";
 import { mongoStore } from "../../src/store/mongoStore";
 import { nginxStore } from "../../src/store/nginxStore";
 
@@ -42,15 +48,42 @@ export function openPicker(): void {
 
 const IMPORT_LIMIT_MS = 60_000;
 
-/** Imports the picked files like a drop on the window does, until every report is there. */
-export async function load(append: boolean): Promise<void> {
-  const input = document.querySelector<HTMLInputElement>("#contract-files")!;
-  const files = [...input.files!];
-  input.remove();
-  await uploadFiles(files, append ? "append" : "replace");
+type Step = { append?: boolean };
+
+/** Waits until every report is there. */
+async function parsed(): Promise<void> {
   for (const end = performance.now() + IMPORT_LIMIT_MS; isParsing(); await nextTask()) {
     if (performance.now() > end) throw new Error("The import never ended");
   }
+}
+
+/** Imports the picked files like a drop on the page does. */
+export async function load(step: Step): Promise<void> {
+  const input = document.querySelector<HTMLInputElement>("#contract-files")!;
+  const files = [...input.files!];
+  input.remove();
+  await uploadFiles(files, step.append ? "append" : "replace");
+  await parsed();
+}
+
+/** Imports files like a drop on the desktop window does. */
+export async function loadPaths(paths: string[], step: Step): Promise<void> {
+  // The dashboards show why an import failed.
+  await handleNativePathsUpload(paths, step.append ? "append" : "replace").catch(() => {});
+  await parsed();
+}
+
+/** Pastes text into the box of a dashboard. */
+export async function paste(mode: AppMode, text: string): Promise<void> {
+  appModeStore.getState().setMode(mode);
+  submitPaste(mode, text);
+  await parsed();
+}
+
+/** Clears one dashboard. */
+export async function clear(mode: AppMode): Promise<void> {
+  clearMode(mode);
+  await parsed();
 }
 
 /**
@@ -66,20 +99,27 @@ export async function loadBeforeWarmUp(): Promise<void> {
     Worker.prototype.postMessage = postMessage;
     void warmUpPm2();
   } as typeof postMessage;
-  await load(false);
+  await load({});
 }
 
+const REAGGREGATE = { pm2: reaggregate, mongo: reaggregateMongo, nginx: reaggregateNginx };
+
 /** What each dashboard has loaded. */
-export function loaded() {
-  return Object.fromEntries(
-    MODES.map((mode) => {
-      const { hasData, error, fileName, fileNames, fileSize, result } = STORES[mode].getState();
-      return [
-        mode,
-        { hasData, error, fileName, fileNames, fileSize, report: hasData ? result : null },
-      ];
-    }),
-  );
+export async function loaded() {
+  const shown: Record<string, unknown> = {};
+  for (const mode of MODES) {
+    const { hasData, error, fileName, fileNames, fileSize, result } = STORES[mode].getState();
+    const state = { hasData, error, fileName, fileNames, fileSize };
+    if (!hasData) {
+      shown[mode] = { ...state, report: null };
+      continue;
+    }
+    // The logs are still there for another filter.
+    await REAGGREGATE[mode]();
+    const again = STORES[mode].getState().result?.summary;
+    shown[mode] = { ...state, report: result, again };
+  }
+  return shown;
 }
 
 /** The report of one dashboard with `filters` in place of the usual ones. */
@@ -87,7 +127,7 @@ export async function view(mode: AppMode, filters: object): Promise<unknown> {
   // SAFETY: each mode is given its own filters.
   const setFilters = STORES[mode].getState().setFilters as (filters: object) => void;
   setFilters({ ...DEFAULTS[mode], ...filters });
-  await { pm2: reaggregate, mongo: reaggregateMongo, nginx: reaggregateNginx }[mode]();
+  await REAGGREGATE[mode]();
   setFilters(DEFAULTS[mode]);
   return STORES[mode].getState().result;
 }
@@ -95,7 +135,11 @@ export async function view(mode: AppMode, filters: object): Promise<unknown> {
 /** What the drawers show about the first rows of the loaded reports. */
 export async function details() {
   await Promise.all([reaggregate(), reaggregateMongo(), reaggregateNginx()]);
-  const { method, path } = analysisStore.getState().result!.api[0]!;
+  // The busiest endpoint, whatever the order of rows with the same numbers.
+  const [endpoint] = analysisStore
+    .getState()
+    .result!.api.toSorted((a, b) => b.count - a.count || (a.key < b.key ? -1 : 1));
+  const { method, path } = endpoint!;
   const mongo = mongoStore.getState().result!;
   const nginx = nginxStore.getState().result!;
   const user = mongo.users[0]!.name;
@@ -125,6 +169,7 @@ export async function details() {
 
 /** The Excel report of one dashboard as base64, made at a fixed time. */
 export async function workbook(mode: AppMode): Promise<string> {
+  appModeStore.getState().setMode(mode);
   const { createObjectURL } = URL;
   const { click } = HTMLAnchorElement.prototype;
   const RealDate = Date;
