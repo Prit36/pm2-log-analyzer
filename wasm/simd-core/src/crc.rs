@@ -247,60 +247,66 @@ mod carryless {
     }
 }
 
-/// Only needs XOR: modulo the CRC's polynomial `x^300 = x^155 + x^117 + x^89 + 1`, and
-/// squaring that seven times gives the same relation between 16-byte blocks. So each block
-/// can be added to the ones 145, 183, 211 and 300 places later, until only the last 300 are
-/// left for the tables. About 5x faster than those.
+/// Only needs XOR: modulo the CRC's polynomial `x^4018 = x^2091 + x^1837 + 1`, and squaring
+/// that three times gives the same relation between bytes. So each byte can be added to the ones
+/// 1927, 2181 and 4018 places later, until only the last 4018 are left for the tables. About
+/// 8x faster than those.
 #[cfg(target_arch = "wasm32")]
 fn fold(register: u32, bytes: &[u8]) -> u32 {
     use std::arch::wasm32::*;
-    const LAG: usize = 300;
-    /// Blocks that do not reach each other.
-    const STEP: usize = 145;
+    const LAGS: [usize; 3] = [4018, 2181, 1927];
+    const LAG: usize = LAGS[0];
+    /// Vectors that are handled at once.
+    const UNROLL: usize = 8;
+    /// Bytes that do not reach each other.
+    const STEP: usize = LAGS[2] / (16 * UNROLL) * (16 * UNROLL);
     const STEPS: usize = 8;
 
-    let (blocks, _) = bytes.as_chunks::<16>();
-    let folded = blocks.len().saturating_sub(LAG) / STEP * STEP;
+    let folded = bytes.len().saturating_sub(LAG) / STEP * STEP;
     if folded == 0 {
         return table_register(register, bytes);
     }
-    // SAFETY: a block is 16 readable bytes, and unaligned loads are allowed.
-    let load = |block: &[u8; 16]| unsafe { v128_load(block.as_ptr().cast()) };
-    // The last `LAG` folded blocks, then room for the next ones.
-    let mut lanes = [u64x2_splat(0); LAG + STEP * STEPS];
+    // The last `LAG` folded bytes, then room for the next ones.
+    let mut sums = [0; LAG + STEP * STEPS];
     let mut end = LAG;
     let mut register = u32x4(register, 0, 0, 0);
-    for step in blocks[..folded].as_chunks::<STEP>().0 {
-        if end == lanes.len() {
-            lanes.copy_within(end - LAG.., 0);
+    let (now, rest) = bytes.split_at(folded);
+    for step in now.as_chunks::<STEP>().0 {
+        if end == sums.len() {
+            sums.copy_within(end - LAG.., 0);
             end = LAG;
         }
-        let (before, new) = lanes.split_at_mut(end);
-        let new: &mut [v128; STEP] = new.first_chunk_mut().unwrap();
-        let [a, b, c, d] =
-            [300, 211, 183, 145].map(|back| before[end - back..].first_chunk::<STEP>().unwrap());
-        for i in 0..STEP {
-            let sum = v128_xor(v128_xor(a[i], b[i]), v128_xor(c[i], d[i]));
-            new[i] = v128_xor(load(&step[i]), sum);
+        let (before, new) = sums.split_at_mut(end);
+        let new: &mut [u8; STEP] = new.first_chunk_mut().unwrap();
+        let [a, b, c] = LAGS.map(|lag| before[end - lag..].first_chunk::<STEP>().unwrap());
+        for at in (0..STEP).step_by(16 * UNROLL) {
+            for at in std::array::from_fn::<_, UNROLL, _>(|i| at + i * 16) {
+                // SAFETY: all four are `STEP` bytes long, a multiple of the 16 that each load and
+                // the store use, and neither needs alignment.
+                unsafe {
+                    let load = |from: &[u8; STEP]| v128_load(from.as_ptr().add(at).cast());
+                    let sum = v128_xor(v128_xor(load(a), load(b)), v128_xor(load(c), load(step)));
+                    // The register belongs to the first bytes.
+                    v128_store(new.as_mut_ptr().add(at).cast(), sum);
+                }
+            }
         }
-        // The register belongs to the first bytes.
-        new[0] = v128_xor(new[0], register);
+        // SAFETY: as above.
+        unsafe {
+            let first = new.as_mut_ptr().cast();
+            v128_store(first, v128_xor(v128_load(first), register));
+        }
         register = u64x2_splat(0);
         end += STEP;
     }
-    let last = &lanes[end - LAG..end];
-    let mut tail = [0; LAG * 16];
-    for (i, out) in tail.as_chunks_mut::<16>().0.iter_mut().enumerate() {
-        let mut block = load(&blocks[folded + i]);
-        for back in [0, 89, 117, 155] {
-            if i + back < LAG {
-                block = v128_xor(block, last[i + back]);
-            }
+    let (tail, rest) = rest.split_first_chunk::<LAG>().unwrap();
+    let mut tail = *tail;
+    for lag in LAGS {
+        for (byte, sum) in tail.iter_mut().zip(&sums[end - lag..end]) {
+            *byte ^= sum;
         }
-        // SAFETY: `out` is 16 writable bytes.
-        unsafe { v128_store(out.as_mut_ptr().cast(), block) };
     }
-    table_register(table_register(0, &tail), &bytes[(folded + LAG) * 16..])
+    table_register(table_register(0, &tail), rest)
 }
 
 #[cfg(test)]
@@ -335,7 +341,7 @@ mod tests {
             })
         };
         assert_eq!(crc32(b"123456789", 0), 0xCBF4_3926);
-        for length in (0..600).chain([4_799, 7_120, 7_121, 33_333, 69_990]) {
+        for length in (0..600).chain([4_017, 5_809, 5_810, 5_811, 33_333, 69_990]) {
             let (first, second) = bytes[length % 7..][..length].split_at(length / 3);
             let whole = slow(&bytes[length % 7..][..length]);
             assert_eq!(crc32(second, crc32(first, 0)), whole, "{length}");
