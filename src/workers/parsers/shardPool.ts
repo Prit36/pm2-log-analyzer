@@ -20,14 +20,14 @@ export type Member = {
 
 /** The shards that have the loaded lines of one kind of log. */
 export class ShardPool {
-  /** Whether no import was committed. */
-  isEmpty = true;
   readonly #kind: LogKind;
   readonly #module: WebAssembly.Module;
   readonly #onRead: (bytes: number) => void;
   /** Parses what is done before another thread has started. */
   readonly #local: Member;
   readonly #threads: Member[] = [];
+  /** Only shards that committed an import can have answers. */
+  readonly #loaded = new Set<Member>();
   /** The shards that take part in the running import. */
   #importing: Member[] = [];
 
@@ -39,10 +39,21 @@ export class ShardPool {
     this.#local = this.#member(inOrder(shard), () => shard.clear());
   }
 
+  /** Whether no import was committed. */
+  get isEmpty(): boolean {
+    return this.#loaded.size === 0;
+  }
+
+  /** Starts workers without giving them an import or changing the active shards. */
+  prepare(count: number): void {
+    while (this.#threads.length < count) this.#startThread();
+  }
+
   /** Lets `count` threads take part in an import of about so many bytes. */
   useThreads(count: number, bytes: number, filters: string): void {
+    this.prepare(count);
     while (this.#importing.length < count) {
-      const member = this.#threads[this.#importing.length] ?? this.#startThread();
+      const member = this.#threads[this.#importing.length]!;
       this.#begin(member, bytes / count, filters);
     }
   }
@@ -79,9 +90,11 @@ export class ShardPool {
 
   /** Keeps the lines of the import next to those that are loaded. */
   commit(): void {
-    for (const { shard } of this.#importing) tell(shard.commit());
+    for (const member of this.#importing) {
+      tell(member.shard.commit());
+      this.#loaded.add(member);
+    }
     this.#importing = [];
-    this.isEmpty = false;
   }
 
   /** Forgets the lines of the import. */
@@ -92,7 +105,7 @@ export class ShardPool {
 
   /** The answer of every engine with loaded lines. */
   async ask(question: Question, query: string): Promise<Bytes[]> {
-    const members = this.isEmpty ? [] : [this.#local, ...this.#threads];
+    const members = [this.#local, ...this.#threads].filter((member) => this.#loaded.has(member));
     const answers = await Promise.all(members.map(({ shard }) => shard.ask(question, query)));
     return answers.flat();
   }
@@ -102,12 +115,11 @@ export class ShardPool {
     for (const member of [this.#local, ...this.#threads]) member.end();
   }
 
-  #startThread(): Member {
+  #startThread(): void {
     const thread = new WorkerThread<Shard, number>(new ShardWorker());
     thread.onEvent = this.#onRead;
     const member = this.#member(thread.call, () => thread.end());
     this.#threads.push(member);
-    return member;
   }
 
   #member(shard: Remote<Shard>, end: () => void): Member {

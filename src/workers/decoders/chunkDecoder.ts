@@ -38,7 +38,8 @@ type Handover = { endBit: number; offset: number; window: Uint8Array<ArrayBuffer
 export type DecodedChunk = {
   index: number;
   buffer: ArrayBuffer;
-  crc32: number;
+  /** Only gzip chunks contribute to a trailer checksum. */
+  crc32: number | undefined;
   /** Set on the stream's last chunk: where the deflate data ended in the source. */
   endByte?: number | undefined;
 };
@@ -137,7 +138,7 @@ export async function decodeChunks(
       onChunk({
         index,
         buffer: output.buffer,
-        crc32: job.checksum ? inflater.crc32() : 0,
+        crc32: job.checksum ? inflater.crc32() : undefined,
         endByte: last ? job.start + Math.ceil(endBit / 8) : undefined,
       });
       if (last) return;

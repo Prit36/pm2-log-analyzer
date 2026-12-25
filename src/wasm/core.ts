@@ -111,9 +111,12 @@ async function instantiate<T>(module: WebAssembly.Module): Promise<T> {
       functions.set(++lastFunction, value as () => void);
       return lastFunction;
     }
-    // SAFETY: the declared types leave only typed arrays.
-    const array = typeof value === "string" ? encoder.encode(value) : (value as Uint8Array);
-    const source = new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
+    // Reuse byte views on the parser hot path. Wider arrays must be copied as raw bytes.
+    const array = typeof value === "string" ? encoder.encode(value) : (value as ArrayBufferView);
+    const source =
+      array instanceof Uint8Array
+        ? array
+        : new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
     const start = alloc!(source.length) >>> 0;
     bytes(start + 8, source.length).set(source);
     return start;

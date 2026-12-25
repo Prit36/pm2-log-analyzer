@@ -1,17 +1,39 @@
-/**
- * The bytes `[start, end)` of a file, in chunks as they are read. Up to about 2 MB arrive
- * while the last chunk is parsed. This is faster than reading slices as whole buffers, and
- * needs no memory for the slices still ahead.
- */
+import { FEED_BYTES } from "./wasmFeed";
+
+/** The bytes `[start, end)` of a file. Consume each view before asking for the next one. */
 export async function* readRange(
   file: Blob,
   start: number,
   end: number,
 ): AsyncGenerator<Uint8Array<ArrayBuffer>, void> {
   if (start >= end) return;
-  const reader = file.slice(start, end).stream().getReader();
+  const stream = file.slice(start, end).stream();
+  let reader: ReadableStreamBYOBReader;
   try {
-    for (let read = await reader.read(); !read.done; read = await reader.read()) yield read.value;
+    reader = stream.getReader({ mode: "byob" });
+  } catch (error) {
+    // Some browsers expose a regular stream for blobs instead of a byte stream.
+    if (!(error instanceof TypeError)) throw error;
+    const fallback = stream.getReader();
+    try {
+      for (let read = await fallback.read(); !read.done; read = await fallback.read()) {
+        yield read.value;
+      }
+    } finally {
+      await fallback.cancel();
+    }
+    return;
+  }
+  // The reader transfers the buffer back with each result. Reuse its full capacity
+  // even when the file supplied only a short chunk.
+  let buffer = new ArrayBuffer(Math.min(FEED_BYTES, end - start));
+  try {
+    for (;;) {
+      const { done, value } = await reader.read(new Uint8Array(buffer));
+      if (done) return;
+      yield value;
+      buffer = value.buffer;
+    }
   } finally {
     // Also stops a read the caller does not need to the end.
     await reader.cancel();

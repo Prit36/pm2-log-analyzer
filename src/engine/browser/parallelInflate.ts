@@ -95,7 +95,9 @@ class ChunksInOrder {
     this.#waiting.set(chunk.index, chunk);
     for (let next = this.#waiting.get(this.#next); next; next = this.#waiting.get(this.#next)) {
       this.#waiting.delete(this.#next++);
-      this.crc32 = joinCrc32(this.crc32, next.crc32, next.buffer.byteLength);
+      if (next.crc32 !== undefined) {
+        this.crc32 = joinCrc32(this.crc32, next.crc32, next.buffer.byteLength);
+      }
       this.endByte = next.endByte;
       this.addBytes(next.buffer);
     }

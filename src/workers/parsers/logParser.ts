@@ -296,6 +296,10 @@ export abstract class LogParser<Content extends LogContent> {
    * import is as fast as later ones.
    */
   async warmUp(filters: string): Promise<void> {
+    if (this.#import || !this.#pool.isEmpty) return;
+    // Start the first PM2 and MongoDB shards while idle. Opening them alongside the ZIP
+    // decoders delays the first chunks. A small import still runs on this thread.
+    if (CORES > 1 && this.#kind !== "nginx") this.#pool.prepare(this.threadsFor(SMALL_IMPORT));
     const log = sampleLog(this.#kind);
     const end = performance.now() + WARM_UP_MS;
     while (!this.#import && performance.now() < end) {

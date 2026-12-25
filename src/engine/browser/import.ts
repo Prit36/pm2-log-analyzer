@@ -22,6 +22,8 @@ import {
 } from "./tasks";
 
 const MAX_ARCHIVE_DEPTH = 8;
+// Leave CPU time for the parsers that run alongside a split deflate stream.
+const MAX_THREADS_PER_ENTRY = 6;
 
 type Found = Omit<ImportSummary, "wallMs">;
 
@@ -304,7 +306,7 @@ export class FileImport {
     const waiting = this.#queue.reduce((sum, { weight }) => sum + weight, 0);
     const free = this.#freeThreads;
     const share = Math.round((free * task.weight) / (task.weight + waiting));
-    const count = Math.min(share, free - this.#queue.length);
+    const count = Math.min(share, free - this.#queue.length, MAX_THREADS_PER_ENTRY);
     // Chunks cost about twice the work of a stream, so two threads would gain nothing.
     return count >= 3 ? count : 1;
   }

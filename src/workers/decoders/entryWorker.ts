@@ -30,7 +30,7 @@ export type ChunkEvent = {
 };
 
 /** Decoded bytes per streamed chunk and per Wasm output window. */
-const OUTPUT_WINDOW = 8 * 1024 * 1024;
+const OUTPUT_WINDOW = 4 * 1024 * 1024;
 const INPUT_WINDOW = 2 * 1024 * 1024;
 
 const tell = (event: DecoderEvent | ChunkEvent, moved: Transferable[]) =>

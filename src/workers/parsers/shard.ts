@@ -3,7 +3,6 @@ import type { Bytes, WasmCore, WasmObject } from "../../wasm/core";
 import { mongoCore } from "../../wasm/mongoCore";
 import { type NginxEngine, nginxCore } from "../../wasm/nginxCore";
 import { type Pm2Engine, pm2Core } from "../../wasm/pm2Core";
-import { freeBuffer } from "../freeBuffer";
 import { transfer } from "../rpc";
 import type { Lines } from "./lineCutter";
 import { readRange } from "./readRange";
@@ -89,8 +88,6 @@ export class Shard {
       for await (const bytes of readRange(source, start, end)) {
         feedAll(engine, bytes);
         read += bytes.length;
-        // A view of a larger buffer does not own it.
-        if (bytes.length === bytes.buffer.byteLength) freeBuffer(bytes.buffer);
         if (read < PROGRESS_BYTES) continue;
         this.#onRead(read);
         read = 0;
