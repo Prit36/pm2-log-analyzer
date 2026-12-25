@@ -1,0 +1,64 @@
+/** What the contract tests import and look at, the same in the browser and on the desktop. */
+
+/**
+ * Each import is a list of steps, and each step the files dropped together. `append` adds them
+ * to what is loaded; the other steps replace it. `beforeWarmUp` steps start before the parsers got
+ * ready.
+ */
+export const IMPORTS = {
+  "pm2 log": [{ files: ["api-out.log"] }],
+  "mongo log": [{ files: ["mongod.log"] }],
+  "nginx log": [{ files: ["access.log"] }],
+  "log of an unknown type": [{ files: ["notes.txt"] }],
+  "all kinds at once": [{ files: ["api-out.log", "mongod.log", "access.log", "api-error.log"] }],
+  "names that say nothing": [{ files: ["one.txt", "two.txt", "three.txt"] }],
+  "log before the warm-up": [{ files: ["api-out.log"], beforeWarmUp: true }],
+  "large logs": [{ files: ["large/api-out.log", "large/mongod.log", "large/access.log"] }],
+  "gzip log": [{ files: ["api-out.log.1.gz"] }],
+  "zip of all kinds": [{ files: ["logs.zip"] }],
+  "zip in a zip": [{ files: ["nested.zip"] }],
+  "zip with large logs": [{ files: ["large.zip"] }],
+  "zip with a damaged log": [{ files: ["damaged.zip"] }],
+  tar: [{ files: ["logs.tar"] }],
+  "gzip tar": [{ files: ["logs.tar.gz"] }],
+  "bzip2 tar": [{ files: ["samples/gnu.tar.bz2"] }],
+  "xz tar": [{ files: ["samples/pax.tar.xz"] }],
+  "7z": [{ files: ["samples/lzma2.7z"] }],
+  "the same log twice": [{ files: ["api-out.log", "copy/api-out.log", "api-out.log.1.gz"] }],
+  "more logs appended": [{ files: ["api-out.log"] }, { files: ["logs-2.zip"], append: true }],
+  "a loaded log appended": [{ files: ["logs.zip"] }, { files: ["api-out.log"], append: true }],
+  "a second import replaces the first": [{ files: ["logs.zip"] }, { files: ["api-2-out.log"] }],
+};
+
+/** Filters that differ from the defaults; each is looked at after the import of `VIEWED`. */
+export const VIEWED = "zip of all kinds";
+export const VIEWS = {
+  pm2: {
+    "exact paths": { normalizeMode: "exact" },
+    "paths without query": { normalizeMode: "stripQuery" },
+    "server errors": { statusFamily: "5xx" },
+    "slow requests": { minMs: 700 },
+    "one day": { dateFilter: "2026-01-06" },
+    "one cron job": { cronQuery: "mail", cronMinMs: 1000 },
+    "failed cron jobs": { cronShowFailedOnly: true },
+  },
+  mongo: {
+    collscans: { issue: "collscan" },
+    "slow queries": { minDurationMs: 2000 },
+    "one collection": { collection: "shop.orders", order: "docs" },
+    "one operation": { operation: "aggregate", order: "time" },
+    "one day": { date: "2026-01-06" },
+    search: { search: "status" },
+    "one client": { client: "192.0.2.3" },
+  },
+  nginx: {
+    "exact urls": { normalizeMode: "exact" },
+    "client errors": { statusFamily: "4xx" },
+    "one status": { statusCode: 404 },
+    "one day": { dateFilter: "2026-01-06" },
+    search: { query: "orders", sortKey: "p95Ms" },
+    "one method": { methods: ["POST"], sortKey: "path", sortDir: "asc" },
+    "one client": { focus: [{ field: "client", values: ["192.0.2.7"], label: "192.0.2.7" }] },
+    "slow requests": { minMs: 500, topN: 10 },
+  },
+};

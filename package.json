@@ -10,6 +10,7 @@
     "lint": "oxlint && tsc --noEmit",
     "lint:fix": "oxlint --fix && tsc --noEmit",
     "typecheck": "tsc --noEmit",
+    "test:contract": "node tests/contract/run.mjs",
     "check:classes": "vite build && node scripts/check-classes.mjs",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
