@@ -3,6 +3,14 @@
 Newest first. Every entry is one or more commits, checked with what is now
 `pnpm check`, and names what was found on the way.
 
+## 12. Speed of large ZIP files in the browser
+
+- Timed from outside against the first commit: imports of large ZIP files had become 15 to 22%
+  slower. Most of it came with the one parser for all kinds of logs (entry 7).
+- MongoDB shards wrote a result for every 8 MB, which has all the lines in it. They now parse a
+  stretch of 32 MB for each (`stretchBytes` in `logParser.ts`), and give buffers back right away.
+- CRC-32 in Wasm adds three earlier vectors to each new one instead of four, about 30% faster.
+
 ## 11. Review of the whole branch
 
 - Compared with the first commit by machine: test ids, stored settings, visible texts, fields of the
@@ -28,9 +36,7 @@ Newest first. Every entry is one or more commits, checked with what is now
 - Found and fixed in the browser: after a parser worker crashed, adding its logs again said that they
   were already loaded.
 - Found and fixed on both targets: a log in a ZIP file with wrong bytes was shown as if it was whole,
-  if its length was right. Its CRC-32 is now compared, as for all other archives. This takes the
-  browser 26 ms for a log of 460 MB that one thread decodes, 7 to 10% of such an import, and about
-  2% where several threads decode it.
+  if its length was right. Its CRC-32 is now compared, as for all other archives.
 
 ## 8. Checks, tests and tools
 

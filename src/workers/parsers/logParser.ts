@@ -6,7 +6,7 @@ import { notify, serve, transfer } from "../rpc";
 import { cutFile, LineCutter, type Lines } from "./lineCutter";
 import { sampleLog } from "./sampleLogs";
 import type { Question } from "./shard";
-import { ShardPool } from "./shardPool";
+import { type Member, ShardPool } from "./shardPool";
 
 const CORES = navigator.hardwareConcurrency || 4;
 /** Up to this size, an import is done before another thread has started. */
@@ -17,12 +17,12 @@ const WARM_UP_MS = 250;
 
 /** What has to be known about a log besides the lines that the shards have. */
 export type LogContent = {
-  /** Adds the result of the next part. */
+  /** Adds the next result. */
   add(result: Bytes): void;
   free(): void;
 };
 
-/** Keeps the results of the parts, for reports that read them one after the other. */
+/** Keeps the results, for reports that read them one after the other. */
 export class PartResults implements LogContent {
   readonly list: Bytes[] = [];
 
@@ -37,19 +37,41 @@ export class PartResults implements LogContent {
 type Log<Content> = {
   order: LogOrder;
   content: Content;
-  /** Parts so far. */
-  parts: number;
-  /** Results of parts before which others are missing. */
+  /** Stretches so far. */
+  stretches: number;
+  /** Results of stretches before which others are missing. */
   early: Map<number, Bytes>;
-  /** The part whose result comes next. */
+  /** The stretch whose result comes next. */
   next: number;
+};
+
+/** Parts of a log that follow each other, which one shard parses into one result. */
+type Stretch = {
+  id: number;
+  /** Its place in the log. */
+  index: number;
+  bytes: number;
+  /** The shard, once it has the first part. */
+  member?: Member | undefined;
 };
 
 /** A log that arrives in chunks. */
 type Stream<Content> = {
   log: Log<Content>;
   cutter: LineCutter;
+  /** Gets the next part. */
+  stretch: Stretch | undefined;
   /** Gets the buffers of chunks back. */
+  recycle: MessagePort | undefined;
+};
+
+/** A part that no shard has yet. */
+type Waiting<Content> = {
+  log: Log<Content>;
+  stretch: Stretch;
+  part: Lines[];
+  /** Whether the stretch ends with it. */
+  isLast: boolean;
   recycle: MessagePort | undefined;
 };
 
@@ -60,8 +82,7 @@ type Import<Content> = {
   pool: ShardPool;
   logs: Set<Log<Content>>;
   streams: Map<number, Stream<Content>>;
-  /** Parts that no shard has yet. */
-  queue: { part: Lines[]; onParsed: (result: Bytes, buffers: ArrayBuffer[]) => void }[];
+  queue: Waiting<Content>[];
   expectedBytes: number;
   bytes: number;
   /** What `parsed` waits for: parts, files that are being cut, and `finish`. */
@@ -83,6 +104,7 @@ export abstract class LogParser<Content extends LogContent> {
   #import: Import<Content> | undefined;
   /** How often the loaded logs changed. */
   #changes = 0;
+  #lastStretch = 0;
 
   constructor(kind: LogKind, module: WebAssembly.Module) {
     this.#kind = kind;
@@ -118,6 +140,9 @@ export abstract class LogParser<Content extends LogContent> {
 
   /** Whether the shards keep the lines, or give everything away with the results. */
   protected readonly shardsKeepLines: boolean = true;
+
+  /** How much of a log that arrives in chunks makes one result. By default each part does. */
+  protected readonly stretchBytes: number = 0;
 
   /** Starts an import. */
   begin(append: boolean, filters: string): void {
@@ -155,7 +180,7 @@ export abstract class LogParser<Content extends LogContent> {
     run.bytes += file.size;
     const threads = this.#threads(run);
     if (threads === 1) {
-      this.#add(run, log, [{ source: file, start: 0, end: file.size }]);
+      this.#addAlone(run, log, [{ source: file, start: 0, end: file.size }]);
       return;
     }
     run.open++;
@@ -163,7 +188,7 @@ export abstract class LogParser<Content extends LogContent> {
       // More parts than threads would only cost time, 1 ms or so for each.
       const parts = await cutFile(file, Math.min(threads, Math.ceil(file.size / MIN_FILE_PART)));
       if (this.#import !== run) return;
-      for (const part of parts) this.#add(run, log, [part]);
+      for (const part of parts) this.#addAlone(run, log, [part]);
       this.#close(run);
     } catch (error) {
       run.parsed.reject(error);
@@ -173,7 +198,9 @@ export abstract class LogParser<Content extends LogContent> {
   /** Adds a log whose bytes come with `chunk`. `recycle` gets their buffers back. */
   open(id: number, order: LogOrder, recycle?: MessagePort): void {
     const run = this.#import;
-    run?.streams.set(id, { log: this.#newLog(run, order), cutter: new LineCutter(), recycle });
+    if (!run) return;
+    const log = this.#newLog(run, order);
+    run.streams.set(id, { log, cutter: new LineCutter(), stretch: undefined, recycle });
   }
 
   /** The next bytes of an open log, in a buffer to keep. */
@@ -182,7 +209,7 @@ export abstract class LogParser<Content extends LogContent> {
     const stream = run?.streams.get(id);
     if (!run || !stream) return;
     run.bytes += buffer.byteLength;
-    this.#addParts(run, stream, stream.cutter.push(buffer));
+    for (const part of stream.cutter.push(buffer)) this.#addNext(run, stream, part);
   }
 
   /**
@@ -198,7 +225,9 @@ export abstract class LogParser<Content extends LogContent> {
       run.logs.delete(stream.log);
       return false;
     }
-    this.#addParts(run, stream, stream.cutter.finish());
+    const rest = stream.cutter.finish();
+    // Without a rest, an empty part ends the stretch.
+    if (stream.stretch || rest.length > 0) this.#addNext(run, stream, rest, true);
     return true;
   }
 
@@ -302,7 +331,7 @@ export abstract class LogParser<Content extends LogContent> {
 
   #newLog(run: Import<Content>, order: LogOrder): Log<Content> {
     const content = this.newContent();
-    const log = { order, content, parts: 0, early: new Map(), next: 0 };
+    const log = { order, content, stretches: 0, early: new Map(), next: 0 };
     run.logs.add(log);
     return log;
   }
@@ -312,27 +341,29 @@ export abstract class LogParser<Content extends LogContent> {
     return size > SMALL_IMPORT ? this.threadsFor(size) : 1;
   }
 
-  #addParts(run: Import<Content>, { log, recycle }: Stream<Content>, parts: Lines[][]) {
-    for (const part of parts) this.#add(run, log, part, recycle);
+  #newStretch(log: Log<Content>): Stretch {
+    return { id: ++this.#lastStretch, index: log.stretches++, bytes: 0 };
   }
 
-  #add(run: Import<Content>, log: Log<Content>, part: Lines[], recycle?: MessagePort) {
-    const index = log.parts++;
+  /** Adds a part that is a stretch of its own. */
+  #addAlone(run: Import<Content>, log: Log<Content>, part: Lines[]) {
+    const stretch = this.#newStretch(log);
+    this.#add(run, { log, stretch, part, isLast: true, recycle: undefined });
+  }
+
+  /** Adds the next part of a log that arrives in chunks. */
+  #addNext(run: Import<Content>, stream: Stream<Content>, part: Lines[], isEnd = false) {
+    const { log, recycle } = stream;
+    const stretch = (stream.stretch ??= this.#newStretch(log));
+    for (const { start, end } of part) stretch.bytes += end - start;
+    const isLast = isEnd || stretch.bytes >= this.stretchBytes;
+    if (isLast) stream.stretch = undefined;
+    this.#add(run, { log, stretch, part, isLast, recycle });
+  }
+
+  #add(run: Import<Content>, waiting: Waiting<Content>) {
     run.open++;
-    run.queue.push({
-      part,
-      onParsed: (result, buffers) => {
-        for (const buffer of buffers) {
-          if (recycle) recycle.postMessage(buffer, [buffer]);
-          else freeBuffer(buffer);
-        }
-        log.early.set(index, result);
-        for (let next = log.early.get(log.next); next; next = log.early.get(log.next)) {
-          log.early.delete(log.next++);
-          log.content.add(next);
-        }
-      },
-    });
+    run.queue.push(waiting);
     this.#parseNext(run);
   }
 
@@ -345,26 +376,43 @@ export abstract class LogParser<Content extends LogContent> {
     const threads = this.#threads(run);
     if (threads > 1)
       run.pool.useThreads(threads, Math.max(run.bytes, run.expectedBytes), run.filters);
-    while (run.queue.length > 0) {
-      const member = run.pool.next();
-      if (!member) return;
-      void this.#parse(run, member, run.queue.shift()!);
+    const { queue } = run;
+    run.queue = [];
+    for (const waiting of queue) {
+      const { stretch } = waiting;
+      // The shard of a stretch gets all of it, however much that shard has to do.
+      stretch.member ??= run.pool.next();
+      if (stretch.member) void this.#parse(run, stretch.member, waiting);
+      else run.queue.push(waiting);
     }
   }
 
   async #parse(
     run: Import<Content>,
-    member: NonNullable<ReturnType<ShardPool["next"]>>,
-    { part, onParsed }: Import<Content>["queue"][number],
+    member: Member,
+    { log, stretch, part, isLast, recycle }: Waiting<Content>,
   ) {
     try {
-      const { result, buffers } = await run.pool.parse(member, part);
+      const { result, buffers } = await run.pool.parse(member, stretch.id, part, isLast);
       if (this.#import !== run) return;
-      onParsed(result, buffers);
+      for (const buffer of buffers) {
+        if (recycle) recycle.postMessage(buffer, [buffer]);
+        else freeBuffer(buffer);
+      }
+      if (result) this.#addResult(log, stretch, result);
       this.#close(run);
       this.#parseNext(run);
     } catch (error) {
       run.parsed.reject(error);
+    }
+  }
+
+  /** Passes results on in the order of the log. */
+  #addResult(log: Log<Content>, { index }: Stretch, result: Bytes) {
+    log.early.set(index, result);
+    for (let next = log.early.get(log.next); next; next = log.early.get(log.next)) {
+      log.early.delete(log.next++);
+      log.content.add(next);
     }
   }
 }

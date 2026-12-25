@@ -43,8 +43,8 @@ export type Question = Exclude<QuestionTo<Pm2Engine> | QuestionTo<NginxEngine>, 
 /** Files are read in chunks of about 64 KB; a message for each would only cost time. */
 const PROGRESS_BYTES = 8 * 1024 * 1024;
 
-/** What the engine returned for a part of a log, and the buffers it came in. */
-export type ParsedPart = { result: Bytes; buffers: ArrayBuffer[] };
+/** The buffers that a part came in, and after the last one what the engine returned. */
+export type ParsedPart = { result?: Bytes; buffers: ArrayBuffer[] };
 
 /** Parses parts of logs, and answers questions about the lines it has. */
 export class Shard {
@@ -54,6 +54,8 @@ export class Shard {
   #loaded: LogEngine[] = [];
   /** Has the lines of the running import. */
   #importing: LogEngine | undefined;
+  /** Those of stretches that are not complete, which need an engine each. */
+  readonly #stretches = new Map<number, LogEngine>();
 
   /** `onRead` learns how many bytes were read from files and parsed. */
   constructor(onRead: (bytes: number) => void) {
@@ -70,9 +72,12 @@ export class Shard {
     this.#importing.expect?.(bytes, filters);
   }
 
-  /** Parses lines that follow each other. */
-  async parse(part: Lines[]): Promise<ParsedPart> {
-    const engine = this.#importing!;
+  /**
+   * Parses lines that follow each other: the next part of the stretch `id` of a log, or all of it.
+   * Lines of a stretch in several parts are only in its result, which comes with the last one.
+   */
+  async parse(id: number, part: Lines[], isLast: boolean): Promise<ParsedPart> {
+    const engine = this.#engineFor(id, isLast);
     const buffers: ArrayBuffer[] = [];
     let read = 0;
     for (const { source, start, end } of part) {
@@ -92,7 +97,9 @@ export class Shard {
       }
     }
     if (read > 0) this.#onRead(read);
+    if (!isLast) return transfer({ buffers }, buffers);
     const result = engine.end_part();
+    if (this.#stretches.delete(id)) engine.free();
     return transfer({ result, buffers }, [result.buffer, ...buffers]);
   }
 
@@ -112,6 +119,8 @@ export class Shard {
   discard(): void {
     this.#importing?.free();
     this.#importing = undefined;
+    for (const engine of this.#stretches.values()) engine.free();
+    this.#stretches.clear();
   }
 
   /** Forgets every line. */
@@ -131,5 +140,14 @@ export class Shard {
       answers,
       answers.map(({ buffer }) => buffer),
     );
+  }
+
+  #engineFor(id: number, isLast: boolean): LogEngine {
+    const open = this.#stretches.get(id);
+    if (open) return open;
+    if (isLast) return this.#importing!;
+    const engine = this.#core.newEngine();
+    this.#stretches.set(id, engine);
+    return engine;
   }
 }

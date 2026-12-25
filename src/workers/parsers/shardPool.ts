@@ -9,7 +9,7 @@ import ShardWorker from "./shardWorker.ts?worker";
 const PARTS_AHEAD = 2;
 
 /** A shard, in this thread or in one of its own. */
-type Member = {
+export type Member = {
   shard: Remote<Shard>;
   end: () => void;
   /** Parts it was given and did not finish yet. */
@@ -59,12 +59,13 @@ export class ShardPool {
       .toSorted((a, b) => a.parts - b.parts || a.bytes - b.bytes)[0];
   }
 
-  async parse(member: Member, part: Lines[]): Promise<ParsedPart> {
+  /** Has a shard parse a part of the stretch `id`, which the same shard gets all of. */
+  async parse(member: Member, id: number, part: Lines[], isLast: boolean): Promise<ParsedPart> {
     const buffers = part.map(({ source }) => source).filter((it) => it instanceof ArrayBuffer);
     member.parts++;
     member.bytes += part.reduce((sum, { start, end }) => sum + end - start, 0);
     try {
-      return await member.shard.parse(transfer(part, buffers));
+      return await member.shard.parse(id, transfer(part, buffers), isLast);
     } finally {
       member.parts--;
     }

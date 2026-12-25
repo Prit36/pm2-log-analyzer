@@ -56,10 +56,10 @@ export class LineCutter {
   }
 
   /** The last line of a log that does not end with a newline. */
-  finish(): Lines<ArrayBuffer>[][] {
+  finish(): Lines<ArrayBuffer>[] {
     const carry = this.#carry;
     this.#carry = new Uint8Array(0);
-    return carry.byteLength > 0 ? [[linesOf(carry)]] : [];
+    return carry.byteLength > 0 ? [linesOf(carry)] : [];
   }
 }
 

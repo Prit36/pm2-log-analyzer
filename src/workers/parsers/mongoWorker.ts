@@ -11,6 +11,9 @@ export class MongoParser extends LogParser<MongoEngine> {
 
   protected override readonly shardsKeepLines = false;
 
+  /** Results have all lines, and those of longer stretches are faster to write and to merge. */
+  protected override readonly stretchBytes = 32 * 1024 * 1024;
+
   constructor(core: MongoCore, module: WebAssembly.Module) {
     super("mongo", module);
     this.#core = core;
