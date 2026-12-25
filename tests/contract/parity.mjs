@@ -47,12 +47,6 @@ function* compare(browser, desktop, path) {
   }
 }
 
-/** Endpoints in one order: `merge` in `pm2-core` orders them by a hash that differs per target. */
-function sorted(mode, report) {
-  if (mode !== "pm2" || !report) return report;
-  return { ...report, api: report.api.toSorted((a, b) => (a.key < b.key ? -1 : 1)) };
-}
-
 let compared = 0;
 const problems = new Map();
 function check(title, mode, browser, desktop) {
@@ -70,10 +64,9 @@ for (const name of names) {
   for (const mode of ["pm2", "mongo", "nginx"]) {
     const { views = {}, ...shown } = desktop[mode];
     const { views: browserViews, ...browserShown } = browser[mode];
-    for (const state of [shown, browserShown]) state.report = sorted(mode, state.report);
     check(name, mode, browserShown, shown);
     for (const [view, filtered] of Object.entries(views)) {
-      check(`${name}, ${view}`, mode, sorted(mode, browserViews[view]), sorted(mode, filtered));
+      check(`${name}, ${view}`, mode, browserViews[view], filtered);
     }
   }
   check(name, "messages", browser.messages, desktop.messages);

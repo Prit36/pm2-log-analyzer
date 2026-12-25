@@ -9,6 +9,7 @@ const LARGE = ["large/api-out.log", "large/mongod.log", "large/access.log"];
  * the box of a dashboard, and `clear` empties one.
  */
 export const IMPORTS = {
+  "tied pm2 endpoints": [{ files: ["api-ties.log"] }],
   "pm2 log": [{ files: ["api-out.log"] }],
   "mongo log": [{ files: ["mongod.log"] }],
   "nginx log": [{ files: ["access.log"] }],

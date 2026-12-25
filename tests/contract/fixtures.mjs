@@ -24,6 +24,12 @@ export function writeFixtures() {
   const notes = Buffer.from("The first line.\nThe second line.\n");
 
   write("api-out.log", pm2);
+  // More endpoints than the default table limit, all tied on every numeric field.
+  const ties = Array.from({ length: 100 }, (_, index) => {
+    const path = String.fromCharCode(97 + Math.floor(index / 10), 97 + (index % 10));
+    return "2026-01-05T10:00:00: GET /shop/" + path + " 200 1.000 ms - 32\n";
+  });
+  write("api-ties.log", ties.join(""));
   write("api-2-out.log", half(pm2));
   write("copy/api-out.log", pm2);
   write("mongod.log", mongo);

@@ -9,7 +9,7 @@ mod search;
 
 pub use copy::{COPY_SLACK, copy_match, shuffle};
 pub use crc::{crc32, crc32_combine, crc64};
-pub use hash::{HashMap, HashSet, hash_bytes};
+pub use hash::{HashMap, HashSet, hash_bytes, portable_hash};
 pub use lines::CutLine;
 pub use search::{Needle, find, find_byte, rfind_byte};
 

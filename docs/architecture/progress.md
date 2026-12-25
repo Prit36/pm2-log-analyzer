@@ -3,6 +3,19 @@
 Newest first. Every entry is one or more commits, checked with what is now
 `pnpm check`, and names what was found on the way.
 
+## 14. Stable endpoint order
+
+- Used the same partition and sort key on both targets for PM2 report rows. Lookup tables keep
+  their platform-specific fast hashes. This preserves browser order and avoids a second sort.
+- Compared reports in their actual order, including 100 endpoints tied across the top 50 cutoff.
+  All 219 cross-target checks passed with the existing damaged-file and unmatched-line exceptions.
+
+## 13. Raw PM2 and ZIP import speed
+
+- Prepared worker pools and reduced copies of raw file ranges. Browser ZIP decoding uses a 4 MiB
+  output window, with at most six threads per entry. The whole pool still has up to eight.
+- Added unit coverage for Wasm input and for parallel ZIP size and GZIP trailer checks.
+
 ## 12. Speed of large ZIP files in the browser
 
 - Timed from outside against the first commit: imports of large ZIP files had become 15 to 22%

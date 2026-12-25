@@ -1,7 +1,7 @@
 //! The endpoints of all engines as the rows of a table.
 
 use request_core::{LATENCY_BINS, latency_bins, quantiles_ms};
-use simd_core::hash_bytes;
+use simd_core::portable_hash;
 
 use crate::engine::{EndpointRow, Endpoints};
 use crate::totals::average;
@@ -41,7 +41,8 @@ pub(super) fn merge(engines: &[Endpoints]) -> Vec<Rows> {
     let split = pool_core::map(engines, |endpoints| {
         let mut parts: [Vec<Endpoint>; PARTS] = std::array::from_fn(|_| Vec::new());
         for (row, path, buckets) in endpoints.iter() {
-            let hash = hash_bytes(path.as_bytes());
+            // The table preserves this order for ties, even at its top-N cutoff.
+            let hash = portable_hash(path.as_bytes());
             parts[hash as usize % PARTS].push(Endpoint {
                 hash,
                 path,

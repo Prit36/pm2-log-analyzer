@@ -1,4 +1,66 @@
 {
+  "tied pm2 endpoints": {
+    "messages": [
+      "Parsed 100 requests"
+    ],
+    "mongo": {
+      "fileNames": [],
+      "fileSize": 0,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "fileNames": [],
+      "fileSize": 0,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "again": {
+        "avg": 1,
+        "errors": 0,
+        "matched": 100,
+        "max": 1,
+        "p95Ms": 0.99005,
+        "slow": 0,
+        "unmatched": 0
+      },
+      "fileNames": [
+        "api-ties.log"
+      ],
+      "fileSize": 5200,
+      "hasData": true,
+      "report": {
+        "api": "100 rows #8bf2c66ae696",
+        "cron": [],
+        "cronSummary": {
+          "dones": 0,
+          "fails": 0,
+          "jobs": 0,
+          "starts": 0
+        },
+        "dailyStats": "1 rows #b533a1f7ea6f",
+        "dates": [
+          "2026-01-05"
+        ],
+        "hourlyStats": "24 rows #d6d291937f8d",
+        "methods": [
+          "GET"
+        ],
+        "summary": {
+          "avg": 1,
+          "errors": 0,
+          "matched": 100,
+          "max": 1,
+          "p95Ms": 0.99005,
+          "slow": 0,
+          "unmatched": 0
+        },
+        "unmatchedCount": 0,
+        "unmatchedSample": []
+      }
+    }
+  },
   "pm2 log": {
     "messages": [
       "Parsed 6,215 requests"
