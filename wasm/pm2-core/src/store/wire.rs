@@ -137,8 +137,16 @@ impl PartialWire<'_> {
             out.extend_from_slice(&[0, 0, 0]);
             out.extend_from_slice(&endpoint.count.to_le_bytes());
             out.extend_from_slice(&endpoint.sum.to_le_bytes());
-            let min = if endpoint.count > 0 { endpoint.min } else { 0.0 };
-            let max = if endpoint.count > 0 { endpoint.max } else { 0.0 };
+            let min = if endpoint.count > 0 {
+                endpoint.min
+            } else {
+                0.0
+            };
+            let max = if endpoint.count > 0 {
+                endpoint.max
+            } else {
+                0.0
+            };
             out.extend_from_slice(&min.to_le_bytes());
             out.extend_from_slice(&max.to_le_bytes());
             out.extend_from_slice(&endpoint.error_count.to_le_bytes());
@@ -181,16 +189,12 @@ impl<'a> WireReader<'a> {
 
     pub(super) fn u32(&mut self) -> Option<u32> {
         let bytes = self.take(4)?;
-        Some(u32::from_le_bytes([
-            bytes[0], bytes[1], bytes[2], bytes[3],
-        ]))
+        Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 
     pub(super) fn f32(&mut self) -> Option<f32> {
         let bytes = self.take(4)?;
-        Some(f32::from_le_bytes([
-            bytes[0], bytes[1], bytes[2], bytes[3],
-        ]))
+        Some(f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 
     pub(super) fn f64(&mut self) -> Option<f64> {
@@ -342,7 +346,10 @@ impl MergedPartials {
 
         let mut sorted: Vec<((u8, Vec<u8>), MergedEndpoint)> = self.endpoints.into_iter().collect();
         sorted.sort_unstable_by(|left, right| {
-            left.0.1.cmp(&right.0.1).then_with(|| left.0.0.cmp(&right.0.0))
+            left.0
+                .1
+                .cmp(&right.0.1)
+                .then_with(|| left.0.0.cmp(&right.0.0))
         });
         for ((method, path), endpoint) in sorted {
             out.push(method);

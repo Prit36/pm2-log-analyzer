@@ -97,7 +97,9 @@ impl EntryData<'_> {
     /// [`Self::copy_to`], but may return a CRC-32 that the caller has to compare.
     pub fn copy_unchecked(self, writer: &mut dyn Write) -> Result<(u64, Option<u32>), String> {
         match self {
-            Self::Rar(entry) => entry.copy_unchecked(writer).map_err(|error| error.to_string()),
+            Self::Rar(entry) => entry
+                .copy_unchecked(writer)
+                .map_err(|error| error.to_string()),
             data => Ok((data.copy_to(writer)?, None)),
         }
     }
@@ -170,19 +172,29 @@ pub fn for_each_entry(
     source: ArchiveSource,
     mut consume: impl FnMut(&str, Cow<'_, [u8]>),
 ) -> Result<(), String> {
-    for_each_stream(name, source, pool_core::threads(), |EntryInfo { name: entry_name, size, .. }, data| {
-        if let EntryData::Borrowed(bytes) = data {
-            consume(entry_name, Cow::Borrowed(bytes));
-            return Ok(());
-        }
-        let mut output = entry_buffer(size.unwrap_or(0))?;
-        let written = data.copy_to(&mut output)?;
-        if size.is_some_and(|expected| expected != written) {
-            return Err(format!("Incomplete archive entry: {entry_name}"));
-        }
-        consume(entry_name, Cow::Owned(output));
-        Ok(())
-    })
+    for_each_stream(
+        name,
+        source,
+        pool_core::threads(),
+        |EntryInfo {
+             name: entry_name,
+             size,
+             ..
+         },
+         data| {
+            if let EntryData::Borrowed(bytes) = data {
+                consume(entry_name, Cow::Borrowed(bytes));
+                return Ok(());
+            }
+            let mut output = entry_buffer(size.unwrap_or(0))?;
+            let written = data.copy_to(&mut output)?;
+            if size.is_some_and(|expected| expected != written) {
+                return Err(format!("Incomplete archive entry: {entry_name}"));
+            }
+            consume(entry_name, Cow::Owned(output));
+            Ok(())
+        },
+    )
 }
 
 fn entry_buffer(size: u64) -> Result<Vec<u8>, String> {
@@ -220,7 +232,11 @@ fn visit_7z(
                 .map_or_else(|| folder.decode(packed), Ok)
             },
             |_, file, reader| {
-                let info = EntryInfo { name: &file.name, size: Some(file.size), crc32: file.crc };
+                let info = EntryInfo {
+                    name: &file.name,
+                    size: Some(file.size),
+                    crc32: file.crc,
+                };
                 consume(info, EntryData::Reader(reader)).map_err(io::Error::other)
             },
         )
@@ -239,8 +255,15 @@ fn visit_tar_slice(
     .map_err(|error| error.to_string())?;
     for (entry, start) in entries {
         if entry.is_file && usable_entry(&entry.name, entry.size) {
-            let info = EntryInfo { name: &entry.name, size: Some(entry.size), crc32: None };
-            consume(info, EntryData::Borrowed(&data[start as usize..][..entry.size as usize]))?;
+            let info = EntryInfo {
+                name: &entry.name,
+                size: Some(entry.size),
+                crc32: None,
+            };
+            consume(
+                info,
+                EntryData::Borrowed(&data[start as usize..][..entry.size as usize]),
+            )?;
         }
     }
     Ok(())
@@ -253,7 +276,11 @@ fn visit_tar(
     let mut archive = Tar::new(reader);
     while let Some(entry) = archive.next_entry().map_err(|error| error.to_string())? {
         if entry.is_file && usable_entry(&entry.name, entry.size) {
-            let info = EntryInfo { name: &entry.name, size: Some(entry.size), crc32: None };
+            let info = EntryInfo {
+                name: &entry.name,
+                size: Some(entry.size),
+                crc32: None,
+            };
             consume(info, EntryData::Reader(&mut archive))?;
         }
     }
@@ -304,8 +331,11 @@ fn visit_rar(
             entry.skip().map_err(|error| error.to_string())?;
             continue;
         }
-        let entry_info =
-            EntryInfo { name: &info.name, size: info.unpacked_size, crc32: info.crc32 };
+        let entry_info = EntryInfo {
+            name: &info.name,
+            size: info.unpacked_size,
+            crc32: info.crc32,
+        };
         consume(index, entry_info, EntryData::Rar(entry))?;
     }
     Ok(())

@@ -89,7 +89,10 @@ impl PayloadServer {
                 break;
             }
             filled += read;
-            if request[..filled].windows(4).any(|window| window == b"\r\n\r\n") {
+            if request[..filled]
+                .windows(4)
+                .any(|window| window == b"\r\n\r\n")
+            {
                 break;
             }
         }

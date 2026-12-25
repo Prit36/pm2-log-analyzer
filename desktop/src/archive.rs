@@ -27,8 +27,8 @@ impl ZipEntryMeta {
 pub fn parse_zip_entries(zip_bytes: &[u8]) -> Result<Vec<ZipEntryMeta>, String> {
     let eocd_offset = find_eocd(zip_bytes)?;
     let eocd = &zip_bytes[eocd_offset..];
-    let (total_entries, cd_size, cd_offset) =
-        zip64_directory(zip_bytes, eocd_offset).unwrap_or_else(|| {
+    let (total_entries, cd_size, cd_offset) = zip64_directory(zip_bytes, eocd_offset)
+        .unwrap_or_else(|| {
             (
                 little_endian_u16(eocd, 10) as usize,
                 little_endian_u32(eocd, 12) as usize,
@@ -78,7 +78,11 @@ fn zip64_directory(zip_bytes: &[u8], eocd_offset: usize) -> Option<(usize, usize
     }
     let record = zip_bytes.get(little_endian_u64(locator, 8)..)?.get(..56)?;
     record.starts_with(b"PK\x06\x06").then(|| {
-        (little_endian_u64(record, 32), little_endian_u64(record, 40), little_endian_u64(record, 48))
+        (
+            little_endian_u64(record, 32),
+            little_endian_u64(record, 40),
+            little_endian_u64(record, 48),
+        )
     })
 }
 
@@ -91,7 +95,9 @@ fn read_zip64_extra(mut extra: &[u8], values: [&mut usize; 3]) {
             return;
         };
         if little_endian_u16(extra, 0) == 1 {
-            let large = values.into_iter().filter(|value| **value == u32::MAX as usize);
+            let large = values
+                .into_iter()
+                .filter(|value| **value == u32::MAX as usize);
             for (value, bytes) in large.zip(field.chunks_exact(8)) {
                 *value = little_endian_u64(bytes, 0);
             }
@@ -133,7 +139,11 @@ fn parse_central_entry(zip_bytes: &[u8], cursor: usize) -> Option<CentralEntry> 
     if let Some(extra) = zip_bytes.get(name_end..name_end + extra_len) {
         read_zip64_extra(
             extra,
-            [&mut uncompressed_size, &mut compressed_size, &mut local_header_offset],
+            [
+                &mut uncompressed_size,
+                &mut compressed_size,
+                &mut local_header_offset,
+            ],
         );
     }
     let meta = local_header_data_start(zip_bytes, local_header_offset, compressed_size).map(
@@ -183,7 +193,6 @@ fn little_endian_u32(bytes: &[u8], offset: usize) -> u32 {
         bytes[offset + 3],
     ])
 }
-
 
 /// A little-endian `u64` at `offset`.
 fn little_endian_u64(bytes: &[u8], offset: usize) -> usize {
@@ -263,7 +272,10 @@ pub fn gzip_trailer(gz_bytes: &[u8]) -> Option<(u32, u64)> {
         return None;
     }
     let trailer = &gz_bytes[gz_bytes.len() - 8..];
-    Some((little_endian_u32(trailer, 0), u64::from(little_endian_u32(trailer, 4))))
+    Some((
+        little_endian_u32(trailer, 0),
+        u64::from(little_endian_u32(trailer, 4)),
+    ))
 }
 
 /// Whether another GZIP member header follows the first one. Compressed data matches
@@ -281,7 +293,9 @@ fn has_later_member(gz_bytes: &[u8]) -> bool {
             let Some(at) = needle.find(bytes) else { break };
             // Flags, then 4 bytes of time, extra flags and the operating system.
             let is_header = bytes[at..].get(3..10).is_some_and(|header| {
-                header[0] < 0x20 && matches!(header[5], 0 | 2 | 4) && matches!(header[6], 0..=13 | 255)
+                header[0] < 0x20
+                    && matches!(header[5], 0 | 2 | 4)
+                    && matches!(header[6], 0..=13 | 255)
             });
             found.fetch_or(is_header, Relaxed);
             bytes = &bytes[at + 1..];
@@ -301,7 +315,9 @@ pub fn decompress_gzip(gz_bytes: &[u8], output: &mut Vec<u8>) -> Result<(), Stri
     const MAX_OUTPUT: u64 = 2 * 1024 * 1024 * 1024;
 
     // A single member decodes to exactly the trailer's size.
-    if let Some((crc, size)) = gzip_trailer(gz_bytes).filter(|&(_, size)| size > 0 && size < MAX_OUTPUT) {
+    if let Some((crc, size)) =
+        gzip_trailer(gz_bytes).filter(|&(_, size)| size > 0 && size < MAX_OUTPUT)
+    {
         let decoded = gzip_deflate_body(gz_bytes)
             .and_then(|body| crate::par_inflate::inflate_verified(body, size as usize, crc));
         if let Some(decoded) = decoded {

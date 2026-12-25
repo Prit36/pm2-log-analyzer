@@ -1,17 +1,17 @@
 mod allocator;
 mod archive;
+mod archive_stream;
 mod blocks;
 mod chunk_logs;
-mod cron;
 mod classifier;
 mod content;
+mod cron;
 mod extended_archive;
-mod archive_stream;
 mod file_map;
 mod finalize;
-mod payload;
-mod par_inflate;
 mod nginx;
+mod par_inflate;
+mod payload;
 mod raw_log;
 mod shell;
 mod win32;
@@ -63,7 +63,12 @@ pub struct Pm2ParseOptions {
 }
 
 from_json!(Pm2ParseOptions {
-    normalize_mode, status_family, min_ms, date_filter, cron_query, cron_min_ms,
+    normalize_mode,
+    status_family,
+    min_ms,
+    date_filter,
+    cron_query,
+    cron_min_ms,
     cron_show_failed_only,
 });
 
@@ -139,7 +144,15 @@ pub struct MongoFilterOptions {
 }
 
 from_json!(MongoFilterOptions {
-    operation, issue, min_duration_ms, collection, search, user, client, date, order,
+    operation,
+    issue,
+    min_duration_ms,
+    collection,
+    search,
+    user,
+    client,
+    date,
+    order,
 });
 
 /// Which page of a user's activity to list.
@@ -152,7 +165,13 @@ struct MongoLogQuery {
     limit: u32,
 }
 
-from_json!(MongoLogQuery { name, kind, oldest_first, offset, limit });
+from_json!(MongoLogQuery {
+    name,
+    kind,
+    oldest_first,
+    offset,
+    limit
+});
 
 #[derive(Clone, Debug)]
 pub struct MongoParseResult {
@@ -379,7 +398,13 @@ impl<'a> SharedProgress<'a> {
         if percent(done) == percent(before) {
             return;
         }
-        emit_progress(self.app, "parsing", done as usize, self.total as usize, percent(done));
+        emit_progress(
+            self.app,
+            "parsing",
+            done as usize,
+            self.total as usize,
+            percent(done),
+        );
     }
 }
 
@@ -392,14 +417,20 @@ fn file_name_of(path: &str) -> String {
 }
 
 fn unread_error(unread: &[String]) -> String {
-    format!("Could not read {} (damaged, encrypted or unsupported)", unread.join(", "))
+    format!(
+        "Could not read {} (damaged, encrypted or unsupported)",
+        unread.join(", ")
+    )
 }
 
 fn zip_logs(entries: Vec<archive::ZipEntryMeta>) -> impl Iterator<Item = ZipLog> {
-    entries.into_iter().filter(is_extractable_entry).map(|entry| {
-        let content = LogContent::known(entry.crc32, entry.uncompressed_size as u64);
-        (entry, content)
-    })
+    entries
+        .into_iter()
+        .filter(is_extractable_entry)
+        .map(|entry| {
+            let content = LogContent::known(entry.crc32, entry.uncompressed_size as u64);
+            (entry, content)
+        })
 }
 
 /// One top-level file with the identity of its bytes (of its log, for a GZIP).
@@ -435,7 +466,9 @@ fn plan_sources(
                 });
                 zip = Some(
                     zip_logs(entries)
-                        .filter(|(entry, _)| !broken.contains(&format!("{}/{}", file.path, entry.name)))
+                        .filter(|(entry, _)| {
+                            !broken.contains(&format!("{}/{}", file.path, entry.name))
+                        })
                         .collect(),
                 );
             } else if let Some((crc32, size)) = archive::gzip_trailer(data) {
@@ -481,7 +514,9 @@ fn expand_log_sources(
     let progress_count = AtomicUsize::new(0);
 
     let items = pool_core::map(file_paths, |path| {
-        let items = open_candidate(&path).map(expand_candidate).unwrap_or_default();
+        let items = open_candidate(&path)
+            .map(expand_candidate)
+            .unwrap_or_default();
         let done = progress_count.fetch_add(1, Ordering::Relaxed) + 1;
         report_read_progress(app_handle, done, total_paths);
         items
@@ -649,7 +684,12 @@ fn expand_extended_archive(
     let mut items = Vec::new();
     if let Err(error) = extended_archive::for_each_entry(name, source, |entry_name, content| {
         let entry_path = format!("{path}/{entry_name}");
-        items.extend(expand_archive_bytes(entry_name, &entry_path, content, depth + 1));
+        items.extend(expand_archive_bytes(
+            entry_name,
+            &entry_path,
+            content,
+            depth + 1,
+        ));
     }) {
         eprintln!("Failed to read archive '{path}': {error}");
         return Vec::new();
@@ -669,14 +709,20 @@ fn expand_zip_bytes(data: &[u8], archive_path: &str, depth: usize) -> Vec<LogSou
     let mut valid_entries: Vec<_> = entries.into_iter().filter(is_extractable_entry).collect();
     valid_entries.sort_by_key(|entry| std::cmp::Reverse(entry.compressed_size));
 
-    let items =
-        pool_core::map(valid_entries, |entry| extract_zip_item(data, archive_path, entry, depth + 1));
+    let items = pool_core::map(valid_entries, |entry| {
+        extract_zip_item(data, archive_path, entry, depth + 1)
+    });
     items.into_iter().flatten().collect()
 }
 
 /// A ZIP directory row worth decompressing.
 fn is_extractable_entry(entry: &archive::ZipEntryMeta) -> bool {
-    let clean = entry.name.rsplit('/').next().unwrap_or(&entry.name).to_ascii_lowercase();
+    let clean = entry
+        .name
+        .rsplit('/')
+        .next()
+        .unwrap_or(&entry.name)
+        .to_ascii_lowercase();
     !clean.starts_with('.')
         && !clean.starts_with("__macosx")
         && !entry.name.ends_with('/')
@@ -713,9 +759,10 @@ pub fn parse_pm2_files_internal(
         let path = &paths[0];
         let file_path = Path::new(path);
         if file_path.is_file() {
-            let file = File::open(file_path).map_err(|e| format!("Failed to open '{path}': {e}"))?;
-            let mmap = FileMap::new(&file)
-                .map_err(|e| format!("Failed to memory-map '{path}': {e}"))?;
+            let file =
+                File::open(file_path).map_err(|e| format!("Failed to open '{path}': {e}"))?;
+            let mmap =
+                FileMap::new(&file).map_err(|e| format!("Failed to memory-map '{path}': {e}"))?;
             if !is_compressed_or_archive(path, &mmap) {
                 return parse_pm2_raw(RawLog::new(mmap, path), options, app_handle);
             }
@@ -745,8 +792,12 @@ fn parse_pm2_raw(
     let total_bytes = log.bytes().len();
     let progress = SharedProgress::new(app_handle, total_bytes as u64);
     let shard_options = Pm2ShardOptions::new(options);
-    let (mut shards, partials) =
-        parse_pm2_logs(&[log.bytes()], &shard_options, &progress, pool_core::threads());
+    let (mut shards, partials) = parse_pm2_logs(
+        &[log.bytes()],
+        &shard_options,
+        &progress,
+        pool_core::threads(),
+    );
     drop(log);
     emit_progress(app_handle, "complete", total_bytes, total_bytes, 100);
 
@@ -805,7 +856,13 @@ impl Pm2ShardOptions {
     }
 
     fn reaggregate(&self, engine: &mut pm2_core::Pm2Engine) -> pm2_core::DecodedPartial {
-        engine.reaggregate_decoded(self.mode, self.status, self.min_ms, self.date_filter.as_bytes(), true)
+        engine.reaggregate_decoded(
+            self.mode,
+            self.status,
+            self.min_ms,
+            self.date_filter.as_bytes(),
+            true,
+        )
     }
 }
 
@@ -824,7 +881,11 @@ fn pm2_result(shards: &[pm2_core::Pm2Engine], json: String, elapsed_ms: u64) -> 
 }
 
 /// The payload every Mongo parse result carries.
-fn mongo_result(engine: &mongo_core::MongoEngine, json: String, elapsed_ms: u64) -> MongoParseResult {
+fn mongo_result(
+    engine: &mongo_core::MongoEngine,
+    json: String,
+    elapsed_ms: u64,
+) -> MongoParseResult {
     MongoParseResult {
         payload: publish_payload(json),
         parse_wall_ms: elapsed_ms,
@@ -898,7 +959,9 @@ fn parse_mongo_logs(
             let plan = (0..log.len())
                 .step_by(MONGO_SHARD_BYTES)
                 .map(|start| (start, (start + MONGO_SHARD_BYTES).min(log.len())));
-            log.line_ranges(plan).into_iter().map(move |range| (log, range))
+            log.line_ranges(plan)
+                .into_iter()
+                .map(move |range| (log, range))
         })
         .collect();
     let records = (shards.len() > 1).then(Arc::<mongo_core::Records>::default);
@@ -958,7 +1021,10 @@ fn parse_pm2_items(
     let t_fin = Instant::now();
     let json = finalize::finalize_pm2_with_partials(&mut shards, options, partials)?;
     let fin_ms = t_fin.elapsed().as_millis();
-    eprintln!("[pm2-timing] shards ({}): {shards_ms}ms, finalize: {fin_ms}ms", shards.len());
+    eprintln!(
+        "[pm2-timing] shards ({}): {shards_ms}ms, finalize: {fin_ms}ms",
+        shards.len()
+    );
     let result = pm2_result(&shards, json, started.elapsed().as_millis() as u64);
     Ok((shards, result))
 }
@@ -977,9 +1043,10 @@ pub fn parse_mongo_files_internal(
         let path = &paths[0];
         let file_path = Path::new(path);
         if file_path.is_file() {
-            let file = File::open(file_path).map_err(|e| format!("Failed to open '{path}': {e}"))?;
-            let mmap = FileMap::new(&file)
-                .map_err(|e| format!("Failed to memory-map '{path}': {e}"))?;
+            let file =
+                File::open(file_path).map_err(|e| format!("Failed to open '{path}': {e}"))?;
+            let mmap =
+                FileMap::new(&file).map_err(|e| format!("Failed to memory-map '{path}': {e}"))?;
             if !is_compressed_or_archive(path, &mmap) {
                 return parse_mongo_raw(RawLog::new(mmap, path), options, app_handle, None);
             }
@@ -1039,8 +1106,12 @@ fn ingest_single_zip(
     loaded: &[LoadedContent],
 ) -> Result<Option<NativeIngestResult>, String> {
     let claims = ContentClaims::new(loaded);
-    let Some(ZipEntryGroups { pm2, mongo, nginx, unread }) =
-        classify_zip_entries(mmap, archive::parse_zip_entries(mmap)?, &claims)
+    let Some(ZipEntryGroups {
+        pm2,
+        mongo,
+        nginx,
+        unread,
+    }) = classify_zip_entries(mmap, archive::parse_zip_entries(mmap)?, &claims)
     else {
         return Ok(None);
     };
@@ -1052,7 +1123,8 @@ fn ingest_single_zip(
             }
             return Err("No valid log files found in ZIP archive".into());
         }
-        return report_loaded(state, &shown, pm2_options, mongo_options, nginx_context, t0).map(Some);
+        return report_loaded(state, &shown, pm2_options, mongo_options, nginx_context, t0)
+            .map(Some);
     }
 
     let progress_bytes = [&pm2, &mongo, &nginx]
@@ -1064,31 +1136,36 @@ fn ingest_single_zip(
     progress.nginx = Some(nginx_context);
     progress.unread = Mutex::new(unread);
 
-    let ((pm2_outcome, mongo_outcome), nginx_outcome) = pool_core::join(|| pool_core::join(
+    let ((pm2_outcome, mongo_outcome), nginx_outcome) = pool_core::join(
         || {
-            ingest_zip_pm2(mmap, zip_path, pm2, pm2_options, &progress)
-        },
-        || {
-            ingest_zip_mongo(
-                mmap,
-                zip_path,
-                mongo,
-                mongo_options,
-                upload_mode,
-                &progress,
-                state,
+            pool_core::join(
+                || ingest_zip_pm2(mmap, zip_path, pm2, pm2_options, &progress),
+                || {
+                    ingest_zip_mongo(
+                        mmap,
+                        zip_path,
+                        mongo,
+                        mongo_options,
+                        upload_mode,
+                        &progress,
+                        state,
+                    )
+                },
             )
         },
-    ), || {
-        if !nginx.is_empty() && !nginx_context.prepare() {
-            return Err("Nginx import cancelled".to_string());
-        }
-        let options = Pm2ShardOptions::new(pm2_options);
-        let logs = pool_core::map(nginx, |log| {
-            parse_zip_log(mmap, zip_path, log, LogCategory::Nginx, &options, &progress)
-        });
-        logs.into_iter().collect::<Result<Vec<_>, _>>().map(join_logs)
-    });
+        || {
+            if !nginx.is_empty() && !nginx_context.prepare() {
+                return Err("Nginx import cancelled".to_string());
+            }
+            let options = Pm2ShardOptions::new(pm2_options);
+            let logs = pool_core::map(nginx, |log| {
+                parse_zip_log(mmap, zip_path, log, LogCategory::Nginx, &options, &progress)
+            });
+            logs.into_iter()
+                .collect::<Result<Vec<_>, _>>()
+                .map(join_logs)
+        },
+    );
 
     let (nginx_shards, mut nginx_files, nginx_logs) = nginx_outcome?;
     let nginx_result = nginx_context.finish(nginx_shards.nginx, nginx_logs, t0)?;
@@ -1128,8 +1205,20 @@ fn finish_zip_ingest(
         Some(mut outcome) => {
             total_bytes += sum_file_sizes(&outcome.files);
             files.append(&mut outcome.files);
-            let ZipPm2Outcome { shards, result, logs, .. } = outcome;
-            Some(store_pm2_shards(state, shards, logs, result, pm2_options, upload_mode)?)
+            let ZipPm2Outcome {
+                shards,
+                result,
+                logs,
+                ..
+            } = outcome;
+            Some(store_pm2_shards(
+                state,
+                shards,
+                logs,
+                result,
+                pm2_options,
+                upload_mode,
+            )?)
         }
         None => None,
     };
@@ -1221,7 +1310,13 @@ fn parse_zip_log(
         Some(shards) => shards,
         None => {
             let data = archive::extract_zip_entry(mmap, &entry)?;
-            parse_log(data[..].into(), category, options, progress, pool_core::threads())
+            parse_log(
+                data[..].into(),
+                category,
+                options,
+                progress,
+                pool_core::threads(),
+            )
         }
     };
     let file = NativeFileInfo {
@@ -1230,7 +1325,11 @@ fn parse_zip_log(
         size: entry.uncompressed_size as u64,
         category: category_label(category).to_string(),
     };
-    Ok(ParsedLog { file, content, shards })
+    Ok(ParsedLog {
+        file,
+        content,
+        shards,
+    })
 }
 
 /// Parse a large deflated ZIP entry while it decompresses; `None` when that does not work.
@@ -1245,7 +1344,14 @@ fn parse_deflated_entry(
         return None;
     }
     let data = &zip_bytes[entry.data_start..entry.data_start + entry.compressed_size];
-    chunk_logs::parse_deflated(data, entry.uncompressed_size, entry.crc32, category, options, progress)
+    chunk_logs::parse_deflated(
+        data,
+        entry.uncompressed_size,
+        entry.crc32,
+        category,
+        options,
+        progress,
+    )
 }
 
 /// Parse one category's entries in parallel, noting the ones that cannot be read.
@@ -1304,12 +1410,22 @@ fn ingest_zip_pm2(
 ) -> Result<Option<ZipPm2Outcome>, String> {
     let started = Instant::now();
     let shard_options = Pm2ShardOptions::new(options);
-    let (parsed, files, logs) =
-        parse_zip_logs(mmap, zip_path, entries, LogCategory::Pm2, &shard_options, progress);
+    let (parsed, files, logs) = parse_zip_logs(
+        mmap,
+        zip_path,
+        entries,
+        LogCategory::Pm2,
+        &shard_options,
+        progress,
+    );
     if files.is_empty() {
         return Ok(None);
     }
-    let LogShards { pm2: mut shards, pm2_partials, .. } = parsed;
+    let LogShards {
+        pm2: mut shards,
+        pm2_partials,
+        ..
+    } = parsed;
     let json = finalize::finalize_pm2_with_partials(&mut shards, options, pm2_partials)?;
     let result = pm2_result(&shards, json, started.elapsed().as_millis() as u64);
     Ok(Some(ZipPm2Outcome {
@@ -1336,8 +1452,14 @@ fn ingest_zip_mongo(
 ) -> Result<Option<ZipMongoOutcome>, String> {
     let started = Instant::now();
     let shard_options = Pm2ShardOptions::new(&Pm2ParseOptions::default());
-    let (parsed, files, mut logs) =
-        parse_zip_logs(mmap, zip_path, entries, LogCategory::Mongo, &shard_options, progress);
+    let (parsed, files, mut logs) = parse_zip_logs(
+        mmap,
+        zip_path,
+        entries,
+        LogCategory::Mongo,
+        &shard_options,
+        progress,
+    );
     if files.is_empty() {
         return Ok(None);
     }
@@ -1347,7 +1469,10 @@ fn ingest_zip_mongo(
     let result = mongo_result(&engine, json, started.elapsed().as_millis() as u64);
     logs.extend(existing.logs);
     Ok(Some(ZipMongoOutcome {
-        loaded: Loaded { engine: Some(engine), logs },
+        loaded: Loaded {
+            engine: Some(engine),
+            logs,
+        },
         result,
         files,
     }))
@@ -1442,7 +1567,12 @@ fn pipeline_log(
     cpus: usize,
 ) -> IngestPipelineOutcome {
     let mut outcome = IngestPipelineOutcome::default();
-    if log.len() == 0 || !matches!(category, LogCategory::Pm2 | LogCategory::Mongo | LogCategory::Nginx) {
+    if log.len() == 0
+        || !matches!(
+            category,
+            LogCategory::Pm2 | LogCategory::Mongo | LogCategory::Nginx
+        )
+    {
         return outcome;
     }
     outcome.logs.push(ParsedLog {
@@ -1515,7 +1645,9 @@ fn pipeline_archive_bytes(
             _ => content.clone(),
         };
         let clean_name = name.strip_suffix(".gz").unwrap_or(name);
-        if let Some(outcome) = pipeline_gzip_chunks(clean_name, path, &data, content, shard_options, progress) {
+        if let Some(outcome) =
+            pipeline_gzip_chunks(clean_name, path, &data, content, shard_options, progress)
+        {
             return outcome;
         }
         // A member nested in an archive streams into bounded chunk parsers, like large
@@ -1525,7 +1657,14 @@ fn pipeline_archive_bytes(
             depth > 0 && (STREAM_ENTRY_MIN_BYTES as u64..2 << 30).contains(&size)
         }) {
             let streamed = archive_stream::pipeline_gzip_entry(
-                clean_name, path, &data, content.clone(), depth, shard_options, progress, cpus,
+                clean_name,
+                path,
+                &data,
+                content.clone(),
+                depth,
+                shard_options,
+                progress,
+                cpus,
             );
             // A stream that does not match its trailer fails there and is decoded whole below.
             if !streamed.logs.is_empty() || streamed.archive_errors.is_empty() {
@@ -1536,20 +1675,44 @@ fn pipeline_archive_bytes(
         if let Err(error) = archive::decompress_gzip(&data, &mut output) {
             eprintln!("Failed to decompress GZIP '{path}': {error}");
             return IngestPipelineOutcome {
-                archive_errors: vec![(path.into(), format!("Failed to decompress GZIP '{path}': {error}"))],
+                archive_errors: vec![(
+                    path.into(),
+                    format!("Failed to decompress GZIP '{path}': {error}"),
+                )],
                 ..IngestPipelineOutcome::default()
             };
         }
-        return pipeline_archive_bytes(clean_name, path, Cow::Owned(output), content, depth + 1, shard_options, progress, cpus);
+        return pipeline_archive_bytes(
+            clean_name,
+            path,
+            Cow::Owned(output),
+            content,
+            depth + 1,
+            shard_options,
+            progress,
+            cpus,
+        );
     }
 
     let category = classifier::classify_file_or_entry(name, &data);
-    if matches!(category, LogCategory::Skip | LogCategory::Zip | LogCategory::Gzip | LogCategory::Archive) {
+    if matches!(
+        category,
+        LogCategory::Skip | LogCategory::Zip | LogCategory::Gzip | LogCategory::Archive
+    ) {
         return IngestPipelineOutcome::default();
     }
 
     let clean = name.rsplit('/').next().unwrap_or(name);
-    pipeline_log(clean, path, data[..].into(), content, category, shard_options, progress, cpus)
+    pipeline_log(
+        clean,
+        path,
+        data[..].into(),
+        content,
+        category,
+        shard_options,
+        progress,
+        cpus,
+    )
 }
 
 /// Parse a large GZIP file with one log while it decompresses; `None` when that does not work.
@@ -1562,9 +1725,11 @@ fn pipeline_gzip_chunks(
     progress: &SharedProgress<'_>,
 ) -> Option<IngestPipelineOutcome> {
     let (crc32, size) = archive::gzip_trailer(gz_bytes)?;
-    let body = archive::gzip_deflate_body(gz_bytes).filter(|body| par_inflate::is_large(body.len()))?;
+    let body =
+        archive::gzip_deflate_body(gz_bytes).filter(|body| par_inflate::is_large(body.len()))?;
     let category = classifier::classify_file_or_entry(name, &archive::deflate_head(body));
-    let shards = chunk_logs::parse_deflated(body, size as usize, crc32, category, options, progress)?;
+    let shards =
+        chunk_logs::parse_deflated(body, size as usize, crc32, category, options, progress)?;
     let file = NativeFileInfo {
         name: file_name_of(name),
         path: path.to_string(),
@@ -1572,7 +1737,11 @@ fn pipeline_gzip_chunks(
         category: category_label(category).to_string(),
     };
     Some(IngestPipelineOutcome {
-        logs: vec![ParsedLog { file, content: content.clone(), shards }],
+        logs: vec![ParsedLog {
+            file,
+            content: content.clone(),
+            shards,
+        }],
         ..IngestPipelineOutcome::default()
     })
 }
@@ -1595,7 +1764,10 @@ fn pipeline_extended_archive(
         eprintln!("Skipping archive nested deeper than {MAX_ARCHIVE_DEPTH}: '{path}'");
         return IngestPipelineOutcome::default();
     }
-    let file = content.stamp().filter(|_| depth == 0).map(|stamp| ArchiveFile::new(name, stamp.clone()));
+    let file = content
+        .stamp()
+        .filter(|_| depth == 0)
+        .map(|stamp| ArchiveFile::new(name, stamp.clone()));
     // Plain TAR entries are already borrowed directly from the mmap. Compressed
     // and solid formats instead overlap their decoder with bounded chunk parsing.
     let data = source.as_ref();
@@ -1605,28 +1777,49 @@ fn pipeline_extended_archive(
         || data.starts_with(b"BZh")
         || data.starts_with(b"\xfd7zXZ\0")
     {
-        return archive_stream::pipeline(name, path, source, file.as_ref(), depth, shard_options, progress, cpus);
+        return archive_stream::pipeline(
+            name,
+            path,
+            source,
+            file.as_ref(),
+            depth,
+            shard_options,
+            progress,
+            cpus,
+        );
     }
     let mut outcome = IngestPipelineOutcome::default();
-    if let Err(error) = extended_archive::for_each_stream_nested_first(name, source, 1, |order, entry, data| {
-        let extended_archive::EntryData::Borrowed(bytes) = data else {
-            return Err("Unsupported archive".into());
-        };
-        let content = progress.entry_content(file.as_ref(), order, &entry);
-        if content.needs_checksum() {
-            content.set_crc32(simd_core::crc32(bytes, 0));
-        }
-        if progress.claim(&content) {
-            let entry_path = format!("{path}/{}", entry.name);
-            outcome.merge(pipeline_archive_bytes(
-                entry.name, &entry_path, Cow::Borrowed(bytes), &content, depth + 1, shard_options, progress, cpus,
-            ));
-        }
-        Ok(())
-    }) {
+    if let Err(error) =
+        extended_archive::for_each_stream_nested_first(name, source, 1, |order, entry, data| {
+            let extended_archive::EntryData::Borrowed(bytes) = data else {
+                return Err("Unsupported archive".into());
+            };
+            let content = progress.entry_content(file.as_ref(), order, &entry);
+            if content.needs_checksum() {
+                content.set_crc32(simd_core::crc32(bytes, 0));
+            }
+            if progress.claim(&content) {
+                let entry_path = format!("{path}/{}", entry.name);
+                outcome.merge(pipeline_archive_bytes(
+                    entry.name,
+                    &entry_path,
+                    Cow::Borrowed(bytes),
+                    &content,
+                    depth + 1,
+                    shard_options,
+                    progress,
+                    cpus,
+                ));
+            }
+            Ok(())
+        })
+    {
         eprintln!("Failed to read archive '{path}': {error}");
         return IngestPipelineOutcome {
-            archive_errors: vec![(path.into(), format!("Failed to read archive '{path}': {error}"))],
+            archive_errors: vec![(
+                path.into(),
+                format!("Failed to read archive '{path}': {error}"),
+            )],
             ..IngestPipelineOutcome::default()
         };
     }
@@ -1653,10 +1846,19 @@ fn pipeline_zip_bytes(
     };
     let logs = zip_logs(entries)
         .filter(|(entry, content)| {
-            !progress.is_broken(&format!("{archive_path}/{}", entry.name)) && progress.claim(content)
+            !progress.is_broken(&format!("{archive_path}/{}", entry.name))
+                && progress.claim(content)
         })
         .collect();
-    pipeline_zip_logs(zip_bytes, logs, archive_path, depth, shard_options, progress, cpus)
+    pipeline_zip_logs(
+        zip_bytes,
+        logs,
+        archive_path,
+        depth,
+        shard_options,
+        progress,
+        cpus,
+    )
 }
 
 /// Parse the claimed entries of one ZIP.
@@ -1672,41 +1874,67 @@ fn pipeline_zip_logs(
     logs.sort_by_key(|(entry, _)| std::cmp::Reverse(entry.compressed_size));
 
     let outcomes = pool_core::map(logs, |(entry, content)| {
-            let name = entry.name.rsplit('/').next().unwrap_or(&entry.name);
-            let path = format!("{archive_path}/{}", entry.name);
-            let chunks = par_inflate::is_large(entry.compressed_size).then(|| {
-                let head = archive::zip_entry_head(zip_bytes, &entry);
-                let category = classifier::classify_file_or_entry(&entry.name, &head);
-                let shards = parse_deflated_entry(zip_bytes, &entry, category, shard_options, progress)?;
-                Some((category, shards))
-            });
-            if let Some((category, shards)) = chunks.flatten() {
-                let file = NativeFileInfo {
-                    name: name.to_string(),
-                    path,
-                    size: entry.uncompressed_size as u64,
-                    category: category_label(category).to_string(),
-                };
-                return IngestPipelineOutcome {
-                    logs: vec![ParsedLog { file, content, shards }],
-                    ..IngestPipelineOutcome::default()
-                };
-            }
-            if entry.compression_method == 8 && entry.uncompressed_size >= STREAM_ENTRY_MIN_BYTES {
-                let compressed = &zip_bytes[entry.data_start..entry.data_start + entry.compressed_size];
-                return archive_stream::pipeline_zip_entry(
-                    &path, &entry, content, compressed, depth, shard_options, progress, cpus,
-                );
-            }
-            let data = match archive::extract_zip_entry(zip_bytes, &entry) {
-                Ok(data) => data,
-                Err(error) => return IngestPipelineOutcome {
-                    archive_errors: vec![(path.clone(), format!("Failed to extract ZIP entry '{path}': {error}"))],
-                    ..IngestPipelineOutcome::default()
-                },
-            };
-            pipeline_archive_bytes(name, &path, data, &content, depth + 1, shard_options, progress, cpus)
+        let name = entry.name.rsplit('/').next().unwrap_or(&entry.name);
+        let path = format!("{archive_path}/{}", entry.name);
+        let chunks = par_inflate::is_large(entry.compressed_size).then(|| {
+            let head = archive::zip_entry_head(zip_bytes, &entry);
+            let category = classifier::classify_file_or_entry(&entry.name, &head);
+            let shards =
+                parse_deflated_entry(zip_bytes, &entry, category, shard_options, progress)?;
+            Some((category, shards))
         });
+        if let Some((category, shards)) = chunks.flatten() {
+            let file = NativeFileInfo {
+                name: name.to_string(),
+                path,
+                size: entry.uncompressed_size as u64,
+                category: category_label(category).to_string(),
+            };
+            return IngestPipelineOutcome {
+                logs: vec![ParsedLog {
+                    file,
+                    content,
+                    shards,
+                }],
+                ..IngestPipelineOutcome::default()
+            };
+        }
+        if entry.compression_method == 8 && entry.uncompressed_size >= STREAM_ENTRY_MIN_BYTES {
+            let compressed = &zip_bytes[entry.data_start..entry.data_start + entry.compressed_size];
+            return archive_stream::pipeline_zip_entry(
+                &path,
+                &entry,
+                content,
+                compressed,
+                depth,
+                shard_options,
+                progress,
+                cpus,
+            );
+        }
+        let data = match archive::extract_zip_entry(zip_bytes, &entry) {
+            Ok(data) => data,
+            Err(error) => {
+                return IngestPipelineOutcome {
+                    archive_errors: vec![(
+                        path.clone(),
+                        format!("Failed to extract ZIP entry '{path}': {error}"),
+                    )],
+                    ..IngestPipelineOutcome::default()
+                }
+            }
+        };
+        pipeline_archive_bytes(
+            name,
+            &path,
+            data,
+            &content,
+            depth + 1,
+            shard_options,
+            progress,
+            cpus,
+        )
+    });
 
     let mut merged = IngestPipelineOutcome::default();
     for outcome in outcomes {
@@ -1723,7 +1951,15 @@ fn pipeline_source(
 ) -> IngestPipelineOutcome {
     let PlannedSource { file, content, zip } = source;
     if let Some(logs) = zip {
-        return pipeline_zip_logs(&file.mmap, logs, &file.path, 0, shard_options, progress, cpus);
+        return pipeline_zip_logs(
+            &file.mmap,
+            logs,
+            &file.path,
+            0,
+            shard_options,
+            progress,
+            cpus,
+        );
     }
     match file.category {
         LogCategory::Archive => pipeline_extended_archive(
@@ -1788,11 +2024,15 @@ fn pipeline_paths(
         progress.nginx = Some(nginx_context);
         progress.claims = Some(&claims);
         progress.broken = Some(&broken);
-        progress.archive_count =
-            sources.iter().filter(|source| source.file.category == LogCategory::Archive).count().max(1);
+        progress.archive_count = sources
+            .iter()
+            .filter(|source| source.file.category == LogCategory::Archive)
+            .count()
+            .max(1);
 
-        let outcomes =
-            pool_core::map(sources, |source| pipeline_source(source, shard_options, &progress, cpus));
+        let outcomes = pool_core::map(sources, |source| {
+            pipeline_source(source, shard_options, &progress, cpus)
+        });
         let mut outcome = IngestPipelineOutcome::default();
         for parsed in outcomes {
             outcome.merge(parsed);
@@ -1826,7 +2066,9 @@ fn loaded_logs(state: &AppState, upload_mode: Option<&str>) -> Vec<LoadedContent
         return Vec::new();
     }
     let tag = |category, logs: &[Arc<LogContent>]| -> Vec<LoadedContent> {
-        logs.iter().map(|content| (category, content.clone())).collect()
+        logs.iter()
+            .map(|content| (category, content.clone()))
+            .collect()
     };
     let mut loaded = tag(LogCategory::Pm2, &state.pm2.lock().unwrap().logs);
     loaded.extend(tag(LogCategory::Mongo, &state.mongo.lock().unwrap().logs));
@@ -1847,7 +2089,11 @@ fn report_loaded(
     if shown.contains(&LogCategory::Pm2) {
         let mut loaded = state.pm2.lock().unwrap();
         let json = finalize::finalize_pm2(&mut loaded.engine, pm2_options)?;
-        pm2 = Some(pm2_result(&loaded.engine, json, t0.elapsed().as_millis() as u64));
+        pm2 = Some(pm2_result(
+            &loaded.engine,
+            json,
+            t0.elapsed().as_millis() as u64,
+        ));
     }
     let mut mongo = None;
     if shown.contains(&LogCategory::Mongo) {
@@ -1883,7 +2129,14 @@ pub fn ingest_native_internal(
     state: &AppState,
 ) -> Result<NativeIngestResult, String> {
     let result = ingest(
-        paths, pm2_options, mongo_options, nginx_options, nginx_generation, upload_mode, app_handle, state,
+        paths,
+        pm2_options,
+        mongo_options,
+        nginx_options,
+        nginx_generation,
+        upload_mode,
+        app_handle,
+        state,
     );
     // Nothing needs buffers like those of an import soon.
     std::thread::spawn(allocator::trim);
@@ -1905,7 +2158,12 @@ fn ingest(
     state: &AppState,
 ) -> Result<NativeIngestResult, String> {
     let t0 = Instant::now();
-    let nginx_context = nginx::Ingest::new(nginx_options, state, nginx_generation, upload_mode != Some("append"));
+    let nginx_context = nginx::Ingest::new(
+        nginx_options,
+        state,
+        nginx_generation,
+        upload_mode != Some("append"),
+    );
     let loaded = loaded_logs(state, upload_mode);
     if let Some(result) = ingest_single_file(
         paths,
@@ -1923,12 +2181,23 @@ fn ingest(
 
     let t_pipeline = Instant::now();
     let shard_options = Pm2ShardOptions::new(pm2_options);
-    let (outcome, shown) = pipeline_paths(paths, &loaded, &shard_options, &nginx_context, app_handle)?;
+    let (outcome, shown) =
+        pipeline_paths(paths, &loaded, &shard_options, &nginx_context, app_handle)?;
     let pipeline_ms = t_pipeline.elapsed().as_millis();
 
-    let errors = outcome.archive_errors.iter().map(|(_, error)| error.as_str()).collect::<Vec<_>>().join("\n");
+    let errors = outcome
+        .archive_errors
+        .iter()
+        .map(|(_, error)| error.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     let mut unread = outcome.unread;
-    unread.extend(outcome.archive_errors.iter().map(|(path, _)| file_name_of(path)));
+    unread.extend(
+        outcome
+            .archive_errors
+            .iter()
+            .map(|(path, _)| file_name_of(path)),
+    );
     let mut files = Vec::with_capacity(outcome.logs.len());
     let mut shards = LogShards::default();
     let mut identities = LogIdentities::default();
@@ -1941,7 +2210,12 @@ fn ingest(
         files.push(log.file);
         shards.append(&mut log.shards);
     }
-    let LogShards { pm2: mut pm2_shards, pm2_partials, mongo: mongo_shards, nginx: nginx_shards } = shards;
+    let LogShards {
+        pm2: mut pm2_shards,
+        pm2_partials,
+        mongo: mongo_shards,
+        nginx: nginx_shards,
+    } = shards;
     if !nginx_shards.is_empty() && !errors.is_empty() {
         return Err(errors);
     }
@@ -1951,7 +2225,14 @@ fn ingest(
             return Err(errors);
         }
         if !shown.is_empty() {
-            return report_loaded(state, &shown, pm2_options, mongo_options, &nginx_context, t0);
+            return report_loaded(
+                state,
+                &shown,
+                pm2_options,
+                mongo_options,
+                &nginx_context,
+                t0,
+            );
         }
         if !unread.is_empty() {
             return Err(unread_error(&unread));
@@ -2001,7 +2282,10 @@ fn ingest(
         identities.nginx,
     )?;
     res.unread = unread;
-    eprintln!("[timing] pipeline: {pipeline_ms}ms, finalize: {final_ms}ms, total: {}ms", t0.elapsed().as_millis());
+    eprintln!(
+        "[timing] pipeline: {pipeline_ms}ms, finalize: {final_ms}ms, total: {}ms",
+        t0.elapsed().as_millis()
+    );
     Ok(res)
 }
 
@@ -2046,9 +2330,14 @@ fn finish_native_ingest(
 ) -> Result<NativeIngestResult, String> {
     let nginx = nginx_context.finish(nginx_shards, nginx_logs, t0)?;
     let pm2 = match pm2_outcome {
-        Some((shards, result)) => {
-            Some(store_pm2_shards(state, shards, pm2_logs, result, pm2_options, upload_mode)?)
-        }
+        Some((shards, result)) => Some(store_pm2_shards(
+            state,
+            shards,
+            pm2_logs,
+            result,
+            pm2_options,
+            upload_mode,
+        )?),
         None => None,
     };
     let mongo = match mongo_outcome {
@@ -2092,8 +2381,8 @@ fn ingest_single_file(
     }
     let file =
         File::open(file_path).map_err(|error| format!("Failed to open '{path}': {error}"))?;
-    let mmap = FileMap::new(&file)
-        .map_err(|error| format!("Failed to memory-map '{path}': {error}"))?;
+    let mmap =
+        FileMap::new(&file).map_err(|error| format!("Failed to memory-map '{path}': {error}"))?;
 
     if mmap.len() >= 4 && &mmap[..4] == b"PK\x03\x04" {
         return ingest_single_zip(
@@ -2112,12 +2401,15 @@ fn ingest_single_file(
     if is_compressed_or_archive(path, &mmap) {
         return Ok(None);
     }
-    let metadata = file.metadata().map_err(|error| format!("Failed to read '{path}': {error}"))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("Failed to read '{path}': {error}"))?;
     let content = LogContent::file(FileStamp::new(file_path, &metadata));
     let claims = ContentClaims::new(loaded);
     if !claims.claim(&content) {
         let shown = claims.into_shown();
-        return report_loaded(state, &shown, pm2_options, mongo_options, nginx_context, t0).map(Some);
+        return report_loaded(state, &shown, pm2_options, mongo_options, nginx_context, t0)
+            .map(Some);
     }
     ingest_raw_file(
         path,
@@ -2174,13 +2466,22 @@ fn ingest_raw_file(
         LogCategory::Nginx => {
             let mut progress = SharedProgress::new(app_handle, size);
             progress.nginx = Some(nginx_context);
-            let shards = nginx::parse_log(LogBytes::of_file(&mmap, file_path), &progress, pool_core::threads());
+            let shards = nginx::parse_log(
+                LogBytes::of_file(&mmap, file_path),
+                &progress,
+                pool_core::threads(),
+            );
             let nginx = nginx_context.finish(shards, vec![content], t0)?;
             Ok(Some(NativeIngestResult {
                 pm2: None,
                 mongo: None,
                 nginx,
-                files: vec![NativeFileInfo { name: file_name, path: path.to_string(), size, category: "nginx".into() }],
+                files: vec![NativeFileInfo {
+                    name: file_name,
+                    path: path.to_string(),
+                    size,
+                    category: "nginx".into(),
+                }],
                 unread: Vec::new(),
                 total_bytes: size,
                 parse_wall_ms: t0.elapsed().as_millis() as u64,
@@ -2242,7 +2543,10 @@ fn ingest_single_mongo_file(
     )?;
     let mut logs = existing.logs;
     logs.push(content);
-    *state.mongo.lock().unwrap() = Loaded { engine: Some(engine), logs };
+    *state.mongo.lock().unwrap() = Loaded {
+        engine: Some(engine),
+        logs,
+    };
     Ok(single_file_result(
         "mongo".to_string(),
         file_name,
@@ -2310,7 +2614,6 @@ fn single_file_result(
     }
 }
 
-
 /// Store parsed PM2 shards, merging into the existing set when appending.
 fn store_pm2_shards(
     state: &AppState,
@@ -2322,7 +2625,10 @@ fn store_pm2_shards(
 ) -> Result<Pm2ParseResult, String> {
     let mut loaded = state.pm2.lock().unwrap();
     if upload_mode != Some("append") {
-        *loaded = Loaded { engine: shards, logs };
+        *loaded = Loaded {
+            engine: shards,
+            logs,
+        };
         return Ok(result);
     }
     loaded.engine.extend(shards);
@@ -2345,14 +2651,14 @@ fn parse_pm2_files(
 ) -> Result<Pm2ParseResult, String> {
     let (shards, res) = parse_pm2_files_internal(&paths, &options, Some(&app))?;
     let state = app.state();
-    *state.pm2.lock().unwrap() = Loaded { engine: shards, logs: Vec::new() };
+    *state.pm2.lock().unwrap() = Loaded {
+        engine: shards,
+        logs: Vec::new(),
+    };
     Ok(res)
 }
 
-fn reaggregate_pm2(
-    options: Pm2ParseOptions,
-    app: AppHandle,
-) -> Result<Pm2ReaggResult, String> {
+fn reaggregate_pm2(options: Pm2ParseOptions, app: AppHandle) -> Result<Pm2ReaggResult, String> {
     let t0 = Instant::now();
     let state = app.state();
     let shards = &mut state.pm2.lock().unwrap().engine;
@@ -2404,7 +2710,10 @@ fn parse_mongo_files(
 ) -> Result<MongoParseResult, String> {
     let (engine, res) = parse_mongo_files_internal(&paths, &options, Some(&app))?;
     let state = app.state();
-    *state.mongo.lock().unwrap() = Loaded { engine: Some(engine), logs: Vec::new() };
+    *state.mongo.lock().unwrap() = Loaded {
+        engine: Some(engine),
+        logs: Vec::new(),
+    };
     Ok(res)
 }
 
@@ -2415,7 +2724,10 @@ fn reaggregate_mongo(
     let t0 = Instant::now();
     let state = app.state();
     let lock = state.mongo.lock().unwrap();
-    let engine = lock.engine.as_ref().ok_or("MongoDB engine is not initialized")?;
+    let engine = lock
+        .engine
+        .as_ref()
+        .ok_or("MongoDB engine is not initialized")?;
 
     let json = filtered_mongo_json(engine, &options);
     Ok(MongoReaggResult {
@@ -2432,7 +2744,10 @@ fn mongo_detail(
     app: AppHandle,
 ) -> Result<String, String> {
     let lock = app.state().mongo.lock().unwrap();
-    let engine = lock.engine.as_ref().ok_or("MongoDB engine is not initialized")?;
+    let engine = lock
+        .engine
+        .as_ref()
+        .ok_or("MongoDB engine is not initialized")?;
     Ok(engine.detail(
         &options.operation,
         &options.issue,
@@ -2454,7 +2769,10 @@ fn mongo_user_log(
     app: AppHandle,
 ) -> Result<String, String> {
     let lock = app.state().mongo.lock().unwrap();
-    let engine = lock.engine.as_ref().ok_or("MongoDB engine is not initialized")?;
+    let engine = lock
+        .engine
+        .as_ref()
+        .ok_or("MongoDB engine is not initialized")?;
     Ok(engine.user_log(
         &options.operation,
         &options.issue,
@@ -2475,7 +2793,10 @@ fn mongo_user_log(
 /// The raw log line of a slow query or event, as JSON.
 fn mongo_log_line(kind: String, index: u32, app: AppHandle) -> Result<String, String> {
     let lock = app.state().mongo.lock().unwrap();
-    let engine = lock.engine.as_ref().ok_or("MongoDB engine is not initialized")?;
+    let engine = lock
+        .engine
+        .as_ref()
+        .ok_or("MongoDB engine is not initialized")?;
     Ok(engine.log_line(&kind, index))
 }
 
@@ -2488,7 +2809,10 @@ fn ingest_native_files(
     app: AppHandle,
 ) -> Result<NativeIngestResult, String> {
     let state = app.state();
-    let generation = state.nginx_generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+    let generation = state
+        .nginx_generation
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1);
     ingest_native_internal(
         &paths,
         &pm2_options,

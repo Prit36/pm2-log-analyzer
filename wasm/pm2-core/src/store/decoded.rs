@@ -1,6 +1,6 @@
 //! Decoded PM2 partials: Rust-side accumulators for the native finalize path.
 
-use super::wire::{WireReader, PARTIAL_MAGIC, WIRE_VERSION};
+use super::wire::{PARTIAL_MAGIC, WIRE_VERSION, WireReader};
 use crate::relhist::{EndpointHist, RelHist};
 use simd_core::{HashMap, hash_bytes};
 use std::collections::hash_map::Entry;
@@ -154,7 +154,11 @@ pub fn merge_two_decoded(left: DecodedPartial, right: DecodedPartial) -> Decoded
     if right.is_empty() {
         return left;
     }
-    let mode = if left.mode != 0 { left.mode } else { right.mode };
+    let mode = if left.mode != 0 {
+        left.mode
+    } else {
+        right.mode
+    };
     let summary = merge_summaries(left.summary, right.summary);
     let mut endpoints = HashMap::default();
     endpoints.reserve(left.endpoints.len() + right.endpoints.len());
@@ -306,10 +310,7 @@ pub fn decode_pm2_partial(buf: &[u8]) -> Option<DecodedPartial> {
 }
 
 /// The optional summary block, which the partial's flag byte announces.
-fn decode_summary(
-    reader: &mut WireReader,
-    flags: u8,
-) -> Option<Option<DecodedSummary>> {
+fn decode_summary(reader: &mut WireReader, flags: u8) -> Option<Option<DecodedSummary>> {
     if flags & 1 == 0 {
         return Some(None);
     }

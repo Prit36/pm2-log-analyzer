@@ -32,7 +32,17 @@ struct ApiRow {
 }
 
 to_json!(ApiRow {
-    method, path, count, avg_ms, p50_ms, p90_ms, p95_ms, p99_ms, max_ms, min_ms, error_count,
+    method,
+    path,
+    count,
+    avg_ms,
+    p50_ms,
+    p90_ms,
+    p95_ms,
+    p99_ms,
+    max_ms,
+    min_ms,
+    error_count,
     latency_bins,
 });
 
@@ -46,7 +56,15 @@ struct LogSummary {
     slow: u32,
 }
 
-to_json!(LogSummary { matched, unmatched, max, avg, p95_ms, errors, slow });
+to_json!(LogSummary {
+    matched,
+    unmatched,
+    max,
+    avg,
+    p95_ms,
+    errors,
+    slow
+});
 
 #[derive(Clone)]
 struct HourlyBucket {
@@ -60,7 +78,16 @@ struct HourlyBucket {
     max_ms: i64,
 }
 
-to_json!(HourlyBucket { hour, label, count, error_count, avg_ms, p95_ms, p99_ms, max_ms });
+to_json!(HourlyBucket {
+    hour,
+    label,
+    count,
+    error_count,
+    avg_ms,
+    p95_ms,
+    p99_ms,
+    max_ms
+});
 
 struct DaySummary {
     date: String,
@@ -75,7 +102,15 @@ struct DaySummary {
 }
 
 to_json!(DaySummary {
-    date, count, error_count, avg_ms, p95_ms, p99_ms, max_ms, slow_count, hourly_stats,
+    date,
+    count,
+    error_count,
+    avg_ms,
+    p95_ms,
+    p99_ms,
+    max_ms,
+    slow_count,
+    hourly_stats,
 });
 
 /// The UI's result without its `api` rows, which the merge buckets write themselves.
@@ -92,7 +127,14 @@ struct AggregatedResult {
 }
 
 to_json!(AggregatedResult {
-    cron, summary, cron_summary, hourly_stats, methods, unmatched_sample, unmatched_count, dates,
+    cron,
+    summary,
+    cron_summary,
+    hourly_stats,
+    methods,
+    unmatched_sample,
+    unmatched_count,
+    dates,
     daily_stats,
 });
 
@@ -125,7 +167,6 @@ impl MergedEndpoint {
     }
 }
 
-
 /// Finalize the stored shard engines into the exact [`AggregatedResult`] JSON the UI renders.
 pub fn finalize_pm2(shards: &mut [Pm2Engine], options: &Pm2ParseOptions) -> Result<String, String> {
     let mode = mode_code(options.normalize_mode.as_deref());
@@ -148,7 +189,10 @@ pub fn finalize_pm2_with_partials(
 ) -> Result<String, String> {
     let t0 = std::time::Instant::now();
     let date_filter = options.date_filter.clone().unwrap_or_default();
-    let MergedPartials { summary, partitioned } = merge_partials(partials);
+    let MergedPartials {
+        summary,
+        partitioned,
+    } = merge_partials(partials);
     let t_part = t0.elapsed().as_millis();
 
     let t1 = std::time::Instant::now();
@@ -461,7 +505,8 @@ fn collect_shard_diagnostics(
 /// The 24 hour-of-day buckets and the days in date order, merged across shards.
 fn merge_hours(shards: &[Pm2Engine]) -> ([HourlyAcc; 24], Vec<DailyAcc>) {
     let mut hourly: [HourlyAcc; 24] = std::array::from_fn(|_| HourlyAcc::new());
-    let mut days: HashMap<[u8; 10], DailyAcc> = HashMap::with_capacity_and_hasher(32, Default::default());
+    let mut days: HashMap<[u8; 10], DailyAcc> =
+        HashMap::with_capacity_and_hasher(32, Default::default());
     for engine in shards.iter().map(Pm2Engine::inner) {
         for cell in engine.hours() {
             if let Some(hour) = hourly.get_mut(cell.hour as usize) {
@@ -486,7 +531,10 @@ pub struct EndpointTimeline {
     hourly_stats: Vec<HourlyBucket>,
 }
 
-to_json!(EndpointTimeline { daily_stats, hourly_stats });
+to_json!(EndpointTimeline {
+    daily_stats,
+    hourly_stats
+});
 
 /// [`pm2_core::Engine::endpoint_timeline`] on every shard, merged. Buckets are folded in
 /// (date, hour) order, so only one day, one hour and the 24-hour profile are open at once.
@@ -498,15 +546,15 @@ pub fn endpoint_timeline(
 ) -> Result<EndpointTimeline, String> {
     let (method, mode, status, min_ms, date_filter) = endpoint_query(options, method)?;
     let parts = pool_core::map(shards.iter_mut(), |e| {
-            e.endpoint_timeline_buckets(
-                mode,
-                status,
-                min_ms,
-                date_filter.as_bytes(),
-                method,
-                path.as_bytes(),
-            )
-        });
+        e.endpoint_timeline_buckets(
+            mode,
+            status,
+            min_ms,
+            date_filter.as_bytes(),
+            method,
+            path.as_bytes(),
+        )
+    });
     Ok(merge_timeline(&parts))
 }
 
@@ -548,7 +596,16 @@ struct EndpointStatus {
     max_ms: f64,
 }
 
-to_json!(EndpointStatus { status, count, avg_ms, min_ms, p50_ms, p95_ms, p99_ms, max_ms });
+to_json!(EndpointStatus {
+    status,
+    count,
+    avg_ms,
+    min_ms,
+    p50_ms,
+    p95_ms,
+    p99_ms,
+    max_ms
+});
 
 /// One entry per exact path in each column, busiest first.
 #[derive(Default)]
@@ -565,7 +622,15 @@ struct EndpointPaths {
 }
 
 to_json!(EndpointPaths {
-    path, count, client_errors, server_errors, avg_ms, min_ms, max_ms, first_seen, last_seen,
+    path,
+    count,
+    client_errors,
+    server_errors,
+    avg_ms,
+    min_ms,
+    max_ms,
+    first_seen,
+    last_seen,
 });
 
 /// [`pm2_core::Engine::endpoint_detail`] on every shard, merged into [`EndpointDetail`] JSON.
@@ -577,15 +642,15 @@ pub fn endpoint_detail(
 ) -> Result<String, String> {
     let (method, mode, status, min_ms, date_filter) = endpoint_query(options, method)?;
     let mut parts = pool_core::map(shards.iter_mut(), |e| {
-            e.endpoint_detail_parts(
-                mode,
-                status,
-                min_ms,
-                date_filter.as_bytes(),
-                method,
-                path.as_bytes(),
-            )
-        });
+        e.endpoint_detail_parts(
+            mode,
+            status,
+            min_ms,
+            date_filter.as_bytes(),
+            method,
+            path.as_bytes(),
+        )
+    });
     let detail = EndpointDetail {
         statuses: merge_statuses(&mut parts),
         paths: merge_paths(&parts),
@@ -674,7 +739,9 @@ fn merge_paths(parts: &[pm2_core::EndpointDetail]) -> EndpointPaths {
     merged.sort_unstable_by(|a, b| b.count.cmp(&a.count).then(a.text.cmp(b.text)));
     let mut paths = EndpointPaths::default();
     for row in &merged {
-        paths.path.push(String::from_utf8_lossy(row.text).into_owned());
+        paths
+            .path
+            .push(String::from_utf8_lossy(row.text).into_owned());
         paths.count.push(row.count);
         paths.client_errors.push(row.client_errors);
         paths.server_errors.push(row.server_errors);
@@ -804,7 +871,6 @@ fn round2(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
 }
 
-
 fn methods_from_mask(mask: u8) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = METHODS
         .iter()
@@ -860,4 +926,3 @@ fn finalize_day(day: &DailyAcc) -> DaySummary {
         hourly_stats: finalize_hourly(&day.hourly),
     }
 }
-

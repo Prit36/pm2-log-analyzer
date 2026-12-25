@@ -19,7 +19,14 @@ const SNIFF_SIZE: usize = 4096;
 const PARTS_AHEAD: usize = 3;
 
 /// Visits one entry: its position in archive order, name, declared size, identity and data.
-type EntryVisitor<'v> = dyn FnMut(usize, &str, Option<u64>, Arc<LogContent>, extended_archive::EntryData<'_>) -> Result<(), String> + 'v;
+type EntryVisitor<'v> = dyn FnMut(
+        usize,
+        &str,
+        Option<u64>,
+        Arc<LogContent>,
+        extended_archive::EntryData<'_>,
+    ) -> Result<(), String>
+    + 'v;
 
 #[expect(
     clippy::too_many_arguments,
@@ -36,15 +43,28 @@ pub(super) fn pipeline(
     cpus: usize,
 ) -> IngestPipelineOutcome {
     let threads = cpus.div_ceil(progress.archive_count);
-    run(path, entry_in_archive, depth, options, progress, cpus, move |visit| {
-        extended_archive::for_each_stream_nested_first(name, source, threads, |order, entry, data| {
-            let content = progress.entry_content(file, order, &entry);
-            if !progress.claim(&content) {
-                return data.skip();
-            }
-            visit(order, entry.name, entry.size, content, data)
-        })
-    })
+    run(
+        path,
+        entry_in_archive,
+        depth,
+        options,
+        progress,
+        cpus,
+        move |visit| {
+            extended_archive::for_each_stream_nested_first(
+                name,
+                source,
+                threads,
+                |order, entry, data| {
+                    let content = progress.entry_content(file, order, &entry);
+                    if !progress.claim(&content) {
+                        return data.skip();
+                    }
+                    visit(order, entry.name, entry.size, content, data)
+                },
+            )
+        },
+    )
 }
 
 fn entry_in_archive(archive_path: &str, entry_name: &str) -> String {
@@ -67,16 +87,24 @@ pub(super) fn pipeline_zip_entry(
     progress: &SharedProgress<'_>,
     cpus: usize,
 ) -> IngestPipelineOutcome {
-    run(path, |path, _| path.to_string(), depth, options, progress, cpus, |visit| {
-        let mut decoder = Reader::new(compressed, Inflater::new(), u64::MAX);
-        visit(
-            0,
-            &entry.name,
-            Some(entry.uncompressed_size as u64),
-            content,
-            extended_archive::EntryData::Reader(&mut decoder),
-        )
-    })
+    run(
+        path,
+        |path, _| path.to_string(),
+        depth,
+        options,
+        progress,
+        cpus,
+        |visit| {
+            let mut decoder = Reader::new(compressed, Inflater::new(), u64::MAX);
+            visit(
+                0,
+                &entry.name,
+                Some(entry.uncompressed_size as u64),
+                content,
+                extended_archive::EntryData::Reader(&mut decoder),
+            )
+        },
+    )
 }
 
 /// Parse one nested GZIP member while it decodes instead of inflating
@@ -96,10 +124,24 @@ pub(super) fn pipeline_gzip_entry(
     cpus: usize,
 ) -> IngestPipelineOutcome {
     let size = content.size();
-    run(path, |gz_path, _| gz_path.to_string(), depth, options, progress, cpus, |visit| {
-        let mut decoder = Reader::new(gz_bytes, Gunzip::new(), u64::MAX);
-        visit(0, name, Some(size), content, extended_archive::EntryData::Reader(&mut decoder))
-    })
+    run(
+        path,
+        |gz_path, _| gz_path.to_string(),
+        depth,
+        options,
+        progress,
+        cpus,
+        |visit| {
+            let mut decoder = Reader::new(gz_bytes, Gunzip::new(), u64::MAX);
+            visit(
+                0,
+                name,
+                Some(size),
+                content,
+                extended_archive::EntryData::Reader(&mut decoder),
+            )
+        },
+    )
 }
 
 /// Decodes on this thread.
@@ -116,14 +158,32 @@ fn run(
     let (parts_left, archives_left) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let nested = Mutex::new(Vec::new());
     let mut logs = Vec::new();
-    let pipeline = Pipeline { depth, options, progress, cpus, free: &free, parts_left: &parts_left, archives_left: &archives_left, nested: &nested };
+    let pipeline = Pipeline {
+        depth,
+        options,
+        progress,
+        cpus,
+        free: &free,
+        parts_left: &parts_left,
+        archives_left: &archives_left,
+        nested: &nested,
+    };
     // Nested archives have a scope of their own, so that this thread does not start one of them
     // while it only has to wait for a part.
     let result = pool_core::scope(|archives| {
         pool_core::scope(|scope| {
             produce(&mut |order, entry_name, size, content, data| {
                 let entry_path = entry_path(path, entry_name);
-                let mut sink = EntrySink::new(pipeline, scope, archives, order, entry_name, &entry_path, size, content);
+                let mut sink = EntrySink::new(
+                    pipeline,
+                    scope,
+                    archives,
+                    order,
+                    entry_name,
+                    &entry_path,
+                    size,
+                    content,
+                );
                 sink.keeper = data.keeper();
                 let (written, crc32) = data.copy_unchecked(&mut sink)?;
                 if size.is_some_and(|expected| expected != written) {
@@ -140,7 +200,12 @@ fn run(
     // The entries' positions restore archive order, which cron pairing and unmatched samples
     // rely on even when nested archives decode first.
     let logs = pool_core::map(logs, |(order, log): (usize, Log<'_>)| {
-        let Log { file, mut content, parts, crc32 } = log;
+        let Log {
+            file,
+            mut content,
+            parts,
+            crc32,
+        } = log;
         let parts = Arc::into_inner(parts).expect("every part is parsed");
         let actual = parts.crc32();
         if let Some(expected) = crc32.filter(|&expected| expected != actual) {
@@ -154,8 +219,18 @@ fn run(
                 content = LogContent::known(actual, file.size);
             }
         }
-        let logs = vec![ParsedLog { file, content, shards: parts.log.finish() }];
-        Ok((order, IngestPipelineOutcome { logs, ..IngestPipelineOutcome::default() }))
+        let logs = vec![ParsedLog {
+            file,
+            content,
+            shards: parts.log.finish(),
+        }];
+        Ok((
+            order,
+            IngestPipelineOutcome {
+                logs,
+                ..IngestPipelineOutcome::default()
+            },
+        ))
     });
     let mut outcomes = match logs.into_iter().collect::<Result<Vec<_>, _>>() {
         Ok(outcomes) => outcomes,
@@ -199,7 +274,9 @@ impl LogParts<'_> {
     fn crc32(&self) -> u32 {
         let mut crcs = self.crcs.lock().unwrap();
         crcs.sort_unstable();
-        crcs.iter().fold(0, |crc, &(_, next, len)| simd_core::crc32_combine(crc, next, len))
+        crcs.iter().fold(0, |crc, &(_, next, len)| {
+            simd_core::crc32_combine(crc, next, len)
+        })
     }
 }
 
@@ -221,7 +298,10 @@ struct Pipeline<'a> {
 
 fn failed(path: &str, error: String) -> IngestPipelineOutcome {
     IngestPipelineOutcome {
-        archive_errors: vec![(path.into(), format!("Failed to read archive '{path}': {error}"))],
+        archive_errors: vec![(
+            path.into(),
+            format!("Failed to read archive '{path}': {error}"),
+        )],
         ..IngestPipelineOutcome::default()
     }
 }
@@ -253,7 +333,10 @@ struct EntrySink<'e, 's> {
 }
 
 impl<'e, 's> EntrySink<'e, 's> {
-    #[expect(clippy::too_many_arguments, reason = "an entry has this many properties")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "an entry has this many properties"
+    )]
     fn new(
         pipeline: Pipeline<'s>,
         scope: &'e Scope<'s>,
@@ -291,10 +374,16 @@ impl<'e, 's> EntrySink<'e, 's> {
         self.category = Some(category);
         match category {
             LogCategory::Pm2 | LogCategory::Mongo | LogCategory::Nginx => {
-                let Pipeline { options, progress, .. } = self.pipeline;
-                let log = parts(category, self.size, options, progress)
-                    .ok_or_else(|| io::Error::new(io::ErrorKind::Interrupted, "Nginx import cancelled"))?;
-                self.parts = Some(Arc::new(LogParts { log, crcs: Mutex::default() }));
+                let Pipeline {
+                    options, progress, ..
+                } = self.pipeline;
+                let log = parts(category, self.size, options, progress).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::Interrupted, "Nginx import cancelled")
+                })?;
+                self.parts = Some(Arc::new(LogParts {
+                    log,
+                    crcs: Mutex::default(),
+                }));
                 self.part_size = part_size(category);
                 self.target = self.part_size;
                 let mut buffer = self.pipeline.free.lock().unwrap().pop().unwrap_or_default();
@@ -363,7 +452,9 @@ impl<'e, 's> EntrySink<'e, 's> {
                 } else {
                     // A log line may exceed a part. Keep exactly
                     // that line together rather than dropping its tail.
-                    self.bytes.try_reserve(self.target).map_err(io::Error::other)?;
+                    self.bytes
+                        .try_reserve(self.target)
+                        .map_err(io::Error::other)?;
                     self.target *= 2;
                 }
             }
@@ -420,15 +511,33 @@ impl<'e, 's> EntrySink<'e, 's> {
 
     /// Hands out a whole archive that is an entry of this one.
     fn send_archive(&mut self) {
-        let Pipeline { depth, options, progress, cpus, archives_left, nested, .. } = self.pipeline;
-        self.archives.help_until(|| archives_left.load(Relaxed) < pool_core::threads());
+        let Pipeline {
+            depth,
+            options,
+            progress,
+            cpus,
+            archives_left,
+            nested,
+            ..
+        } = self.pipeline;
+        self.archives
+            .help_until(|| archives_left.load(Relaxed) < pool_core::threads());
         archives_left.fetch_add(1, Relaxed);
 
         let (order, name, path) = (self.order, self.name.to_string(), self.path.to_string());
         let (bytes, content) = (std::mem::take(&mut self.bytes), self.content.clone());
         self.archives.spawn(move |_| {
             let bytes = Cow::Owned(bytes);
-            let outcome = pipeline_archive_bytes(&name, &path, bytes, &content, depth + 1, options, progress, cpus);
+            let outcome = pipeline_archive_bytes(
+                &name,
+                &path,
+                bytes,
+                &content,
+                depth + 1,
+                options,
+                progress,
+                cpus,
+            );
             nested.lock().unwrap().push((order, outcome));
             archives_left.fetch_sub(1, Relaxed);
         });
@@ -466,7 +575,12 @@ impl<'e, 's> EntrySink<'e, 's> {
                     category: category_label(category).to_string(),
                 };
                 let content = self.content;
-                Ok(self.parts.map(|parts| Log { file, content, parts, crc32 }))
+                Ok(self.parts.map(|parts| Log {
+                    file,
+                    content,
+                    parts,
+                    crc32,
+                }))
             }
             LogCategory::Zip | LogCategory::Gzip | LogCategory::Archive => {
                 self.send_archive();

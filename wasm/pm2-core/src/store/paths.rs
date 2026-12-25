@@ -132,14 +132,10 @@ impl Engine {
         for path_id in first..path_off.len() {
             let offset = path_off[path_id] as usize;
             let length = path_len[path_id] as usize;
-            let normalized = normalize_into(&path_bytes[offset..offset + length], mode, &mut scratch);
-            path_to_norm[path_id] = Self::intern_norm_into(
-                norm_bytes,
-                norm_off,
-                norm_len,
-                norm_table,
-                normalized,
-            );
+            let normalized =
+                normalize_into(&path_bytes[offset..offset + length], mode, &mut scratch);
+            path_to_norm[path_id] =
+                Self::intern_norm_into(norm_bytes, norm_off, norm_len, norm_table, normalized);
         }
     }
 }

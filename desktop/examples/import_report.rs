@@ -15,7 +15,13 @@ struct Import {
     nginx_options: nginx_core::Filters,
 }
 
-from_json!(Import { paths, upload_mode, pm2_options, mongo_options, nginx_options });
+from_json!(Import {
+    paths,
+    upload_mode,
+    pm2_options,
+    mongo_options,
+    nginx_options
+});
 
 fn main() {
     let state = AppState::default();

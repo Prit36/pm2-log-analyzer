@@ -1,8 +1,11 @@
 //! Shard ingest: byte windows, carry handling, and per-line acceptance.
 
-use super::{Engine, StreamCursor, encode_cron_vec, encode_unmatched_vec, HOUR_STAMP_LEN, LINE_EXTEND, UNDATED, UNMATCHED_SAMPLE_LIMIT, UNMATCHED_SAMPLE_LEN, INGEST_CAP};
+use super::{
+    Engine, HOUR_STAMP_LEN, INGEST_CAP, LINE_EXTEND, StreamCursor, UNDATED, UNMATCHED_SAMPLE_LEN,
+    UNMATCHED_SAMPLE_LIMIT, encode_cron_vec, encode_unmatched_vec,
+};
 use crate::normalize::NormalizeMode;
-use crate::parse::{parse_line_bytes, LineKind, Method};
+use crate::parse::{LineKind, Method, parse_line_bytes};
 use simd_core::{find_byte, positions};
 
 impl Engine {
@@ -93,7 +96,8 @@ impl Engine {
             if self.carry.is_empty() {
                 self.carry_abs = abs_off;
             }
-            self.carry.extend_from_slice(&view[..newline.unwrap_or(len)]);
+            self.carry
+                .extend_from_slice(&view[..newline.unwrap_or(len)]);
             if newline.is_none() && !at_file_end {
                 return 0;
             }
@@ -156,7 +160,8 @@ impl Engine {
         self.parsing = true;
         // A hint only: streams of unknown length pass huge bounds.
         let span = end.min(file_size).saturating_sub(start);
-        self.entries.reserve(span.saturating_div(256).min(1 << 20) as usize);
+        self.entries
+            .reserve(span.saturating_div(256).min(1 << 20) as usize);
         self.streams.push(StreamCursor {
             id,
             shard_start: start,
@@ -345,7 +350,8 @@ impl Engine {
         self.unmatched_count += 1;
         if self.unmatched_sample.len() < UNMATCHED_SAMPLE_LIMIT {
             let sample_end = (line_start + UNMATCHED_SAMPLE_LEN).min(line_end);
-            self.unmatched_sample.push(buf[line_start..sample_end].to_vec());
+            self.unmatched_sample
+                .push(buf[line_start..sample_end].to_vec());
         }
     }
 }

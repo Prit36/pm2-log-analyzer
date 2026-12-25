@@ -8,7 +8,7 @@
 
 use simd_core::HashMap;
 
-use super::aggregate::{status_bounds, SummaryRecord};
+use super::aggregate::{SummaryRecord, status_bounds};
 use super::{Engine, HOURS_PER_DATE, INVALID_RELHIST_KEY, PathSlot};
 use crate::normalize::NormalizeMode;
 use crate::relhist::{EndpointHist, RelHist};
@@ -184,7 +184,9 @@ pub struct EndpointDetail {
 /// `YYYYMMDD` of a `YYYY-MM-DD` date (the parser only stores dates made of digits).
 fn day_number(date: &[u8; 10]) -> u32 {
     let digits = |range: std::ops::Range<usize>| {
-        date[range].iter().fold(0u32, |n, &b| n * 10 + (b - b'0') as u32)
+        date[range]
+            .iter()
+            .fold(0u32, |n, &b| n * 10 + (b - b'0') as u32)
     };
     digits(0..4) * 10_000 + digits(5..7) * 100 + digits(8..10)
 }
@@ -333,26 +335,30 @@ impl Engine {
         // One scan for both modes: an export is rare, so it is not worth a second copy.
         let bits = endpoint.into_bits(self.path_count());
         let engine = &*self;
-        engine.scan(&filter, |path_id| has_path(&bits, path_id), |entry_index| {
-            let entry = engine.entries[entry_index];
-            let hist_key = engine.hist_keys[entry_index];
-            let status = entry.status();
-            let slot = &mut status_index[status as usize];
-            if *slot == 0 {
-                statuses.push(StatusStat::new(status));
-                *slot = statuses.len() as u16;
-            }
-            statuses[*slot as usize - 1].record(entry.duration, hist_key);
-            let at = *path_index.entry(entry.path_id).or_insert_with(|| {
-                paths.push(PathStat::new(entry.path_id));
-                paths.len() as u32 - 1
-            });
-            let seen = match days.get(entry.date_id() as usize) {
-                Some(&day) if day > 0 => day * HOURS_PER_DATE as u32 + entry.hour() as u32,
-                _ => 0,
-            };
-            paths[at as usize].record(entry.duration, status, seen);
-        });
+        engine.scan(
+            &filter,
+            |path_id| has_path(&bits, path_id),
+            |entry_index| {
+                let entry = engine.entries[entry_index];
+                let hist_key = engine.hist_keys[entry_index];
+                let status = entry.status();
+                let slot = &mut status_index[status as usize];
+                if *slot == 0 {
+                    statuses.push(StatusStat::new(status));
+                    *slot = statuses.len() as u16;
+                }
+                statuses[*slot as usize - 1].record(entry.duration, hist_key);
+                let at = *path_index.entry(entry.path_id).or_insert_with(|| {
+                    paths.push(PathStat::new(entry.path_id));
+                    paths.len() as u32 - 1
+                });
+                let seen = match days.get(entry.date_id() as usize) {
+                    Some(&day) if day > 0 => day * HOURS_PER_DATE as u32 + entry.hour() as u32,
+                    _ => 0,
+                };
+                paths[at as usize].record(entry.duration, status, seen);
+            },
+        );
         let mut path_text = Vec::new();
         for stat in &mut paths {
             let text = self.path_slice(stat.path_id as usize);
@@ -437,7 +443,11 @@ impl Engine {
         }
         let slot = PathSlot::new(path, 0);
         let exact = mode == NormalizeMode::Exact as usize;
-        let table = if exact { &self.path_table } else { &self.norm_table[mode] };
+        let table = if exact {
+            &self.path_table
+        } else {
+            &self.norm_table[mode]
+        };
         let id = table.get(&slot)?.id;
         let known = if exact {
             self.path_slice(id as usize)
@@ -459,7 +469,13 @@ struct HitFilter {
 }
 
 impl HitFilter {
-    fn new(engine: &Engine, status_family: u8, min_ms: f32, date_filter: &[u8], method: u8) -> Self {
+    fn new(
+        engine: &Engine,
+        status_family: u8,
+        min_ms: f32,
+        date_filter: &[u8],
+        method: u8,
+    ) -> Self {
         let (status_min, status_max) = status_bounds(status_family);
         Self {
             method,

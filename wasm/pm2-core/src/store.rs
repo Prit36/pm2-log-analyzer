@@ -1,8 +1,8 @@
 //! Persistent per-shard columnar store + reaggregation.
 
 pub use decoded::{
-    decode_pm2_partial, merge_decoded_partials, merge_two_decoded, DecodedEndpoint,
-    DecodedPartial, DecodedSummary,
+    DecodedEndpoint, DecodedPartial, DecodedSummary, decode_pm2_partial, merge_decoded_partials,
+    merge_two_decoded,
 };
 pub use timeline::{
     EndpointDetail, PathStat, StatusStat, TimelineBucket, encode_detail, encode_timeline,
@@ -21,7 +21,7 @@ mod wire;
 
 use crate::normalize::NormalizeMode;
 use crate::relhist::RelHist;
-use aggregate::{compact_hist_key, SettledEndpoints, SummaryRecord};
+use aggregate::{SettledEndpoints, SummaryRecord, compact_hist_key};
 use simd_core::{HashSet, hash_bytes};
 use std::hash::{Hash, Hasher};
 use wire::PartialWire;
@@ -98,7 +98,14 @@ pub struct PackedEntry {
 
 impl PackedEntry {
     #[inline(always)]
-    pub fn new(path_id: u32, duration: f32, status: u16, method: u8, hour: u8, date_id: u16) -> Self {
+    pub fn new(
+        path_id: u32,
+        duration: f32,
+        status: u16,
+        method: u8,
+        hour: u8,
+        date_id: u16,
+    ) -> Self {
         let meta = (status.min(0x3FF) as u32)
             | ((method as u32) << 10)
             | (((hour.min(31)) as u32) << 13)
@@ -533,7 +540,11 @@ impl Engine {
 
     /// Unmatched lines carry no date, so they only show without a date filter.
     fn unmatched_on(&self, date_id: u16) -> u32 {
-        if date_id == 0 { self.unmatched_count } else { 0 }
+        if date_id == 0 {
+            self.unmatched_count
+        } else {
+            0
+        }
     }
 
     pub fn cron_wire(&self) -> Vec<u8> {

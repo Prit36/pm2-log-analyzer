@@ -24,7 +24,11 @@ pub struct FileStamp {
 
 impl FileStamp {
     pub fn new(path: &Path, metadata: &std::fs::Metadata) -> Self {
-        Self { path: path.to_path_buf(), size: metadata.len(), modified: metadata.modified().ok() }
+        Self {
+            path: path.to_path_buf(),
+            size: metadata.len(),
+            modified: metadata.modified().ok(),
+        }
     }
 
     /// The file's bytes, unless it has changed since it was imported.
@@ -48,7 +52,11 @@ pub struct ArchiveFile {
 
 impl ArchiveFile {
     pub fn new(name: &str, file: FileStamp) -> Arc<Self> {
-        Arc::new(Self { name: name.to_string(), file, crcs: OnceLock::new() })
+        Arc::new(Self {
+            name: name.to_string(),
+            file,
+            crcs: OnceLock::new(),
+        })
     }
 
     /// CRC-32 of the entry at `order`, from one more pass over the whole archive.
@@ -113,7 +121,11 @@ pub struct LogContent {
 
 impl LogContent {
     fn new(size: u64, source: CrcSource) -> Arc<Self> {
-        Arc::new(Self { size, crc32: OnceLock::new(), source })
+        Arc::new(Self {
+            size,
+            crc32: OnceLock::new(),
+            source,
+        })
     }
 
     pub fn known(crc32: u32, size: u64) -> Arc<Self> {
@@ -213,7 +225,10 @@ impl ContentClaims {
     pub fn checksum_files<'a>(&self, incoming: impl Iterator<Item = &'a Arc<LogContent>>) {
         let mut by_size = self.by_size.lock().unwrap().clone();
         for content in incoming {
-            by_size.entry(content.size).or_default().push((None, content.clone()));
+            by_size
+                .entry(content.size)
+                .or_default()
+                .push((None, content.clone()));
         }
         let files: Vec<_> = by_size
             .into_values()

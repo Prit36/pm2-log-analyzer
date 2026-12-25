@@ -99,7 +99,10 @@ pub fn classify_content(data: &[u8]) -> LogCategory {
     let sample_len = data.len().min(4096);
     let sample = &data[..sample_len];
 
-    if sample.split(|byte| *byte == b'\n').any(nginx_core::is_access_line) {
+    if sample
+        .split(|byte| *byte == b'\n')
+        .any(nginx_core::is_access_line)
+    {
         return LogCategory::Nginx;
     }
 
@@ -107,15 +110,21 @@ pub fn classify_content(data: &[u8]) -> LogCategory {
     if sample.windows(8).any(|window| window == b"\"$date\"")
         || sample.windows(5).any(|window| window == b"\"msg\"")
         || sample.windows(5).any(|window| window == b"\"ctx\"")
-        || sample.windows(15).any(|window| window == b"[initandlisten]")
+        || sample
+            .windows(15)
+            .any(|window| window == b"[initandlisten]")
         || sample.windows(6).any(|window| window == b"[conn")
     {
         return LogCategory::Mongo;
     }
 
     // Check for HTTP / PM2 log lines
-    if sample.windows(4).any(|window| window == b"GET " || window == b"POST")
-        || sample.windows(4).any(|window| window == b"PUT " || window == b"HEAD")
+    if sample
+        .windows(4)
+        .any(|window| window == b"GET " || window == b"POST")
+        || sample
+            .windows(4)
+            .any(|window| window == b"PUT " || window == b"HEAD")
         || sample
             .windows(7)
             .any(|window| window == b"DELETE " || window == b"OPTIONS")
@@ -134,7 +143,10 @@ pub fn classify_file_or_entry(name: &str, sample: &[u8]) -> LogCategory {
         return name_cat;
     }
     let content_cat = classify_content(sample);
-    if matches!(content_cat, LogCategory::Zip | LogCategory::Gzip | LogCategory::Archive) {
+    if matches!(
+        content_cat,
+        LogCategory::Zip | LogCategory::Gzip | LogCategory::Archive
+    ) {
         return content_cat;
     }
     if content_cat == LogCategory::Nginx {
@@ -146,4 +158,3 @@ pub fn classify_file_or_entry(name: &str, sample: &[u8]) -> LogCategory {
     }
     content_cat
 }
-

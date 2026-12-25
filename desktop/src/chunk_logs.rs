@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::par_inflate::{Chunk, Output, chunk_count, inflate_into};
+use crate::par_inflate::{chunk_count, inflate_into, Chunk, Output};
 
 /// Unread lines kept as samples per log, like one engine keeps.
 const SAMPLES: usize = 40;
@@ -40,7 +40,12 @@ impl<L: Lines> Output for Chunks<'_, L> {
         (Vec::new(), self.lines.worker())
     }
 
-    fn take(&self, (buffer, worker): &mut Self::Worker, chunk: Chunk, fill: &mut dyn FnMut(&mut [u8])) {
+    fn take(
+        &self,
+        (buffer, worker): &mut Self::Worker,
+        chunk: Chunk,
+        fill: &mut dyn FnMut(&mut [u8]),
+    ) {
         whole_lines(buffer, &chunk, fill);
         self.lines.parse(worker, chunk.index, buffer);
         self.progress.add(chunk.len as u64);
@@ -77,7 +82,11 @@ impl<L: Lines + Send> Parts for PartsOf<L> {
 /// How many bytes a part of a log should have.
 pub fn part_size(category: LogCategory) -> usize {
     // Every part of a MongoDB log gets an engine, which knows nothing of the lines before it.
-    if category == LogCategory::Mongo { 2 << 20 } else { 512 << 10 }
+    if category == LogCategory::Mongo {
+        2 << 20
+    } else {
+        512 << 10
+    }
 }
 
 /// A parser for the parts of a log of about `size` bytes. `None` when it is not a log, or its
@@ -89,11 +98,16 @@ pub fn parts<'a>(
     progress: &'a SharedProgress<'a>,
 ) -> Option<Box<dyn Parts + 'a>> {
     fn boxed<'a, L: Lines<Worker: 'a> + Send + 'a>(lines: L) -> Option<Box<dyn Parts + 'a>> {
-        Some(Box::new(PartsOf { lines, idle: Mutex::default() }))
+        Some(Box::new(PartsOf {
+            lines,
+            idle: Mutex::default(),
+        }))
     }
     match category {
         LogCategory::Pm2 => {
-            let size = size.and_then(|size| usize::try_from(size).ok()).unwrap_or(0);
+            let size = size
+                .and_then(|size| usize::try_from(size).ok())
+                .unwrap_or(0);
             boxed(Pm2Lines::new(options, size))
         }
         LogCategory::Nginx => boxed(NginxLines::new(progress)?),
@@ -129,8 +143,14 @@ struct Pm2Lines<'a> {
 
 impl<'a> Pm2Lines<'a> {
     fn new(options: &'a Pm2ShardOptions, size: usize) -> Self {
-        let workers = size.div_ceil(part_size(LogCategory::Pm2)).clamp(1, pool_core::threads());
-        Self { options, share: size / workers, ordered: Mutex::default() }
+        let workers = size
+            .div_ceil(part_size(LogCategory::Pm2))
+            .clamp(1, pool_core::threads());
+        Self {
+            options,
+            share: size / workers,
+            ordered: Mutex::default(),
+        }
     }
 }
 
@@ -184,7 +204,10 @@ impl<'a> NginxLines<'a> {
     /// `None` once the import is cancelled.
     fn new(progress: &'a SharedProgress<'a>) -> Option<Self> {
         let is_cancelled = progress.nginx.is_some_and(|context| !context.prepare());
-        (!is_cancelled).then(|| Self { progress, samples: Mutex::default() })
+        (!is_cancelled).then(|| Self {
+            progress,
+            samples: Mutex::default(),
+        })
     }
 }
 
@@ -197,7 +220,11 @@ impl Lines for NginxLines<'_> {
 
     fn parse(&self, engine: &mut Self::Worker, index: usize, lines: &[u8]) {
         // A cancelled import drops what was parsed.
-        if self.progress.nginx.is_some_and(|context| !context.current()) {
+        if self
+            .progress
+            .nginx
+            .is_some_and(|context| !context.current())
+        {
             return;
         }
         engine.feed_slice(lines);
@@ -209,7 +236,10 @@ impl Lines for NginxLines<'_> {
     }
 
     fn finish(self, workers: Vec<Self::Worker>) -> LogShards {
-        let mut shards = LogShards { nginx: workers, ..LogShards::default() };
+        let mut shards = LogShards {
+            nginx: workers,
+            ..LogShards::default()
+        };
         if let Some(first) = shards.nginx.first_mut() {
             let samples = self.samples.into_inner().unwrap().into_values().flatten();
             *first.unread_samples() = samples.take(SAMPLES).collect();
@@ -292,7 +322,10 @@ impl Lines for MongoLines {
     }
 
     fn finish(self, _: Vec<()>) -> LogShards {
-        LogShards { mongo: MongoMerge::finish(self.merge).into_iter().collect(), ..LogShards::default() }
+        LogShards {
+            mongo: MongoMerge::finish(self.merge).into_iter().collect(),
+            ..LogShards::default()
+        }
     }
 }
 
@@ -347,10 +380,20 @@ pub fn parse_deflated(
     options: &Pm2ShardOptions,
     progress: &SharedProgress<'_>,
 ) -> Option<LogShards> {
-    fn run<L: Lines>(lines: L, data: &[u8], size: usize, crc32: u32, progress: &SharedProgress<'_>) -> Option<LogShards> {
+    fn run<L: Lines>(
+        lines: L,
+        data: &[u8],
+        size: usize,
+        crc32: u32,
+        progress: &SharedProgress<'_>,
+    ) -> Option<LogShards> {
         let output = Chunks { lines, progress };
         let workers = inflate_into(data, size, crc32, &output)?;
-        Some(output.lines.finish(workers.into_iter().map(|(_, worker)| worker).collect()))
+        Some(
+            output
+                .lines
+                .finish(workers.into_iter().map(|(_, worker)| worker).collect()),
+        )
     }
     match category {
         LogCategory::Pm2 => run(Pm2Lines::new(options, size), data, size, crc32, progress),

@@ -24,7 +24,10 @@ pub struct RawLog {
 
 impl RawLog {
     pub fn new(map: FileMap, path: impl Into<PathBuf>) -> Self {
-        Self { map, path: path.into() }
+        Self {
+            map,
+            path: path.into(),
+        }
     }
 
     pub fn bytes(&self) -> LogBytes<'_> {
@@ -48,7 +51,10 @@ impl<'a> From<&'a [u8]> for LogBytes<'a> {
 impl<'a> LogBytes<'a> {
     /// `map` must be all of the file at `path`.
     pub fn of_file(map: &'a [u8], path: &'a Path) -> Self {
-        Self { data: map, file: Some(path) }
+        Self {
+            data: map,
+            file: Some(path),
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -62,7 +68,8 @@ impl<'a> LogBytes<'a> {
             .filter_map(|(_, end)| {
                 // The byte before `end` tells whether a line starts exactly there.
                 let from = end.saturating_sub(1).max(start);
-                let end = find_byte(&self.data[from..], b'\n').map_or(self.data.len(), |at| from + at + 1);
+                let end = find_byte(&self.data[from..], b'\n')
+                    .map_or(self.data.len(), |at| from + at + 1);
                 let range = start..end;
                 start = end;
                 (!range.is_empty()).then_some(range)
