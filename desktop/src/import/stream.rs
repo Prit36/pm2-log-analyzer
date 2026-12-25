@@ -412,10 +412,8 @@ impl<'e, 's> EntrySink<'e, 's> {
         });
     }
 
-    /// The log, if the entry is one. Its CRC-32 is compared with that of the archive: `crc32`, or
-    /// the one that the content is known by.
+    /// The log, if the entry is one. The archive may have an unchecked CRC-32 for it.
     fn finish(mut self, crc32: Option<u32>) -> Result<Option<Log<'s>>, String> {
-        let crc32 = crc32.or_else(|| self.content.stored_crc32());
         if self.kind.is_none() {
             self.classify().map_err(|error| error.to_string())?;
         }

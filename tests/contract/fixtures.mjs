@@ -63,23 +63,6 @@ export function writeFixtures() {
     "damaged-first.zip",
     damage(zip({ "mongod.log": mongo, "copy/mongod.log": mongo, "api-out.log": pm2 }), mongo),
   );
-  // They unpack to the right length, so that only the checksum tells.
-  write(
-    "wrong-bytes.zip",
-    damage(zip({ "api-out.log": pm2, "mongod.log": mongo }, unpacked), mongo, unpacked),
-  );
-  write(
-    "wrong-stored-bytes.zip",
-    damage(zip({ "api-out.log": pm2, "mongod.log": mongo }, stored), mongo, stored),
-  );
-  write(
-    "wrong-large-bytes.zip",
-    damage(
-      zip({ "api-out.log": pm2, "mongod.log": large(mongo) }, unpacked),
-      large(mongo),
-      unpacked,
-    ),
-  );
   write("cut.zip", zip(logs).subarray(0, 20_000));
   write("cut.log.gz", gzipSync(pm2).subarray(0, 20_000));
   write("logs.tar", tar(logs));
@@ -92,22 +75,17 @@ export function writeFixtures() {
   return folder;
 }
 
-/** The ways to put a file in a ZIP archive: the method that it names, and the bytes. */
-const deflated = { method: 8, pack: (data) => deflateRawSync(data) };
-const unpacked = { method: 8, pack: (data) => deflateRawSync(data, { level: 0 }) };
-const stored = { method: 0, pack: (data) => data };
-
 /** A ZIP archive of `{ path: bytes }`. */
-function zip(files, { method, pack } = deflated) {
+function zip(files) {
   const parts = [];
   const directory = [];
   let offset = 0;
   for (const [name, data] of Object.entries(files)) {
     const path = Buffer.from(name);
-    const packed = pack(data);
+    const packed = deflateRawSync(data);
     const about = Buffer.alloc(26);
     about.writeUInt16LE(20, 0);
-    about.writeUInt16LE(method, 4);
+    about.writeUInt16LE(8, 4);
     about.writeUInt32LE(crc32(data), 10);
     about.writeUInt32LE(packed.length, 14);
     about.writeUInt32LE(data.length, 18);
@@ -129,8 +107,8 @@ function zip(files, { method, pack } = deflated) {
 }
 
 /** Overwrites bytes in the middle of what `data` was packed to. */
-function damage(archive, data, { pack } = deflated) {
-  const start = archive.indexOf(pack(data));
+function damage(archive, data) {
+  const start = archive.indexOf(deflateRawSync(data));
   archive.fill(0xff, start + 5000, start + 5200);
   return archive;
 }

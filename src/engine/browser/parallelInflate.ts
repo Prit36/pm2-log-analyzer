@@ -118,8 +118,9 @@ export async function inflateParallel(
 ): Promise<boolean> {
   const range = await deflateRange(job);
   if (!range) return false;
-  const { source, name, size, crc32 } = job;
+  const { source, name, size } = job;
   const { start, end } = range;
+  const isGzip = job.format === "gzip";
   const chunks = Math.ceil((end - start) / CHUNK_BYTES);
   const hint = Math.ceil((CHUNK_BYTES * size * 1.15) / (end - start));
   const team = threads.slice(0, chunks);
@@ -155,16 +156,15 @@ export async function inflateParallel(
       chunks,
       previous,
       next,
+      checksum: isGzip,
     };
     return thread.call.decodeChunks(transfer(share, [previous, next]), name);
   });
   await Promise.all(jobs);
 
   if (decoded.endByte === undefined) throw new Error(`Truncated compressed data: ${name}`);
-  if (crc32 === undefined) await finishGzip(team[0]!, job, decoded);
-  else if (decoded.size !== size || decoded.crc32 !== crc32) {
-    throw new Error(`Checksum mismatch for ${name}`);
-  }
+  if (isGzip) await finishGzip(team[0]!, job, decoded);
+  else if (decoded.size !== size) throw new Error(`Decoded size mismatch for ${name}`);
   if (archive) {
     onEvent({ type: "archive", id: 0, name: archive.name, buffer: archive.bytes.finish() });
   } else onEvent({ type: "end", id: 0, size: decoded.size });

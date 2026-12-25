@@ -10,6 +10,9 @@ Newest first. Every entry is one or more commits, checked with what is now
 - MongoDB shards wrote a result for every 8 MB, which has all the lines in it. They now parse a
   stretch of 32 MB for each (`stretchBytes` in `logParser.ts`), and give buffers back right away.
 - CRC-32 in Wasm adds three earlier vectors to each new one instead of four, about 30% faster.
+- Removed: a check of the CRC-32 of logs in ZIP files, which this branch had added. It slowed large
+  imports down. As in the first commit, only the length of the unpacked log is checked, so a log
+  with wrong bytes and the right length is shown as it is.
 
 ## 11. Review of the whole branch
 
@@ -29,14 +32,12 @@ Newest first. Every entry is one or more commits, checked with what is now
 
 ## 9. Damaged logs
 
-- Contract tests of good copies of damaged logs, of wrong bytes that only a checksum shows, and an
-  exact comparison of the reports of both targets: it rounded the numbers before.
+- Contract tests of good copies of damaged logs, and an exact comparison of the reports of both
+  targets: it rounded the numbers before.
 - Found and fixed in the browser: when two logs were copies and the first was damaged, both were left
   out. The files are now read again without the damaged one, like on the desktop.
 - Found and fixed in the browser: after a parser worker crashed, adding its logs again said that they
   were already loaded.
-- Found and fixed on both targets: a log in a ZIP file with wrong bytes was shown as if it was whole,
-  if its length was right. Its CRC-32 is now compared, as for all other archives.
 
 ## 8. Checks, tests and tools
 
