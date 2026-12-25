@@ -212,23 +212,15 @@ export abstract class LogParser<Content extends LogContent> {
     for (const part of stream.cutter.push(buffer)) this.#addNext(run, stream, part);
   }
 
-  /**
-   * Ends an open log. One that `failed` to decode is left out if that is still possible. Returns
-   * whether it is part of the import.
-   */
-  close(id: number, failed: boolean): boolean {
+  /** Ends a decoded log. An interrupted stream is discarded with its whole import. */
+  close(id: number): void {
     const run = this.#import;
     const stream = run?.streams.get(id);
-    if (!run || !stream) return false;
+    if (!run || !stream) return;
     run.streams.delete(id);
-    if (failed && !this.shardsKeepLines) {
-      run.logs.delete(stream.log);
-      return false;
-    }
     const rest = stream.cutter.finish();
     // Without a rest, an empty part ends the stretch.
     if (stream.stretch || rest.length > 0) this.#addNext(run, stream, rest, true);
-    return true;
   }
 
   /** Waits for all logs, loads them and reports. */
@@ -284,7 +276,7 @@ export abstract class LogParser<Content extends LogContent> {
     parser.begin(false, filters);
     parser.open(0, []);
     parser.chunk(0, log.buffer);
-    parser.close(0, false);
+    parser.close(0);
     const report = await parser.finish(filters);
     parser.clear();
     return report;

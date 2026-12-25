@@ -2709,7 +2709,7 @@
       }
     }
   },
-  "zip with only a damaged log": {
+  "good sibling of a damaged pm2 log": {
     "messages": [
       "Could not read api-out.log (damaged, encrypted or unsupported)"
     ],
@@ -2727,50 +2727,398 @@
     },
     "pm2": {
       "again": {
-        "avg": 612.685,
-        "errors": 47,
-        "matched": 160,
-        "max": 1191.07,
-        "p95Ms": 1130.3,
+        "avg": 593.732,
+        "errors": 1030,
+        "matched": 3088,
+        "max": 1198.69,
+        "p95Ms": 1153.13,
         "slow": 0,
-        "unmatched": 9883
+        "unmatched": 2100
       },
       "fileNames": [
-        "api-out.log"
+        "api-2-out.log"
       ],
-      "fileSize": 961340,
+      "fileSize": 480695,
       "hasData": true,
       "report": {
-        "api": "49 rows #77a60afbe66c",
-        "cron": "4 rows #1424ab78536f",
+        "api": "54 rows #3557c5ba485c",
+        "cron": "3 rows #105c52de490a",
         "cronSummary": {
-          "dones": 19,
+          "dones": 407,
           "fails": 0,
-          "jobs": 4,
-          "starts": 18
+          "jobs": 3,
+          "starts": 407
         },
-        "dailyStats": "1 rows #63d1db500209",
+        "dailyStats": "2 rows #672bf29a245c",
         "dates": [
-          "2026-01-05"
+          "2026-01-05",
+          "2026-01-06"
         ],
-        "hourlyStats": "24 rows #e0e2770e6ef2",
+        "hourlyStats": "24 rows #dbfbb5df0cae",
         "methods": [
           "GET",
           "POST",
           "PUT"
         ],
         "summary": {
-          "avg": 612.685,
-          "errors": 47,
-          "matched": 160,
-          "max": 1191.07,
-          "p95Ms": 1130.3,
+          "avg": 593.732,
+          "errors": 1030,
+          "matched": 3088,
+          "max": 1198.69,
+          "p95Ms": 1153.13,
           "slow": 0,
-          "unmatched": 9883
+          "unmatched": 2100
         },
-        "unmatchedCount": 9883,
+        "unmatchedCount": 2100,
         "unmatchedSample": "40 rows #03b542b62926"
       }
+    }
+  },
+  "append after damaged pm2 log": {
+    "messages": [
+      "Parsed 3,088 requests",
+      "Could not read api-out.log (damaged, encrypted or unsupported)",
+      "Parsed 9,303 requests"
+    ],
+    "mongo": {
+      "fileNames": [],
+      "fileSize": 0,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "fileNames": [],
+      "fileSize": 0,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "again": {
+        "avg": 598.619,
+        "errors": 3083,
+        "matched": 9303,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 6329
+      },
+      "fileNames": [
+        "api-2-out.log",
+        "api-out.log"
+      ],
+      "fileSize": 1442040,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #82345cce11fa",
+        "cron": "3 rows #a1abca243e83",
+        "cronSummary": {
+          "dones": 1177,
+          "fails": 0,
+          "jobs": 3,
+          "starts": 1177
+        },
+        "dailyStats": "3 rows #cecdaa3685f6",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #fffd94deef01",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 598.619,
+          "errors": 3083,
+          "matched": 9303,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 6329
+        },
+        "unmatchedCount": 6329,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "append after damaged access log": {
+    "messages": [
+      "Could not read access.log (damaged, encrypted or unsupported)",
+      "Parsed 5,000 Nginx requests"
+    ],
+    "mongo": {
+      "fileNames": [],
+      "fileSize": 0,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "again": {
+        "bodyBytes": 220987000,
+        "count": 5000,
+        "errorCount": 1693,
+        "requestBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          386,
+          735,
+          1365,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "requestTime": {
+          "avgMs": 549.62,
+          "count": 2502,
+          "maxMs": 999,
+          "minMs": 100,
+          "p50Ms": 539.27,
+          "p90Ms": 907.08,
+          "p95Ms": 963.17,
+          "p99Ms": 982.63,
+          "totalMs": 1375140
+        },
+        "serverErrorCount": 587,
+        "uniqueClients": 250,
+        "upstreamBins": [],
+        "upstreamTime": {
+          "avgMs": null,
+          "count": 0,
+          "maxMs": null,
+          "minMs": null,
+          "p50Ms": null,
+          "p90Ms": null,
+          "p95Ms": null,
+          "p99Ms": null,
+          "totalMs": 0
+        }
+      },
+      "fileNames": [
+        "access.log"
+      ],
+      "fileSize": 1043110,
+      "hasData": true,
+      "report": {
+        "clientCount": 250,
+        "clients": "100 rows #7755414b97d5",
+        "dailyStats": "3 rows #8098e1b4871d",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "diagnostics": {
+          "invalidTimingCount": 0,
+          "matchedLines": 5000,
+          "totalLines": 5000,
+          "unmatchedCount": 0,
+          "unmatchedSample": []
+        },
+        "endpointCount": 36,
+        "endpoints": "36 rows #e04db2172138",
+        "errorGroupCounts": [
+          72,
+          36
+        ],
+        "errors": "108 rows #6e11ca132bcf",
+        "familyCounts": [
+          0,
+          0,
+          2744,
+          563,
+          1106,
+          587
+        ],
+        "fineMinutes": 30,
+        "fineStats": "144 rows #9e523646554d",
+        "hourlyStats": "72 rows #509ff8ea46f5",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "referrerCount": 7,
+        "referrers": "7 rows #de12adfcdf11",
+        "requests": [],
+        "siteCount": 2,
+        "sites": "2 rows #8ab1ee9ba024",
+        "statusCounts": [
+          {
+            "count": 2237,
+            "status": 200
+          },
+          {
+            "count": 507,
+            "status": 201
+          },
+          {
+            "count": 563,
+            "status": 304
+          },
+          {
+            "count": 559,
+            "status": 400
+          },
+          {
+            "count": 547,
+            "status": 404
+          },
+          {
+            "count": 587,
+            "status": 500
+          }
+        ],
+        "summary": "449 characters #342a9df5f0f8",
+        "userAgentCount": 4,
+        "userAgents": "4 rows #8f2635b4f57a"
+      }
+    },
+    "pm2": {
+      "again": {
+        "avg": 593.732,
+        "errors": 1030,
+        "matched": 3088,
+        "max": 1198.69,
+        "p95Ms": 1153.13,
+        "slow": 0,
+        "unmatched": 2100
+      },
+      "fileNames": [
+        "api-2-out.log"
+      ],
+      "fileSize": 480695,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #3557c5ba485c",
+        "cron": "3 rows #105c52de490a",
+        "cronSummary": {
+          "dones": 407,
+          "fails": 0,
+          "jobs": 3,
+          "starts": 407
+        },
+        "dailyStats": "2 rows #672bf29a245c",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06"
+        ],
+        "hourlyStats": "24 rows #dbfbb5df0cae",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 593.732,
+          "errors": 1030,
+          "matched": 3088,
+          "max": 1198.69,
+          "p95Ms": 1153.13,
+          "slow": 0,
+          "unmatched": 2100
+        },
+        "unmatchedCount": 2100,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "a damaged archive followed by a good copy": {
+    "messages": [
+      "Could not read cut.tar.gz (damaged, encrypted or unsupported)",
+      "Parsed 3,088 requests"
+    ],
+    "mongo": {
+      "fileNames": [],
+      "fileSize": 0,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "fileNames": [],
+      "fileSize": 0,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "again": {
+        "avg": 593.732,
+        "errors": 1030,
+        "matched": 3088,
+        "max": 1198.69,
+        "p95Ms": 1153.13,
+        "slow": 0,
+        "unmatched": 2100
+      },
+      "fileNames": [
+        "api-2-out.log"
+      ],
+      "fileSize": 480695,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #3557c5ba485c",
+        "cron": "3 rows #105c52de490a",
+        "cronSummary": {
+          "dones": 407,
+          "fails": 0,
+          "jobs": 3,
+          "starts": 407
+        },
+        "dailyStats": "2 rows #672bf29a245c",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06"
+        ],
+        "hourlyStats": "24 rows #dbfbb5df0cae",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 593.732,
+          "errors": 1030,
+          "matched": 3088,
+          "max": 1198.69,
+          "p95Ms": 1153.13,
+          "slow": 0,
+          "unmatched": 2100
+        },
+        "unmatchedCount": 2100,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "zip with only a damaged log": {
+    "messages": [
+      "Could not read api-out.log (damaged, encrypted or unsupported)"
+    ],
+    "mongo": {
+      "fileNames": [],
+      "fileSize": 0,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "fileNames": [],
+      "fileSize": 0,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "fileNames": [],
+      "fileSize": 0,
+      "hasData": false,
+      "report": null
     }
   },
   "a log beside a damaged access log": {
@@ -3833,52 +4181,10 @@
       }
     },
     "pm2": {
-      "again": {
-        "avg": 593.732,
-        "errors": 1030,
-        "matched": 3088,
-        "max": 1198.69,
-        "p95Ms": 1153.13,
-        "slow": 0,
-        "unmatched": 2100
-      },
-      "fileNames": [
-        "api-2-out.log"
-      ],
-      "fileSize": 480695,
-      "hasData": true,
-      "report": {
-        "api": "54 rows #3557c5ba485c",
-        "cron": "3 rows #105c52de490a",
-        "cronSummary": {
-          "dones": 407,
-          "fails": 0,
-          "jobs": 3,
-          "starts": 407
-        },
-        "dailyStats": "2 rows #672bf29a245c",
-        "dates": [
-          "2026-01-05",
-          "2026-01-06"
-        ],
-        "hourlyStats": "24 rows #dbfbb5df0cae",
-        "methods": [
-          "GET",
-          "POST",
-          "PUT"
-        ],
-        "summary": {
-          "avg": 593.732,
-          "errors": 1030,
-          "matched": 3088,
-          "max": 1198.69,
-          "p95Ms": 1153.13,
-          "slow": 0,
-          "unmatched": 2100
-        },
-        "unmatchedCount": 2100,
-        "unmatchedSample": "40 rows #03b542b62926"
-      }
+      "fileNames": [],
+      "fileSize": 0,
+      "hasData": false,
+      "report": null
     }
   },
   "a good copy of a damaged log appended": {

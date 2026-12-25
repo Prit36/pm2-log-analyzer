@@ -24,6 +24,20 @@ export const IMPORTS = {
   "zip with large logs": [{ files: ["large.zip"] }],
   "zip with a damaged log": [{ files: ["damaged.zip"] }],
   "zip with a damaged access log": [{ files: ["damaged-access.zip"] }],
+  "good sibling of a damaged pm2 log": [{ files: ["damaged-pair.zip"] }],
+  "append after damaged pm2 log": [
+    { files: ["api-2-out.log"] },
+    { files: ["damaged-only.zip"], append: true },
+    { files: ["api-out.log"], append: true },
+  ],
+  "append after damaged access log": [
+    { files: ["damaged-access.zip"] },
+    { files: ["access.log"], append: true },
+  ],
+  "a damaged archive followed by a good copy": [
+    { files: ["cut.tar.gz"] },
+    { files: ["api-2-out.log"], append: true },
+  ],
   "zip with only a damaged log": [{ files: ["damaged-only.zip"] }],
   "a log beside a damaged access log": [{ files: ["mongod.log", "damaged-access.zip"] }],
   // Of files with the same bytes the first is read, and the next one only if that fails.

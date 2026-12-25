@@ -10,14 +10,6 @@ import { join } from "node:path";
 /** Differences that are there on purpose or wait for a decision, see `docs/architecture`. */
 const KNOWN = [
   {
-    why: "tasks.md: only the browser keeps the first part of a damaged PM2 log",
-    is: ({ title }) => title === "zip with only a damaged log",
-  },
-  {
-    why: "tasks.md: only the browser keeps the logs before the damage in an archive",
-    is: ({ title, path }) => title === "good copies beside a cut tar" && path.startsWith("pm2"),
-  },
-  {
     why: "ADR 2: only the browser takes unrecognized files in archives for PM2 logs",
     is: ({ path }) => /^pm2 (> .*)?(unmatched|unmatchedCount|fileNames|fileSize)$/.test(path),
   },

@@ -43,29 +43,27 @@ export class FileImport {
   readonly #queue: Task[] = [];
   readonly #running = new Set<Task>();
   readonly #unread: ImportSummary["unread"] = [];
-  /** Places of damaged logs that were read before; this import takes copies of them instead. */
-  readonly #replaced: ReadonlySet<string>;
-  /** Entries that could not be decoded, before it was known of which kind they are. */
-  readonly #damaged: { order: LogOrder; content: LogContent }[] = [];
-  /** Places of damaged logs that others were left out as copies of. A new import can read those. */
-  readonly replaceable = new Set<string>();
+  /** Failed tasks from earlier attempts, skipped before duplicate detection. */
+  readonly #excluded: ReadonlySet<string>;
+  /** A failed task may have streamed partial logs, or prevented a good copy from being read. */
+  readonly failed = new Set<string>();
   #threadsPerArchive = 1;
 
   /** What the decoders find in archives. */
   readonly #host: Host;
 
   /**
-   * `loaded` are the logs that new ones are compared with, and `replaced` those from `replaceable`
+   * `loaded` are the logs that new ones are compared with, and `excluded` the failed tasks
    * of earlier imports of the same files. `onLoaded` learns of the new logs.
    */
   constructor(
     options: ImportOptions,
     loaded: [LogKind, LogContent][],
-    replaced: ReadonlySet<string>,
+    excluded: ReadonlySet<string>,
     onLoaded: (kind: LogKind, contents: LogContent[]) => void,
   ) {
     this.#options = options;
-    this.#replaced = replaced;
+    this.#excluded = excluded;
     this.#claims = new ContentClaims(loaded);
     this.#progress = new Progress((percent) => {
       if (!this.#abort.signal.aborted) options.onProgress(percent);
@@ -83,7 +81,7 @@ export class FileImport {
     this.#host = {
       claims: this.#claims,
       signal: this.#abort.signal,
-      isReplaced: (order) => this.#replaced.has(String(order)),
+      isReplaced: (order) => this.#excluded.has(String(order)),
       openLog: (order, log, content) => this.#kinds[log.kind].open(order, log, content),
       addArchive: async (name, buffer, place, content) => {
         if (place.depth >= MAX_ARCHIVE_DEPTH) return;
@@ -177,12 +175,9 @@ export class FileImport {
     if (left.length === 0) this.#allDecoded.resolve();
   }
 
-  /** Loads the logs of a kind, unless a good copy of a damaged one was left out. */
+  /** Discard uncommitted shards before retrying without the damaged sources. */
   #finish(logs: KindImport): Promise<number> {
-    const damaged = [...this.#damaged, ...logs.damaged];
-    const copied = damaged.filter(({ content }) => this.#claims.hasCopy(content));
-    if (copied.length === 0) return logs.finish();
-    for (const { order } of copied) this.replaceable.add(String(order));
+    if (this.failed.size === 0) return logs.finish();
     logs.cancel();
     return Promise.resolve(0);
   }
@@ -281,7 +276,7 @@ export class FileImport {
     } catch (error) {
       this.#decoders.drop(threads);
       this.#fail(task.name, error);
-      if (!task.holds) this.#damaged.push(task);
+      this.failed.add(String(task.order));
     }
     this.#running.delete(task);
     onProgress(1);

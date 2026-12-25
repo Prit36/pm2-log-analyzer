@@ -89,28 +89,28 @@ export class BrowserEngine implements LogEngine {
     return readReport(kind, report);
   }
 
-  /** Reads files, and does so again if there are good copies of logs that turn out damaged. */
+  /** Retries failed decodes without the damaged entries. Each retry excludes at least one more task. */
   async #import(
     options: ImportOptions,
     read: (run: FileImport) => ReturnType<FileImport["files"]>,
   ): Promise<ImportSummary | undefined> {
     const startedAt = performance.now();
-    const replaced = new Set<string>();
+    const excluded = new Set<string>();
     const unread: ImportSummary["unread"] = [];
     for (;;) {
-      const run = await this.#start(options, replaced);
+      const run = await this.#start(options, excluded);
       const found = run && (await read(run));
-      if (!found) return undefined;
+      if (!found || run !== this.#running) return undefined;
       const known = new Set(unread.map(({ name }) => name));
       unread.push(...found.unread.filter(({ name }) => !known.has(name)));
-      if (run.replaceable.size === 0) {
+      if (run.failed.size === 0) {
         return { unread, alreadyIn: found.alreadyIn, wallMs: performance.now() - startedAt };
       }
-      for (const place of run.replaceable) replaced.add(place);
+      for (const place of run.failed) excluded.add(place);
     }
   }
 
-  async #start(options: ImportOptions, replaced: Set<string>): Promise<FileImport | undefined> {
+  async #start(options: ImportOptions, excluded: Set<string>): Promise<FileImport | undefined> {
     this.cancel();
     const number = this.#lastImport;
     const { FileImport } = await importCode();
@@ -130,6 +130,6 @@ export class BrowserEngine implements LogEngine {
         if (this.#loaded.delete(parser)) onLogsLost(kind);
       };
     };
-    return (this.#running = new FileImport(options, append ? loaded : [], replaced, onLoaded));
+    return (this.#running = new FileImport(options, append ? loaded : [], excluded, onLoaded));
   }
 }

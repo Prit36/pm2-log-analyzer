@@ -3,6 +3,15 @@
 Newest first. Every entry is one or more commits, checked with what is now
 `pnpm check`, and names what was found on the way.
 
+## 16. Discard damaged imports before retrying
+
+- A failed browser decoder excludes just its ZIP entry or the failed stream on retry. Discarding
+  its uncommitted shards also drops partial PM2 and Nginx data. A good sibling, a duplicate in
+  another archive and a good copy appended later can all be imported.
+- This uses the existing retry path. Healthy files are read once. No ZIP log CRC pass was added.
+- Removed both damaged-input exceptions from the parity test. All 235 comparisons passed,
+  including append after damage and recovery of a good sibling.
+
 ## 15. Recovering from a parser failure
 
 - A worker crash now drops that parser's loaded contents and clears its dashboard immediately.

@@ -68,11 +68,6 @@ class Finds {
   async settle(): Promise<void> {
     await Promise.all(this.#archives);
   }
-
-  /** Ends the logs that did not come to their end. */
-  fail(): void {
-    for (const stream of this.#streams.values()) stream.fail();
-  }
 }
 
 /** The first piece of a decoder's input is small, so that it starts early. */
@@ -144,13 +139,8 @@ export async function decodeEntryTask(
     const source = bytes instanceof Blob ? bytes : new Blob([bytes]);
     return inflateParallel(threads, { ...job, source }, onEvent);
   };
-  try {
-    if (threads.length === 1 || !(await decodeTogether())) await decodeAlone();
-    await finds.settle();
-  } catch (error) {
-    finds.fail();
-    throw error;
-  }
+  if (threads.length === 1 || !(await decodeTogether())) await decodeAlone();
+  await finds.settle();
 }
 
 /** Decodes a RAR, 7z or TAR file. */
@@ -199,22 +189,17 @@ export async function decodeArchiveTask(
     else if (isNew) undecided.push({ id, content, isNew });
   };
 
-  try {
-    await decodeArchive({ file, threads, signal, onEvent, onProgress });
-    await finds.settle();
-    const again = new Map<number, LogContent>();
-    for (const { id, content, isNew } of undecided) if (await isNew) again.set(id, content);
-    if (again.size > 0) {
-      const pass = { only: [...again.keys()] };
-      const onEventAgain = (event: DecoderEvent) => {
-        if (event.type === "log") {
-          finds.log(event.id, [...order, event.id], event.log, again.get(event.id)!);
-        } else if (event.type !== "archive") finds.bytes(event);
-      };
-      await decodeArchive({ file, threads, signal, pass, onEvent: onEventAgain });
-    }
-  } catch (error) {
-    finds.fail();
-    throw error;
+  await decodeArchive({ file, threads, signal, onEvent, onProgress });
+  await finds.settle();
+  const again = new Map<number, LogContent>();
+  for (const { id, content, isNew } of undecided) if (await isNew) again.set(id, content);
+  if (again.size > 0) {
+    const pass = { only: [...again.keys()] };
+    const onEventAgain = (event: DecoderEvent) => {
+      if (event.type === "log") {
+        finds.log(event.id, [...order, event.id], event.log, again.get(event.id)!);
+      } else if (event.type !== "archive") finds.bytes(event);
+    };
+    await decodeArchive({ file, threads, signal, pass, onEvent: onEventAgain });
   }
 }

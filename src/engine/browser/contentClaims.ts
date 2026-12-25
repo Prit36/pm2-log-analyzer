@@ -38,7 +38,6 @@ export class ContentClaims {
   readonly alreadyIn = new Set<LogKind>();
   readonly #loaded = new Map<LogContent, LogKind>();
   readonly #bySize = new Map<number, LogContent[]>();
-  readonly #copied = new Set<LogContent>();
 
   constructor(loaded: Iterable<[LogKind, LogContent]>) {
     for (const [kind, content] of loaded) {
@@ -76,13 +75,7 @@ export class ContentClaims {
     return same < 0 || this.#reject(earlier[same]!);
   }
 
-  /** Whether a log was left out as a copy of this one. */
-  hasCopy(content: LogContent): boolean {
-    return this.#copied.has(content);
-  }
-
   #reject(original: LogContent): false {
-    this.#copied.add(original);
     const kind = this.#loaded.get(original);
     if (kind) this.alreadyIn.add(kind);
     return false;

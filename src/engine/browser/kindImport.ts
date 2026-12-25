@@ -16,8 +16,6 @@ type Log = { order: LogOrder; file: LogFile; content: LogContent };
 export type LogStream = {
   chunk(buffer: ArrayBuffer): void;
   end(size: number): void;
-  /** The rest of the log cannot be decoded. */
-  fail(): void;
 };
 
 /** What an import does with the logs of one kind. */
@@ -28,10 +26,6 @@ export class KindImport {
   readonly #onLoaded: (contents: LogContent[]) => void;
   readonly #parser: Remote<LogParser<ParsedContent>>;
   readonly #logs = new Set<Log>();
-  /** Failed logs of which the parser has yet to say whether it keeps them. */
-  readonly #failing: Promise<void>[] = [];
-  /** The logs that could not be decoded to their end. */
-  readonly damaged: { order: LogOrder; content: LogContent }[] = [];
   /** Bytes that the parser expects of logs that are not open yet. */
   #expected = 0;
   #hasBegun = false;
@@ -84,23 +78,13 @@ export class KindImport {
       end: (decodedSize) => {
         // The size at the end of a gzip file can be wrong.
         log.file.size = decodedSize;
-        if (!this.#isOver) tell(this.#parser.close(id, false));
-      },
-      fail: () => {
-        if (this.#isOver) return;
-        this.damaged.push(log);
-        const closed = this.#parser.close(id, true).then((isKept) => {
-          if (!isKept) this.#logs.delete(log);
-        });
-        tell(closed);
-        this.#failing.push(closed);
+        if (!this.#isOver) tell(this.#parser.close(id));
       },
     };
   }
 
   /** Loads the logs. Returns how many there are. */
   async finish(): Promise<number> {
-    await Promise.all(this.#failing);
     if (this.#isOver) return 0;
     if (this.#logs.size === 0) {
       this.cancel();

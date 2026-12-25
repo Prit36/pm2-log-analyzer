@@ -18,10 +18,6 @@ import the same files on both targets, which holds them together.
 
 - An archive with "error" in its name, such as `error-logs.zip`: the browser imports it, the
   desktop ignores it like an error log.
-- A damaged PM2 or Nginx log: the browser keeps what came before the damage and says so, the desktop
-  leaves the log out. For MongoDB both leave it out. In the same way, the browser keeps the logs
-  before the damage in a RAR, 7z or TAR archive, and the desktop leaves the whole archive out. If a
-  good copy of a PM2 or Nginx log is added later, the browser says that it is already loaded.
 - A chosen file that no rule knows: the browser takes it for the kind of the open dashboard, the
   desktop for a PM2 log.
 - [ADR 2](decisions/0002-unmatched-lines-of-unknown-files.md): should lines of unrecognized files

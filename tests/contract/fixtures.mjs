@@ -64,6 +64,7 @@ export function writeFixtures() {
     "damaged-access.zip",
     damage(zip({ "api-2-out.log": half(pm2), "access.log": nginx }), nginx),
   );
+  write("damaged-pair.zip", damage(zip({ "api-out.log": pm2, "api-2-out.log": half(pm2) }), pm2));
   write("damaged-only.zip", damage(zip({ "api-out.log": pm2 }), pm2));
   write(
     "damaged-first.zip",
