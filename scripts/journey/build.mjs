@@ -5,7 +5,7 @@
  *
  * Sources:
  *   - git history (every commit, its message, size and the "A -> B ms" figures in it)
- *   - scripts/bench/*history*.json (every bench session the bench scripts appended)
+ *   - scripts/bench/*history*.json (every bench session; new ones go to history.json)
  *   - before -> after tables in README.md and docs/*.md
  *   - the dated Project Learnings in AGENTS.md
  *
@@ -263,8 +263,14 @@ function numericFields(object) {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-/** history.json -> pm2, mongo_history.json -> mongodb, ... */
+/** What a session is about. The file tells it for the sessions before December 2026. */
 function appOf(file, entry) {
+  if (entry.loaded) {
+    if (entry.inputs.length > 1) return "batch";
+    if (/\.(zip|rar|7z|tar|t?gz|t?xz|t?bz2)$/i.test(entry.inputs[0].name)) return "archive";
+    const [kind] = Object.keys(entry.loaded);
+    return kind === "mongo" ? "mongodb" : kind;
+  }
   const stem = basename(file, ".json").replace(/_?history$/, "");
   if (stem === "") return "pm2";
   if (stem.includes("batch")) return "batch";
@@ -313,6 +319,8 @@ function readSessions() {
         const mb = round((e.inputBytes ?? 0) / 1048576, 1);
         for (const target of ["browser", "native"]) {
           const m = metricsOf(e.summary[target]);
+          const wall = stat(e.summary[target]?.wallMs, "wallMs");
+          if (wall) m[target === "native" ? "native" : "parse"] = wall;
           if (Object.keys(m).length === 0) continue;
           sessions.push({ ...base, target, corpus, key, mb, inputs: names, m });
         }

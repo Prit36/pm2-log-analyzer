@@ -43,4 +43,4 @@ ZIP regression check (three runs): browser mean 1,182 ms, desktop mean 531 ms, w
 
 Encrypted and split-volume archives are unsupported.
 
-Build with `pnpm build:exe`, then use `node scripts/bench/bench_import_batch.mjs --target both --runs 3 --no-history --skip-build <archive>`. Set `WEBVIEW2_USER_DATA_FOLDER` to a fresh benchmark profile to avoid persisted date filters. Full-size local corpora are not committed. Compact statistics are saved in [archive_formats_results.json](../scripts/bench/archive_formats_results.json).
+Build with `pnpm build:exe`, then use `pnpm bench --target both --runs 3 --no-history --skip-build <archive>`. Each run has a fresh profile. Full-size local corpora are not committed. Compact statistics are saved in [archive_formats_results.json](../scripts/bench/archive_formats_results.json).

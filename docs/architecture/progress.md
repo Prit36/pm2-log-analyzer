@@ -1,7 +1,53 @@
 # Progress
 
-Newest first. Every entry is one or more commits, checked with `pnpm lint`, `pnpm build`, the crate
-tests and `pnpm test:contract`, and names what was found on the way.
+Newest first. Every entry is one or more commits, checked with what is now
+`pnpm check`, and names what was found on the way.
+
+## 8. Checks, tests and tools
+
+- `pnpm check` runs every check, and CI runs it on each push. `pnpm check:architecture` checks the
+  import directions, cycles, unused files and exports, single homes for browser features, and that
+  the documents name files that exist.
+- Tests for the MongoDB, Nginx and Xlsx cores, for constants that Rust and TypeScript both have
+  (`tests/unit/constants.json`), and for the messages in the contract tests.
+- One benchmark program, `pnpm bench <files…>`, in place of nine that were mostly copies: for each
+  kind of log, in a browser or on the desktop. `bench:mongo`, `bench:nginx`, `bench:zip`,
+  `bench:native`, `bench:native:mongo` and `bench:batch` are gone. It no longer reports the time to
+  extract an archive, as logs are parsed while they are extracted, nor the JavaScript and Wasm heaps,
+  which the memory of all processes includes.
+- One hook for it in the page instead of four, recorded where every import ends. The entries that an
+  archive import skips were counted through workers and Wasm for one of them only.
+- What one value looks like is said once for the page and the Excel files: methods, statuses, error
+  rates, MongoDB operations and severities, kinds of user agents.
+- `CutLine` in `simd-core` puts lines together that two pieces of a log share. Every core did that
+  itself.
+- Found and fixed: the desktop kept only the last four results for the page to fetch, so it could
+  drop one that the page had not fetched yet.
+- Found and fixed: the unit test for cron jobs in `pm2-core` failed since the filter format changed.
+
+## 7. Engines, sessions and dashboards
+
+- [ADR 5](decisions/0005-one-engine-contract.md): one `LogEngine` interface with two implementations,
+  one for the browser and one for the desktop. Rust puts all reports together for both.
+- [ADR 6](decisions/0006-layers.md): the page has layers, and a dashboard describes itself in one
+  place.
+- [ADR 7](decisions/0007-state-and-stale-answers.md): `src/session` runs imports and filter changes
+  the same way on both targets and for all kinds.
+- One way to call workers (`src/workers/rpc.ts`), one parser worker for all kinds, and one decoder
+  for each archive format.
+- One store factory and one page frame, filter bar frame and inspector frame for the dashboards.
+- Found and fixed in the browser: Cancel only stopped the kind whose dashboard was open. A cancelled
+  import that would replace the PM2 logs lost them. A second request to a PM2 or MongoDB worker could
+  leave the first unanswered. Adding the same Nginx log twice counted it twice. An archive with only
+  copies of loaded logs said that it had no valid logs.
+- Found and fixed on the desktop: a filter change during an import hid its report. PM2 endpoint
+  numbers were rounded.
+- Found and fixed: the Nginx drawer stayed open after an import.
+- Changed messages: one for all kinds of an import instead of one for each. A file of an unknown
+  format gives "No valid API, MongoDB or Nginx logs found in the selected files" instead of a list of
+  formats. A share of zero is "0%". The box of unread Nginx lines also says how many it shows.
+- The theme is stored in `log-analyzer-preferences`. The place where older versions had it is still
+  read.
 
 ## 6. What the cores share
 

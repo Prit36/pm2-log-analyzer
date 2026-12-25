@@ -1,338 +1,230 @@
 /**
- * Benchmark the REAL browser app (Chromium + Vite preview + Web Worker).
+ * Times how fast the app shows the logs in files, and new reports when the filters change:
  *
- * Defaults: test_data/api-out-5gb.log × 5 runs
+ *   pnpm bench <files…> [--target browser|native|both] [--runs 3] [--note "why"]
+ *              [--exe <path of the desktop app>] [--skip-build] [--no-history]
  *
- * Usage:
- *   pnpm bench
- *   pnpm bench -- --note "baseline"
- *   node scripts/bench/bench.mjs --runs 3 --note "quick"
- *
- * History: scripts/bench/history.json
+ * The files can be logs of any kind and archives, and are imported together. Each run starts the
+ * app anew. The results are added to `history.json`, which `pnpm journey` draws.
  */
-import { spawn } from "node:child_process";
 import { execSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { createServer } from "node:net";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { browserApp, desktopApp } from "./apps.mjs";
+import { watchMemory } from "./memory.mjs";
 
-const HISTORY_PATH = resolve("scripts/bench/history.json");
-const PORT = 4173;
-const BASE = `http://127.0.0.1:${PORT}`;
+const HISTORY = join(import.meta.dirname, "history.json");
+const IMPORT_TIMEOUT = 15 * 60_000;
+const MB = 1024 * 1024;
 
-function parseArgs(argv) {
-  const args = { file: "test_data/api-out-5gb.log", runs: 5, note: "", skipBuild: false };
-  const rest = [];
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === "--runs") args.runs = Math.max(1, Number(argv[++i]) || 5);
-    else if (a === "--note") args.note = argv[++i] ?? "";
-    else if (a === "--skip-build") args.skipBuild = true;
-    else if (a.startsWith("-")) {
-      console.error("Unknown flag:", a);
-      process.exit(1);
-    } else rest.push(a);
-  }
-  if (rest[0]) args.file = rest[0];
-  return args;
-}
-
-function avg(nums) {
-  return nums.reduce((a, b) => a + b, 0) / nums.length;
-}
-
-function stddev(nums) {
-  if (nums.length < 2) return 0;
-  const m = avg(nums);
-  return Math.sqrt(avg(nums.map((n) => (n - m) ** 2)));
-}
-
-/** Average numeric fields across objects that share the same keys. */
-function avgObjects(objs) {
-  if (!objs.length) return null;
-  const keys = Object.keys(objs[0]).filter((k) => Number.isFinite(objs[0][k]));
-  const out = {};
-  for (const k of keys) {
-    const vals = objs.map((o) => o[k]).filter(Number.isFinite);
-    if (vals.length) out[k] = avg(vals);
-  }
-  // Preserve non-numeric kind/label from first object when present
-  if (objs[0].kind !== undefined && !Number.isFinite(objs[0].kind)) out.kind = objs[0].kind;
-  return out;
-}
-
-function fmtStageLine(stages, reaggAvg) {
-  if (!stages) return null;
-  const n = (k) => (Number.isFinite(stages[k]) ? stages[k].toFixed(0) : "?");
-  let line =
-    `stages (avg ms): wasmInit=${n("wasmCompileMs")} pool=${n("shardPoolInitMs")} ` +
-    `read=${n("readMs")} copy=${n("copyIngestMs")} feed=${n("feedMs")} ` +
-    `endShard=${n("endShardMs")} meta=${n("metaWireMs")} merge=${n("mergeMetaMs")} ` +
-    `firstReagg=${n("firstReaggMs")} (shard=${n("shardReaggMaxMs")} decode=${n("decodePartialsMs")} finish=${n("finishApiMs")})`;
-  if (reaggAvg) {
-    const r = (k) => (Number.isFinite(reaggAvg[k]) ? reaggAvg[k].toFixed(0) : "?");
-    line += ` | reagg shard=${r("shardReaggMaxMs")} decode=${r("decodePartialsMs")} finish=${r("finishApiMs")}`;
-  }
-  return line;
-}
-
-function gitMeta() {
-  try {
-    return {
-      commit: execSync("git rev-parse --short HEAD", { encoding: "utf8" }).trim(),
-      dirty: execSync("git status --porcelain", { encoding: "utf8" }).trim().length > 0,
-    };
-  } catch {
-    return { commit: null, dirty: null };
-  }
-}
-
-function loadHistory() {
-  if (!existsSync(HISTORY_PATH)) return [];
-  return JSON.parse(readFileSync(HISTORY_PATH, "utf8"));
-}
-
-function portFree(port) {
-  return new Promise((resolvePromise) => {
-    const s = createServer();
-    s.once("error", () => resolvePromise(false));
-    s.once("listening", () => s.close(() => resolvePromise(true)));
-    s.listen(port, "127.0.0.1");
-  });
-}
-
-function run(cmd, args, opts = {}) {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn(cmd, args, {
-      stdio: opts.stdio ?? "inherit",
-      env: { ...process.env, ...opts.env },
-      shell: opts.shell ?? false,
-    });
-    child.on("error", reject);
-    child.on("close", (code) => {
-      if (code !== 0) reject(new Error(`${cmd} ${args.join(" ")} exited ${code}`));
-      else resolvePromise();
-    });
-  });
-}
-
-function runCapture(cmd, args) {
-  return new Promise((resolvePromise, reject) => {
-    const chunks = [];
-    const errChunks = [];
-    const child = spawn(cmd, args, {
-      stdio: ["ignore", "pipe", "pipe"],
-      env: process.env,
-    });
-    child.stdout.on("data", (d) => chunks.push(d));
-    child.stderr.on("data", (d) => errChunks.push(d));
-    child.on("error", reject);
-    child.on("close", (code) => {
-      const stdout = Buffer.concat(chunks).toString("utf8").trim();
-      const stderr = Buffer.concat(errChunks).toString("utf8");
-      if (code !== 0) reject(new Error(`${args.join(" ")} exited ${code}\n${stderr}\n${stdout}`));
-      else {
-        try {
-          resolvePromise(JSON.parse(stdout.split("\n").filter(Boolean).at(-1)));
-        } catch {
-          reject(new Error(`invalid JSON\n${stdout}\n${stderr}`));
-        }
-      }
-    });
-  });
-}
-
-async function waitForServer(url, ms = 60000) {
-  const t0 = Date.now();
-  while (Date.now() - t0 < ms) {
-    try {
-      const res = await fetch(url);
-      if (res.ok || res.status === 404) return;
-    } catch {
-      // retry
-    }
-    await new Promise((r) => setTimeout(r, 300));
-  }
-  throw new Error(`Server not ready: ${url}`);
-}
-
-const { file, runs, note, skipBuild } = parseArgs(process.argv.slice(2));
-const absFile = resolve(file);
-if (!existsSync(absFile)) {
-  console.error("Log file not found:", absFile);
+const { values: options, positionals } = parseArgs({
+  // pnpm passes the "--" on that some put before the options.
+  args: process.argv.slice(2).filter((arg) => arg !== "--"),
+  allowPositionals: true,
+  options: {
+    target: { type: "string", default: "browser" },
+    runs: { type: "string", default: "3" },
+    note: { type: "string" },
+    exe: { type: "string", default: "desktop/target/release/app.exe" },
+    "skip-build": { type: "boolean", default: false },
+    "no-history": { type: "boolean", default: false },
+  },
+});
+const runs = Number(options.runs);
+const targets = options.target === "both" ? ["browser", "native"] : [options.target];
+if (
+  positionals.length === 0 ||
+  !(runs >= 1) ||
+  targets.some((it) => it !== "browser" && it !== "native")
+) {
+  console.error(
+    'Usage: pnpm bench <files…> [--target browser|native|both] [--runs 3] [--note "…"]',
+  );
   process.exit(1);
 }
+const paths = positionals.map((path) => resolve(path));
+const inputs = paths.map((path) => ({ name: basename(path), bytes: statSync(path).size }));
 
-console.log("Benchmark target: REAL browser app (Chromium + Web Worker + SolidJS)");
-console.log(`File: ${absFile}`);
-console.log(`Runs: ${runs}`);
-if (note) console.log(`Note: ${note}`);
+const click = (selector) => (page) => page.click(selector);
+const fill = (id, value) => (page) => page.fill(`[data-testid="${id}"]`, value);
 
-if (!skipBuild) {
-  console.log("\nBuilding production bundle…");
-  await run(process.execPath, [resolve("node_modules/vite/bin/vite.js"), "build"]);
-} else if (!existsSync(resolve("dist/index.html"))) {
-  console.error("dist/ missing — run without --skip-build");
-  process.exit(1);
-}
-
-if (!(await portFree(PORT))) {
-  console.error(`Port ${PORT} in use — stop other preview servers`);
-  process.exit(1);
-}
-
-console.log(`Starting preview on ${BASE} …`);
-const preview = spawn(
-  process.execPath,
-  [
-    resolve("node_modules/vite/bin/vite.js"),
-    "preview",
-    "--host",
-    "127.0.0.1",
-    "--port",
-    String(PORT),
-    "--strictPort",
+/** Changes of the filters that need a new report. */
+const FILTER_CHANGES = {
+  pm2: [fill("filter-status", "2xx"), fill("filter-status", "all"), fill("filter-min-ms", "50")],
+  mongo: [
+    click('[data-testid="mongo-filter-plan-collscan"]'),
+    click('[data-testid="mongo-filter-plan-all"]'),
+    click('[data-testid="mongo-filter-duration-500"]'),
   ],
-  { stdio: ["ignore", "pipe", "pipe"], env: process.env },
-);
-preview.stderr.on("data", (d) => process.stderr.write(d));
-preview.stdout.on("data", (d) => process.stderr.write(d));
+  nginx: [
+    click('[data-testid="nginx-filter-status"] [aria-label="5xx"]'),
+    click('[data-testid="nginx-filter-status"] [aria-label="All status"]'),
+  ],
+};
 
-try {
-  await waitForServer(BASE);
+/** Runs in the page: notes when the next import starts and is on the screen. */
+function watchImport() {
+  const probe = { startedAt: 0, readyAt: 0, longestFrameMs: 0 };
+  window.__probe = probe;
+  delete window.__BENCH__;
+  const start = () => (probe.startedAt = performance.now());
+  addEventListener("change", start, { capture: true, once: true });
+  let last = performance.now();
+  let isDone = false;
+  const frame = () => {
+    const now = performance.now();
+    if (probe.startedAt > 0) probe.longestFrameMs = Math.max(probe.longestFrameMs, now - last);
+    last = now;
+    // The frame after the one that painted the dashboard.
+    if (isDone) probe.readyAt = now;
+    else requestAnimationFrame(frame);
+    isDone = window.__BENCH__ !== undefined;
+  };
+  requestAnimationFrame(frame);
+}
 
-  const iterations = [];
-  for (let i = 1; i <= runs; i++) {
-    console.log(`--- run ${i}/${runs} ---`);
-    const r = await runCapture(process.execPath, [
-      resolve("scripts/bench/runBrowserOnce.mjs"),
-      BASE,
-      absFile,
-    ]);
-    iterations.push(r);
-    console.log(
-      `  parse ${r.parse.wallSec.toFixed(2)}s (app)  ready ${r.parse.uploadToReadySec.toFixed(2)}s  ${r.parse.throughputMBps.toFixed(1)} MB/s  RSS peak ${r.memory.browserRssPeakMB?.toFixed?.(0) ?? "?"} MB  reaggAvg ${r.reaggregate.avgWallMs?.toFixed?.(0) ?? "?"} ms`,
+async function importFiles({ page, pid, give }) {
+  const errors = [];
+  page.onError((message) => errors.push(message));
+  const memory = await watchMemory(pid);
+  await page.evaluate(watchImport);
+  await give(paths);
+  await page.waitForFunction(() => window.__probe.readyAt > 0, undefined, IMPORT_TIMEOUT);
+  const { before, peak, after } = memory.stop();
+  const { probe, bench, phases, message } = await page.evaluate(() => ({
+    probe: window.__probe,
+    bench: window.__BENCH__,
+    phases: performance.getEntriesByType("measure").map(({ name, duration }) => [name, duration]),
+    message: document.querySelector('[data-testid="toast"]')?.textContent,
+  }));
+  const kinds = Object.keys(bench.loaded);
+  if (errors.length > 0) throw new Error(errors.join("\n"));
+  if (kinds.length === 0) throw new Error(`Nothing was imported: ${message}`);
+  const measures = {
+    phases: Object.fromEntries(phases),
+    uiReadyMs: probe.readyAt - probe.startedAt,
+    wallMs: bench.wallMs,
+    throughputMBps:
+      Object.values(bench.loaded).reduce((sum, { bytes }) => sum + bytes, 0) /
+      MB /
+      (bench.wallMs / 1000),
+    longestFrameMs: probe.longestFrameMs,
+    rssBeforeMB: before,
+    rssPeakMB: peak,
+    rssAfterMB: after,
+  };
+  return { loaded: bench.loaded, message, measures };
+}
+
+/** How long each change of a dashboard's filters takes. */
+async function changeFilters(page, kind) {
+  await page.click(`[data-testid="app-switcher-${kind}"]`);
+  const times = () => page.evaluate(() => window.__BENCH__.reportMs);
+  const before = (await times()).length;
+  for (const [index, change] of FILTER_CHANGES[kind].entries()) {
+    await change(page);
+    await page.waitForFunction(
+      (count) => window.__BENCH__.reportMs.length > count,
+      before + index,
+      60_000,
     );
   }
+  return (await times()).slice(before);
+}
 
-  const parseWallSec = iterations.map((r) => r.parse.wallSec);
-  const readySec = iterations.map((r) => r.parse.uploadToReadySec);
-  const throughput = iterations.map((r) => r.parse.throughputMBps);
-  const peakRss = iterations.map((r) => r.memory.browserRssPeakMB).filter(Number.isFinite);
-  const peakHeap = iterations.map((r) => r.memory.jsHeapPeakMB).filter(Number.isFinite);
-  const reaggAvg = iterations.map((r) => r.reaggregate.avgWallMs).filter(Number.isFinite);
+async function run(app) {
+  const opened = await app.open();
+  try {
+    const { loaded, message, measures } = await importFiles(opened);
+    const reaggMs = {};
+    for (const kind of Object.keys(loaded)) {
+      reaggMs[kind] = await changeFilters(opened.page, kind);
+    }
+    const reaggAvgMs = average(Object.values(reaggMs).flat());
+    return { loaded, message, measures: { ...measures, reaggMs, reaggAvgMs } };
+  } finally {
+    await opened.close();
+  }
+}
 
-  const parseStages = iterations.map((r) => r.stages).filter(Boolean);
-  const stagesAvg = avgObjects(parseStages);
-  // Flatten all filter-reagg stage blobs across runs, then average numeric fields
-  const reaggStageBlobs = iterations.flatMap((r) => r.reaggregate?.stages ?? []).filter(Boolean);
-  const reaggStagesAvg = avgObjects(reaggStageBlobs);
+const average = (values) => values.reduce((sum, value) => sum + value, 0) / values.length;
 
+function summarize(rows) {
+  const summary = {};
+  for (const [name, first] of Object.entries(rows[0])) {
+    if (typeof first !== "number") continue;
+    const values = rows.map((row) => row[name]);
+    summary[name] = { avg: average(values), min: Math.min(...values), max: Math.max(...values) };
+  }
+  return summary;
+}
+
+function print(target, summary) {
+  const { uiReadyMs, wallMs, throughputMBps, rssPeakMB, reaggAvgMs, longestFrameMs } = summary;
+  const line = (label, { avg, min, max }, unit) =>
+    console.log(
+      `  ${label.padEnd(16)}${avg.toFixed(0).padStart(6)} ${unit}  (${min.toFixed(0)}–${max.toFixed(0)})`,
+    );
+  console.log(`${target}, ${runs === 1 ? "1 run" : `average of ${runs} runs`}`);
+  line("On the screen", uiReadyMs, "ms");
+  line("Import", wallMs, "ms");
+  line("Throughput", throughputMBps, "MB/s");
+  line("Filter change", reaggAvgMs, "ms");
+  line("Longest frame", longestFrameMs, "ms");
+  line("Memory peak", rssPeakMB, "MB");
+}
+
+if (!options["skip-build"]) {
+  execSync(targets.includes("native") ? "pnpm build:exe" : "pnpm build", { stdio: "inherit" });
+}
+
+/** The measures of each run, by target. */
+const iterations = {};
+/** What each run loaded, which should be the same. */
+const loads = [];
+for (const target of targets) {
+  const app = target === "browser" ? await browserApp() : desktopApp(resolve(options.exe));
+  iterations[target] = [];
+  try {
+    for (let number = 1; number <= runs; number++) {
+      const { loaded, message, measures } = await run(app);
+      loads.push(loaded);
+      iterations[target].push(measures);
+      console.log(`${target} ${number}/${runs}: ${measures.uiReadyMs.toFixed(0)} ms. ${message}`);
+    }
+  } finally {
+    await app.close();
+  }
+}
+
+if (new Set(loads.map((loaded) => JSON.stringify(loaded))).size > 1) {
+  console.warn("Not all runs loaded the same:", ...loads);
+}
+const summary = Object.fromEntries(targets.map((it) => [it, summarize(iterations[it])]));
+for (const target of targets) print(target, summary[target]);
+
+if (!options["no-history"]) {
+  const git = (command) => execSync(`git ${command}`, { encoding: "utf8" }).trim();
+  const history = JSON.parse(readFileSync(HISTORY, "utf8"));
   const session = {
-    id: new Date().toISOString(),
-    method: "browser-app",
-    note: note || null,
-    git: gitMeta(),
-    file: absFile,
-    fileMB: iterations[0].fileMB,
-    runs,
-    result: iterations[0].result,
-    summary: {
-      parseWallSec: {
-        avg: avg(parseWallSec),
-        stddev: stddev(parseWallSec),
-        min: Math.min(...parseWallSec),
-        max: Math.max(...parseWallSec),
-      },
-      uploadToReadySec: {
-        avg: avg(readySec),
-        stddev: stddev(readySec),
-        min: Math.min(...readySec),
-        max: Math.max(...readySec),
-      },
-      throughputMBps: {
-        avg: avg(throughput),
-        stddev: stddev(throughput),
-        min: Math.min(...throughput),
-        max: Math.max(...throughput),
-      },
-      browserRssPeakMB: peakRss.length
-        ? {
-            avg: avg(peakRss),
-            stddev: stddev(peakRss),
-            min: Math.min(...peakRss),
-            max: Math.max(...peakRss),
-          }
-        : null,
-      workerWasmHeapMB: iterations.length
-        ? avg(iterations.map((r) => r.memory.workerWasmHeapMB).filter(Number.isFinite))
-        : null,
-      jsHeapPeakMB: peakHeap.length
-        ? {
-            avg: avg(peakHeap),
-            stddev: stddev(peakHeap),
-            min: Math.min(...peakHeap),
-            max: Math.max(...peakHeap),
-          }
-        : null,
-      reaggAvgMs: reaggAvg.length
-        ? {
-            avg: avg(reaggAvg),
-            stddev: stddev(reaggAvg),
-            min: Math.min(...reaggAvg),
-            max: Math.max(...reaggAvg),
-          }
-        : null,
-      stages: stagesAvg,
-      reaggStages: reaggStagesAvg,
+    at: new Date().toISOString(),
+    note: options.note ?? null,
+    git: {
+      commit: git("rev-parse --short HEAD"),
+      branch: git("rev-parse --abbrev-ref HEAD"),
+      dirty: git("status --porcelain") !== "",
     },
-    iterations: iterations.map((r, i) => ({
-      run: i + 1,
-      parseWallSec: r.parse.wallSec,
-      uploadToReadySec: r.parse.uploadToReadySec,
-      throughputMBps: r.parse.throughputMBps,
-      reaggAvgMs: r.reaggregate.avgWallMs,
-      reaggWallMs: r.reaggregate.wallMs,
-      stages: r.stages ?? null,
-      reaggStages: r.reaggregate?.stages ?? [],
-      browserRssPeakMB: r.memory.browserRssPeakMB,
-      jsHeapPeakMB: r.memory.jsHeapPeakMB,
-      jsHeapUsedAfterMB: r.memory.jsHeapUsedAfterMB,
-    })),
+    runs,
+    inputs,
+    inputBytes: inputs.reduce((sum, { bytes }) => sum + bytes, 0),
+    loaded: loads[0],
+    summary,
+    iterations,
   };
-
-  // Drop obsolete node-inline sessions from being confused as baselines — keep them but tagged
-  const history = loadHistory();
-  history.push(session);
-  writeFileSync(HISTORY_PATH, JSON.stringify(history, null, 2) + "\n");
-
-  console.log("\n=== BROWSER APP SUMMARY (avg of", runs, "runs) ===");
-  console.log(
-    `parse wall (app):  ${session.summary.parseWallSec.avg.toFixed(2)}s ± ${session.summary.parseWallSec.stddev.toFixed(2)}`,
-  );
-  console.log(
-    `upload→KPI ready:  ${session.summary.uploadToReadySec.avg.toFixed(2)}s ± ${session.summary.uploadToReadySec.stddev.toFixed(2)}`,
-  );
-  console.log(`throughput:        ${session.summary.throughputMBps.avg.toFixed(1)} MB/s`);
-  if (session.summary.browserRssPeakMB)
-    console.log(
-      `Chromium RSS peak: ${session.summary.browserRssPeakMB.avg.toFixed(0)} MB (all Chromium procs, incl. workers)`,
-    );
-  else console.log(`Chromium RSS peak: unavailable`);
-  if (session.summary.workerWasmHeapMB != null)
-    console.log(
-      `Worker Wasm heap:  ${session.summary.workerWasmHeapMB.toFixed(1)} MB (sum of shard worker linear memory)`,
-    );
-  if (session.summary.jsHeapPeakMB)
-    console.log(
-      `JS heap peak:      ${session.summary.jsHeapPeakMB.avg.toFixed(1)} MB (main world only — worker heap is in RSS)`,
-    );
-  if (session.summary.reaggAvgMs)
-    console.log(`reagg avg:         ${session.summary.reaggAvgMs.avg.toFixed(0)} ms`);
-  const stageLine = fmtStageLine(session.summary.stages, session.summary.reaggStages);
-  if (stageLine) console.log(stageLine);
-  else console.log("stages:            (missing — PERF race or older build?)");
-  console.log(`\nAppended → ${HISTORY_PATH} (session ${history.length})`);
-} finally {
-  preview.kill();
+  const rounded = (_key, value) =>
+    typeof value === "number" ? Math.round(value * 10) / 10 : value;
+  history.push(JSON.parse(JSON.stringify(session, rounded)));
+  writeFileSync(HISTORY, `${JSON.stringify(history, null, 2)}\n`);
+  console.log(`Added to ${HISTORY}`);
 }

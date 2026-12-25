@@ -2,13 +2,12 @@
  * Starts a Chromium browser and drives its page over the DevTools protocol.
  * Set BENCH_BROWSER to the path of a browser to use that one.
  */
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, globSync, mkdtempSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { promisify } from "node:util";
 
 /** The newest headless build that Playwright installed, or else Edge or Chrome. */
 function findBrowser() {
@@ -59,7 +58,7 @@ export async function launch(more = []) {
     await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   };
   try {
-    const page = await Page.connect(await debuggingAddress(child));
+    const page = await Page.connect(await debuggingAddress(child), /^about:blank/);
     // The connection ends before the answer arrives.
     const close = () => Promise.all([page.send("Browser.close").catch(() => {}), stop()]);
     return { page, pid: child.pid, close };
@@ -91,13 +90,13 @@ export class Page {
   #listeners = new Map();
   #lastId = 0;
 
-  /** `address`: where the browser or a WebView2 app listens for debuggers. */
-  static async connect(address) {
+  /** Takes the page with a wanted URL of the browser or WebView2 app that listens at `address`. */
+  static async connect(address, wanted) {
     for (let tries = 0; tries < 120; tries++) {
       const targets = await fetch(`${address}/json`)
         .then((response) => response.json())
         .catch(() => []);
-      const target = targets.find(({ type, url }) => type === "page" && /^(http|about)/.test(url));
+      const target = targets.find(({ type, url }) => type === "page" && wanted.test(url));
       if (target) return new Page().#open(target.webSocketDebuggerUrl);
       await new Promise((done) => setTimeout(done, 250));
     }
@@ -237,35 +236,4 @@ export class Page {
     const files = [paths].flat().map((path) => resolve(path));
     await this.send("DOM.setFileInputFiles", { objectId, files });
   }
-
-  /** What the browser counts for this page, such as `JSHeapUsedSize`. */
-  async metrics() {
-    await this.send("Performance.enable");
-    const { metrics } = await this.send("Performance.getMetrics");
-    return Object.fromEntries(metrics.map(({ name, value }) => [name, value]));
-  }
-}
-
-const LIST_PROCESSES =
-  'Get-CimInstance Win32_Process | % { "$($_.ProcessId) $($_.ParentProcessId) $($_.WorkingSetSize)" }';
-
-/** Memory of a process and all that it started, or `null` if that is unknown. */
-export async function processTreeMB(root) {
-  const windows = process.platform === "win32";
-  const [command, args] = windows
-    ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", LIST_PROCESSES]]
-    : ["ps", ["-eo", "pid=,ppid=,rss="]];
-  const table = await promisify(execFile)(command, args, { windowsHide: true }).catch(() => null);
-  if (!table) return null;
-  const rows = table.stdout
-    .trim()
-    .split("\n")
-    .map((line) => line.trim().split(/\s+/).map(Number));
-  const tree = new Set([root]);
-  for (let size = 0; size < tree.size;) {
-    size = tree.size;
-    for (const [id, parent] of rows) if (tree.has(parent)) tree.add(id);
-  }
-  const memory = rows.filter(([id]) => tree.has(id)).reduce((sum, row) => sum + row[2], 0);
-  return memory > 0 ? memory / (windows ? 1024 * 1024 : 1024) : null;
 }

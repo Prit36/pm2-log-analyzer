@@ -61,11 +61,11 @@ Lint/typecheck, production web and release native builds, Rust checks, Wasm rege
 pnpm wasm:build
 pnpm lint
 pnpm build
-pnpm bench:nginx /path/to/access.log --runs 3 --skip-build
+pnpm bench /path/to/access.log --runs 3 --skip-build
 pnpm build:exe
-pnpm bench:native:nginx /path/to/access.log --runs 3
+pnpm bench /path/to/access.log --runs 3 --target native
 # Mixed PM2/Mongo/Nginx archive, with peak working-set sampling:
-pnpm bench:batch /path/to/mixed.zip --expect all --no-history
+pnpm bench /path/to/mixed.zip --no-history --target both
 ```
 
-The browser runner reports parse time, upload-to-painted-KPI latency, filter reaggregation, frame gaps, and sampled Chromium working set on Windows. The native runner reports upload-to-paint, native/invoke/assembly timings, frame gaps, and DOM progress; the batch runner also samples native process-tree working set. RSS sampling is approximate and may miss brief peaks. Benchmark output goes to stdout; progress goes to stderr. Run benchmarks sequentially on an otherwise idle machine. A representative production Nginx log is needed to establish production throughput and memory; generated corpora only validate scaling for their chosen field cardinalities.
+Each run reports the import time, the time until the dashboard is on the screen, how long filter changes take, the longest frame, and the working set of all processes of the browser or app, sampled ten times a second. Run benchmarks sequentially on an otherwise idle machine. A representative production Nginx log is needed to establish production throughput and memory; generated corpora only validate scaling for their chosen field cardinalities.
