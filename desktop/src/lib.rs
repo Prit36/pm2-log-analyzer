@@ -23,6 +23,7 @@ use classifier::LogCategory;
 use content::{ArchiveFile, ContentClaims, FileStamp, LoadedContent, LogContent};
 use file_map::FileMap;
 use json_core::{from_json, to_json};
+use pm2_core::NormalizeMode;
 use raw_log::{LogBytes, RawLog};
 use shell::AppHandle;
 use std::borrow::Cow;
@@ -196,6 +197,7 @@ pub struct Loaded<Engine> {
     pub logs: Vec<Arc<LogContent>>,
 }
 
+#[derive(Default)]
 pub struct AppState {
     pub pm2: Mutex<Loaded<Vec<pm2_core::Pm2Engine>>>,
     pub mongo: Mutex<Loaded<Option<mongo_core::MongoEngine>>>,
@@ -205,12 +207,7 @@ pub struct AppState {
 }
 
 pub(crate) fn mode_code(mode: Option<&str>) -> u8 {
-    match mode {
-        Some("stripQuery") => 1,
-        Some("collapseIds") => 2,
-        Some("raw") => 0,
-        _ => 2,
-    }
+    mode.map_or(NormalizeMode::CollapseIds, NormalizeMode::from_name) as u8
 }
 
 pub(crate) fn status_code(family: Option<&str>) -> u8 {

@@ -1131,11 +1131,7 @@ impl Engine {
     }
 
     pub fn aggregate(&mut self, filters: &Filters) -> Partial {
-        let mode = match filters.normalize_mode.as_str() {
-            "stripQuery" => NormalizeMode::StripQuery,
-            "collapseIds" => NormalizeMode::CollapseIds,
-            _ => NormalizeMode::Exact,
-        };
+        let mode = NormalizeMode::from_name(&filters.normalize_mode);
         if mode != NormalizeMode::Exact {
             self.normalize_pending(mode);
         }

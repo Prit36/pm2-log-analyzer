@@ -30,6 +30,15 @@ pub enum NormalizeMode {
 }
 
 impl NormalizeMode {
+    /// The mode that the page's filters call `name` (`NormalizeMode` in `src/parser/types.ts`).
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "stripQuery" => Self::StripQuery,
+            "collapseIds" => Self::CollapseIds,
+            _ => Self::Exact,
+        }
+    }
+
     pub fn from_u8(value: u8) -> Self {
         match value {
             1 => Self::StripQuery,
