@@ -19,6 +19,8 @@ export type EntryJob = {
   compressedSize?: number | undefined;
   /** Decoded size, which the end of a gzip file only gives modulo 2^32. */
   size: number;
+  /** Of the decoded bytes of a ZIP entry. The members of a gzip file have their own. */
+  crc32?: number;
 };
 
 /** What a decoder tells while it decodes some of the chunks of a log. */
@@ -28,6 +30,8 @@ export type ChunkEvent = {
   /** Set for the first chunk of the log. */
   file?: ReturnType<typeof identifyFile>;
 };
+
+type Decoded = { size: number; crc32: number };
 
 /** Decoded bytes per streamed chunk and per Wasm output window. */
 const OUTPUT_WINDOW = 8 * 1024 * 1024;
@@ -149,9 +153,6 @@ export class EntryDecoder {
     } finally {
       windows.close();
     }
-    if (job.format !== "gzip" && size !== job.size) {
-      throw new Error(`Decoded size mismatch for ${job.name}`);
-    }
     if (archive && file) {
       const buffer = archive.finish();
       tell({ type: "archive", id: 0, name: file.name, buffer }, [buffer]);
@@ -189,28 +190,48 @@ export class EntryDecoder {
     return checksum;
   }
 
-  /** The decoded bytes. Each piece can be used until the next one is asked for. */
-  #decodedWindows(job: EntryJob): AsyncGenerator<Uint8Array, void> {
+  /**
+   * The decoded bytes. Each piece can be used until the next one is asked for. Fails at the end if
+   * they are not those that the archive describes.
+   */
+  async *#decodedWindows(job: EntryJob): AsyncGenerator<Uint8Array, void> {
     const pieces = compressedPieces(job);
-    return job.format === "stored" ? windowsOf(pieces) : this.#inflate(job, pieces);
+    const decoded = job.format === "stored" ? this.#stored(pieces) : this.#inflate(job, pieces);
+    const { size, crc32 } = yield* decoded;
+    if (job.crc32 !== undefined && (size !== job.size || crc32 !== job.crc32)) {
+      throw new Error(`Checksum mismatch for ${job.name}`);
+    }
+  }
+
+  async *#stored(pieces: AsyncGenerator<Uint8Array, void>): AsyncGenerator<Uint8Array, Decoded> {
+    const zip = await this.#zip;
+    const all = { size: 0, crc32: 0 };
+    for await (const bytes of windowsOf(pieces)) {
+      all.size += bytes.length;
+      all.crc32 = zip.crc32(bytes, all.crc32);
+      yield bytes;
+    }
+    return all;
   }
 
   async *#inflate(
     job: EntryJob,
     pieces: AsyncGenerator<Uint8Array, void>,
-  ): AsyncGenerator<Uint8Array, void> {
+  ): AsyncGenerator<Uint8Array, Decoded> {
     const zip = await this.#zip;
     const stream = new zip.InflateStream(job.format === "gzip", OUTPUT_WINDOW);
     try {
       let input: Uint8Array = new Uint8Array(0);
       let offset = 0;
+      let size = 0;
       for (;;) {
         const status = stream.pump();
         if (status !== 0) {
           const length = stream.output_len();
+          size += length;
           if (length > 0) yield new Uint8Array(zip.memory.buffer, stream.output_ptr(), length);
           stream.reset_output();
-          if (status === 2) return;
+          if (status === 2) return { size, crc32: stream.crc32() };
           continue;
         }
         if (offset >= input.length) {

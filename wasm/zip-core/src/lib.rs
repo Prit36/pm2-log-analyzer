@@ -70,6 +70,8 @@ pub struct InflateStream {
     capacity: usize,
     window_start: usize,
     end: usize,
+    /// Of raw deflate output, which has no checksum of its own.
+    crc32: u32,
 }
 
 js_core::export! {
@@ -89,6 +91,7 @@ js_core::export! {
                 capacity: output_capacity,
                 window_start: 0,
                 end: 0,
+                crc32: 0,
             }
         }
 
@@ -107,17 +110,26 @@ js_core::export! {
         pub fn pump(&mut self) -> Result<u8, &'static str> {
             let input = &self.input[self.in_pos..];
             let out = &mut self.buffer[..self.window_start + self.capacity];
+            let start = self.end;
             let (used, status) = match &mut self.decoder {
                 Decoder::Deflate(decoder) => decoder.run(input, self.more, out, &mut self.end),
                 Decoder::Gzip(decoder) => decoder.run(input, self.more, out, &mut self.end),
             }
             .map_err(|()| "Compressed data is damaged or cut off")?;
+            if let Decoder::Deflate(_) = self.decoder {
+                self.crc32 = simd_core::crc32(&out[start..self.end], self.crc32);
+            }
             self.in_pos += used;
             Ok(match status {
                 Status::NeedInput => 0,
                 Status::NeedRoom => 1,
                 Status::Done => 2,
             })
+        }
+
+        /// The CRC-32 of all output so far. Those in a gzip file are checked already.
+        pub fn crc32(&self) -> u32 {
+            self.crc32
         }
 
         /// Tell the stream that no input follows.

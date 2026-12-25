@@ -6,8 +6,6 @@ Ordered by value. Finished ones are in [progress.md](progress.md).
 
 - [ ] Browser: after a parser worker crashed, its dashboard still names the logs that were lost,
       also next to logs that are added later. No such crash is known: workers catch what they call.
-- [ ] Desktop: when `zip::unpack` decodes an entry on one thread it checks the length, not the
-      CRC-32.
 
 ## Two places for one thing
 

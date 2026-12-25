@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 
 use inflate_core::{inflate, Inflater};
+use simd_core::crc32;
 
 use crate::kind::HEAD_BYTES;
 use crate::par_inflate::inflate_verified;
@@ -213,23 +214,27 @@ fn little_endian_u64(bytes: &[u8], offset: usize) -> usize {
 /// The bytes of an entry. An archive inside stays packed.
 pub fn unpack<'a>(zip_bytes: &'a [u8], entry: &Entry) -> Result<Cow<'a, [u8]>, String> {
     let packed = entry.packed(zip_bytes);
-    match entry.compression_method {
-        _ if entry.encrypted => Err("the entry is encrypted".into()),
-        0 => Ok(packed.into()),
+    let size = entry.uncompressed_size;
+    let data: Cow<[u8]> = match entry.compression_method {
+        _ if entry.encrypted => return Err("the entry is encrypted".into()),
+        0 => packed.into(),
         8 => {
             // Large entries decode on all threads, the rest and any stream that cannot be
             // split on this one.
-            let size = entry.uncompressed_size;
             if let Some(data) = inflate_verified(packed, size, entry.crc32) {
                 return Ok(data.into());
             }
             let mut data = vec![0; size];
-            match inflate(&mut Inflater::new(), packed, &mut data) {
-                Some((_, written)) if written == size => Ok(data.into()),
-                _ => Err("the entry is damaged".into()),
-            }
+            let written = inflate(&mut Inflater::new(), packed, &mut data).map(|(_, end)| end);
+            data.truncate(written.unwrap_or(0));
+            data.into()
         }
-        method => Err(format!("ZIP compression method {method} is not supported")),
+        method => return Err(format!("ZIP compression method {method} is not supported")),
+    };
+    if data.len() == size && crc32(&data, 0) == entry.crc32 {
+        Ok(data)
+    } else {
+        Err("the entry is damaged".into())
     }
 }
 

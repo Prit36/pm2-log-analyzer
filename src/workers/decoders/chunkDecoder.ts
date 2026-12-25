@@ -26,8 +26,6 @@ export type ChunkDecodeJob = {
   first: number;
   step: number;
   chunks: number;
-  /** GZIP members are checked against their trailer. */
-  checksum: boolean;
   previous: MessagePort;
   next: MessagePort;
 };
@@ -137,7 +135,7 @@ export async function decodeChunks(
       onChunk({
         index,
         buffer: output.buffer,
-        crc32: job.checksum ? inflater.crc32() : 0,
+        crc32: inflater.crc32(),
         endByte: last ? job.start + Math.ceil(endBit / 8) : undefined,
       });
       if (last) return;

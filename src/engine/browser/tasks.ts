@@ -74,7 +74,7 @@ export async function listArchive(
 async function listZip(source: Bytes, { order, depth }: Place): Promise<Listing> {
   const listing: Listing = { tasks: [], unread: [] };
   for (const [index, entry] of (await readZipDirectory(source)).entries()) {
-    const { path, size, compressedSize, isDeflated } = entry;
+    const { path, size, crc32, compressedSize, isDeflated } = entry;
     const name = baseName(path);
     if (entry.isFolder || size === 0 || isIgnoredFile(path)) continue;
     if (!entry.isReadable) listing.unread.push(name);
@@ -87,13 +87,14 @@ async function listZip(source: Bytes, { order, depth }: Place): Promise<Listing>
         order: [...order, index],
         depth,
         weight: compressedSize,
-        content: knownContent(entry.crc32, size),
+        content: knownContent(crc32, size),
         bytes: () => source.slice(entry.start, entry.end),
         job: {
           name: nameOfLog(path),
           format: isDeflated ? "deflate" : "stored",
           compressedSize,
           size,
+          crc32,
         },
       });
     }

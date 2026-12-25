@@ -155,6 +155,14 @@ impl LogContent {
         matches!(self.source, CrcSource::Decoder) && self.crc32.get().is_none()
     }
 
+    /// What the archive says that the CRC-32 of the decoded bytes is.
+    pub fn stored_crc32(&self) -> Option<u32> {
+        match self.source {
+            CrcSource::Decoder => self.crc32.get().copied().flatten(),
+            _ => None,
+        }
+    }
+
     pub fn is(&self, crc32: u32, size: u64) -> bool {
         self.size == size && self.crc32.get() == Some(&Some(crc32))
     }

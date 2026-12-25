@@ -2828,6 +2828,207 @@
       }
     }
   },
+  "zip with wrong bytes": {
+    "messages": [
+      "Could not read mongod.log (damaged, encrypted or unsupported)"
+    ],
+    "mongo": {
+      "fileNames": [],
+      "fileSize": 0,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "fileNames": [],
+      "fileSize": 0,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "fileNames": [
+        "api-out.log"
+      ],
+      "fileSize": 961340,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #a1a5552abfaa",
+        "cron": "3 rows #d497b19acbbb",
+        "cronSummary": {
+          "dones": 770,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 770
+        },
+        "dailyStats": "3 rows #252b05df59f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #78f840ae7755",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 2053,
+          "matched": 6215,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 4229
+        },
+        "unmatchedCount": 4229,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "zip with wrong stored bytes": {
+    "messages": [
+      "Could not read mongod.log (damaged, encrypted or unsupported)"
+    ],
+    "mongo": {
+      "fileNames": [],
+      "fileSize": 0,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "fileNames": [],
+      "fileSize": 0,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "fileNames": [
+        "api-out.log"
+      ],
+      "fileSize": 961340,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #a1a5552abfaa",
+        "cron": "3 rows #d497b19acbbb",
+        "cronSummary": {
+          "dones": 770,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 770
+        },
+        "dailyStats": "3 rows #252b05df59f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #78f840ae7755",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 2053,
+          "matched": 6215,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 4229
+        },
+        "unmatchedCount": 4229,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "zip with wrong bytes in a large log": {
+    "messages": [
+      "Could not read mongod.log (damaged, encrypted or unsupported)"
+    ],
+    "mongo": {
+      "fileNames": [],
+      "fileSize": 0,
+      "hasData": false,
+      "report": null
+    },
+    "nginx": {
+      "fileNames": [],
+      "fileSize": 0,
+      "hasData": false,
+      "report": null
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "fileNames": [
+        "api-out.log"
+      ],
+      "fileSize": 961340,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #a1a5552abfaa",
+        "cron": "3 rows #d497b19acbbb",
+        "cronSummary": {
+          "dones": 770,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 770
+        },
+        "dailyStats": "3 rows #252b05df59f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #78f840ae7755",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 2053,
+          "matched": 6215,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 4229
+        },
+        "unmatchedCount": 4229,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
   "a good copy of a damaged log": {
     "messages": [
       "Could not read mongod.log (damaged, encrypted or unsupported)"

@@ -25,6 +25,9 @@ export const IMPORTS = {
   "zip with a damaged access log": [{ files: ["damaged-access.zip"] }],
   "zip with only a damaged log": [{ files: ["damaged-only.zip"] }],
   "a log beside a damaged access log": [{ files: ["mongod.log", "damaged-access.zip"] }],
+  "zip with wrong bytes": [{ files: ["wrong-bytes.zip"] }],
+  "zip with wrong stored bytes": [{ files: ["wrong-stored-bytes.zip"] }],
+  "zip with wrong bytes in a large log": [{ files: ["wrong-large-bytes.zip"] }],
   // Of files with the same bytes the first is read, and the next one only if that fails.
   "a good copy of a damaged log": [{ files: ["damaged.zip", "logs.zip"] }],
   "a good copy in a tar": [{ files: ["damaged.zip", "logs.tar.gz"] }],

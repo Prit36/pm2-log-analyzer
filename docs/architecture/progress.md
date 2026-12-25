@@ -5,12 +5,16 @@ Newest first. Every entry is one or more commits, checked with what is now
 
 ## 9. Damaged logs
 
-- Contract tests of good copies of damaged logs, and an exact comparison of the reports of both
-  targets: it rounded the numbers before.
+- Contract tests of good copies of damaged logs, of wrong bytes that only a checksum shows, and an
+  exact comparison of the reports of both targets: it rounded the numbers before.
 - Found and fixed in the browser: when two logs were copies and the first was damaged, both were left
   out. The files are now read again without the damaged one, like on the desktop.
 - Found and fixed in the browser: after a parser worker crashed, adding its logs again said that they
   were already loaded.
+- Found and fixed on both targets: a log in a ZIP file with wrong bytes was shown as if it was whole,
+  if its length was right. Its CRC-32 is now compared, as for all other archives. This takes the
+  browser 26 ms for a log of 460 MB that one thread decodes, 7 to 10% of such an import, and about
+  2% where several threads decode it.
 
 ## 8. Checks, tests and tools
 

@@ -23,6 +23,8 @@ type InflateStream = WasmObject & {
   output_ptr(): number;
   output_len(): number;
   reset_output(): void;
+  /** Of all output so far, if it is raw deflate data. */
+  crc32(): number;
 };
 
 /** See `wasm/zip-core/src/chunk_inflate.rs`. */
