@@ -1,20 +1,19 @@
+import { formatShare, formatCountAxisTick, formatMs, formatNum } from "../../preferences/numbers";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { formatCountAxisTick, formatMs, formatNum } from "../../utils/format";
-import { binLabel, binOf, LATENCY_BIN_COUNT, LATENCY_BIN_EDGES_MS } from "../../utils/latencyBins";
+import { binLabel, binOf, LATENCY_BIN_COUNT, LATENCY_BIN_EDGES_MS } from "../../logs/latencyBins";
 import {
   CHART_MARGIN,
   ChartEmpty,
   ChartLegend,
   chartColors,
   FloatingTooltip,
-  share,
   TooltipCard,
   X_AXIS_HEIGHT,
   type TooltipRow,
 } from "./kit";
 import { band, barsPath, createSize, labelIndices, niceTicks, textWidth } from "./svg";
 
-export type HistogramMarker = { label: string; ms: number | null | undefined };
+type HistogramMarker = { label: string; ms: number | null | undefined };
 
 type BinRow = { i: number; count: number; below: number };
 
@@ -117,9 +116,9 @@ export function LatencyHistogram(props: {
     const upper = LATENCY_BIN_EDGES_MS[row.i];
     const tipRows: TooltipRow[] = [
       { name: props.unit, value: formatNum(row.count), color: props.color, kind: "bar" },
-      { name: `of ${formatNum(total)}`, value: share(row.count, total) },
+      { name: `of ${formatNum(total)}`, value: formatShare(row.count, total) },
     ];
-    if (upper) tipRows.push({ name: `under ${formatMs(upper)}`, value: share(row.below, 1) });
+    if (upper) tipRows.push({ name: `under ${formatMs(upper)}`, value: formatShare(row.below, 1) });
     return { k, title: binLabel(row.i), rows: tipRows };
   });
 

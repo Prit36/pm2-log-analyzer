@@ -1,7 +1,6 @@
-import { Database, FileText, Network } from "./icons";
-import type { Icon } from "./icons";
-import type { AppMode } from "../../store/appModeStore";
-import { preferencesState } from "../../store/preferencesStore";
+import { Database, FileText, Network, type Icon } from "./icons";
+import type { LogKind } from "../../logs/kind";
+import { preferencesState } from "../../preferences/preferences";
 
 /** The sliding pill behind the picked button of a segmented control. */
 export const TAB_PILL =
@@ -12,7 +11,7 @@ export const rowPx = (height: number) =>
   preferencesState.rows === "compact" ? Math.round(height * 0.84) : height;
 
 /** Literal class strings per mode so Tailwind can see them. */
-export type ModeTheme = {
+export type KindTheme = {
   label: string;
   short: string;
   Icon: Icon;
@@ -26,7 +25,7 @@ export type ModeTheme = {
   tabLine: string;
 };
 
-export const MODE_THEME = {
+export const KIND_THEME = {
   pm2: {
     label: "PM2 / API",
     short: "PM2",
@@ -68,6 +67,4 @@ export const MODE_THEME = {
     segActive: "text-violet-700 dark:text-violet-300",
     tabLine: "before:bg-violet-600 dark:before:bg-violet-400",
   },
-} satisfies Record<AppMode, ModeTheme>;
-
-export const MODES: AppMode[] = ["pm2", "mongo", "nginx"];
+} satisfies Record<LogKind, KindTheme>;

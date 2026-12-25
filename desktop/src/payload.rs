@@ -1,4 +1,4 @@
-//! Loopback payload delivery for large result JSON.
+//! Loopback payload delivery for large results.
 //!
 //! Command replies are JSON strings that the window's thread copies and delivers,
 //! which suits small messages only. Commands return a small [`PayloadRef`]
@@ -8,7 +8,7 @@
 //! every website can reach. Requests must carry the per-process random path token, and
 //! only the app's own origin may read responses.
 
-use std::collections::VecDeque;
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,13 +19,13 @@ use json_core::to_json;
 
 use crate::shell::ORIGIN;
 
-/// How many of the most recent payloads stay fetchable. Extra headroom lets the
-/// webview retry or re-read a payload, while bounding retained memory.
-const KEEP_PAYLOADS: usize = 4;
+/// How many payloads wait for the page at most. It fetches each of them at once, unless it was
+/// reloaded, and an import has one for each kind of log.
+const MAX_WAITING: usize = 16;
 const MAX_REQUEST_BYTES: usize = 2048;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Where the page fetches a result from: `NativePayload` in `src/services/nativeBridge.ts`.
+/// Where the page fetches a result from: `Payload` in `src/engine/desktop/engine.ts`.
 pub struct PayloadRef {
     url: String,
 }
@@ -40,8 +40,8 @@ pub fn start() -> &'static PayloadServer {
 }
 
 /// Keep a result until the page fetched it.
-pub fn publish(json: String) -> PayloadRef {
-    start().publish(json.into_bytes())
+pub fn publish(result: impl Into<Vec<u8>>) -> PayloadRef {
+    start().publish(result.into())
 }
 
 pub struct PayloadServer {
@@ -49,7 +49,8 @@ pub struct PayloadServer {
     host: String,
     /// `/p/<token>/`, which every request path starts with.
     prefix: String,
-    payloads: Mutex<VecDeque<(u64, Arc<Vec<u8>>)>>,
+    /// What the page did not fetch yet, by id.
+    waiting: Mutex<BTreeMap<u64, Arc<Vec<u8>>>>,
     next: AtomicU64,
 }
 
@@ -64,7 +65,7 @@ impl PayloadServer {
         let server = Arc::new(Self {
             host: format!("http://127.0.0.1:{port}"),
             prefix: format!("/p/{}/", random_token()),
-            payloads: Mutex::new(VecDeque::new()),
+            waiting: Mutex::default(),
             next: AtomicU64::new(1),
         });
         let serving = Arc::clone(&server);
@@ -78,10 +79,10 @@ impl PayloadServer {
     fn publish(&self, bytes: Vec<u8>) -> PayloadRef {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let url = format!("{}{}{id}", self.host, self.prefix);
-        let mut payloads = self.payloads.lock().unwrap();
-        payloads.push_back((id, Arc::new(bytes)));
-        while payloads.len() > KEEP_PAYLOADS {
-            payloads.pop_front();
+        let mut waiting = self.waiting.lock().unwrap();
+        waiting.insert(id, Arc::new(bytes));
+        while waiting.len() > MAX_WAITING {
+            waiting.pop_first();
         }
         PayloadRef { url }
     }
@@ -116,19 +117,21 @@ impl PayloadServer {
             }
         }
         let head = String::from_utf8_lossy(&request[..filled]);
-        let path = head.split_whitespace().nth(1).unwrap_or("");
-        match self.payload(path) {
-            Some(bytes) => write_response(stream, "200 OK", "application/json", &bytes),
-            None => write_response(stream, "404 Not Found", "text/plain", b"not found"),
-        }
+        let id = head
+            .strip_prefix("GET ")
+            .and_then(|rest| self.id_of(rest.split(' ').next()?));
+        let payload = id.and_then(|id| self.waiting.lock().unwrap().get(&id).cloned());
+        let (Some(id), Some(bytes)) = (id, payload) else {
+            return write_response(stream, "404 Not Found", "text/plain", b"not found");
+        };
+        write_response(stream, "200 OK", "application/octet-stream", &bytes)?;
+        self.waiting.lock().unwrap().remove(&id);
+        Ok(())
     }
 
-    /// The payload at `path`, if it carries this process's token.
-    fn payload(&self, path: &str) -> Option<Arc<Vec<u8>>> {
-        let id = path.strip_prefix(&self.prefix)?.parse::<u64>().ok()?;
-        let payloads = self.payloads.lock().unwrap();
-        let (_, bytes) = payloads.iter().find(|(stored, _)| *stored == id)?;
-        Some(Arc::clone(bytes))
+    /// The payload that a path asks for, if it carries this process's token.
+    fn id_of(&self, path: &str) -> Option<u64> {
+        path.strip_prefix(&self.prefix)?.parse().ok()
     }
 }
 
@@ -160,4 +163,40 @@ fn random_token() -> String {
         .unwrap_or(0);
     hasher.write_u128((now << 32) ^ u128::from(std::process::id()));
     format!("{:016x}", hasher.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn get(url: &str) -> String {
+        let (host, path) = url["http://".len()..].split_once('/').unwrap();
+        let mut stream = TcpStream::connect(host).unwrap();
+        write!(stream, "GET /{path} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        answer
+    }
+
+    #[test]
+    fn keeps_payloads_until_they_are_fetched() {
+        let server = PayloadServer::start();
+        let payloads: Vec<_> = (0..MAX_WAITING)
+            .map(|number| server.publish(format!("payload {number}").into_bytes()))
+            .collect();
+        for (number, payload) in payloads.iter().enumerate() {
+            let answer = get(&payload.url);
+            assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+            assert!(
+                answer.ends_with(&format!("\r\n\r\npayload {number}")),
+                "{answer}"
+            );
+        }
+        while !server.waiting.lock().unwrap().is_empty() {
+            std::thread::yield_now();
+        }
+        assert!(get(&payloads[0].url).starts_with("HTTP/1.1 404"));
+        let guessed = format!("{}/p/0123456789abcdef/1", server.host);
+        assert!(get(&guessed).starts_with("HTTP/1.1 404"));
+    }
 }

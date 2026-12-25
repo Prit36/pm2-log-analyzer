@@ -15,7 +15,7 @@ const KNOWN = [
   },
   {
     why: "ADR 2: only the browser takes unrecognized files in archives for PM2 logs",
-    is: ({ path }) => /^pm2 (> .*)?(unmatched|unmatchedCount|fileNames?|fileSize)$/.test(path),
+    is: ({ path }) => /^pm2 (> .*)?(unmatched|unmatchedCount|fileNames|fileSize)$/.test(path),
   },
 ];
 
@@ -77,9 +77,8 @@ const names = readdirSync(folder).flatMap((file) => /^desktop (.+)\.json$/.exec(
 for (const name of names) {
   const [browser, desktop] = [read("browser", name), read("desktop", name)];
   for (const mode of ["pm2", "mongo", "nginx"]) {
-    // The targets word their errors differently.
-    const { views = {}, error: _, ...shown } = desktop[mode];
-    const { views: browserViews, error: _error, ...browserShown } = browser[mode];
+    const { views = {}, ...shown } = desktop[mode];
+    const { views: browserViews, ...browserShown } = browser[mode];
     for (const state of [shown, browserShown]) state.report &&= comparable(mode, state.report);
     check(name, mode, browserShown, shown);
     for (const [view, filtered] of Object.entries(views)) {
@@ -87,6 +86,7 @@ for (const name of names) {
       check(`${name}, ${view}`, mode, ...reports);
     }
   }
+  check(name, "toast", browser.toast, desktop.toast);
   if (desktop.details) check(name, "details", browser.details, desktop.details);
 }
 for (const [where, values] of problems) console.error(`${where}: ${values}`);

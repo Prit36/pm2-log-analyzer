@@ -1,41 +1,24 @@
-/** Runs in the page of `reports.mjs`: looks at the app through its stores, like the UI does. */
-import {
-  clearMode,
-  exportMode,
-  submitPaste,
-  uploadFiles,
-} from "../../src/components/shell/actions";
-import {
-  fetchMongoDetail,
-  fetchMongoLine,
-  fetchMongoUserLog,
-  reaggregateMongo,
-} from "../../src/hooks/useMongoParserWorker";
-import { fetchNginxDetail, reaggregateNginx } from "../../src/hooks/useNginxParserWorker";
+/** Runs in the page of `reports.mjs`: uses the app through its session and stores, like the UI. */
+import { DASHBOARDS } from "../../src/components/shell/dashboards";
+import { LOG_KINDS, type LogKind } from "../../src/logs/kind";
+import { DEFAULT_MONGO_FILTERS, type MongoDetailKind } from "../../src/mongo/types";
+import { DEFAULT_NGINX_FILTERS } from "../../src/nginx/types";
+import { DEFAULT_PM2_FILTERS } from "../../src/pm2/types";
 import {
   fetchEndpointDetail,
   fetchEndpointTimeline,
-  reaggregate,
-  warmUpPm2,
-} from "../../src/hooks/useParserWorker";
-import { handleNativePathsUpload } from "../../src/services/nativeBridge";
-import { DEFAULT_MONGO_FILTERS, type MongoDetailKind } from "../../src/mongo/types";
-import { DEFAULT_NGINX_FILTERS } from "../../src/nginx/types";
-import { analysisStore, DEFAULT_FILTERS } from "../../src/store/analysisStore";
-import { appModeStore, type AppMode } from "../../src/store/appModeStore";
+  fetchMongoDetail,
+  fetchMongoLine,
+  fetchMongoUserLog,
+  fetchNginxDetail,
+} from "../../src/session/details";
+import { cancelImport, clearLogs, importFiles, importText } from "../../src/session/imports";
+import { refresh, warmUp } from "../../src/session/reports";
+import { appStore } from "../../src/store/appStore";
 import { mongoStore } from "../../src/store/mongoStore";
 import { nginxStore } from "../../src/store/nginxStore";
-
-const STORES = { pm2: analysisStore, mongo: mongoStore, nginx: nginxStore };
-const MODES = ["pm2", "mongo", "nginx"] as const;
-const DEFAULTS = {
-  pm2: DEFAULT_FILTERS,
-  mongo: DEFAULT_MONGO_FILTERS,
-  nginx: DEFAULT_NGINX_FILTERS,
-};
-
-const isParsing = () => MODES.some((mode) => STORES[mode].getState().isParsing);
-const nextTask = () => new Promise((resolve) => setTimeout(resolve));
+import { pm2Store } from "../../src/store/pm2Store";
+import { LOG_STORES } from "../../src/store/stores";
 
 /** A form field that the test gives the files to. */
 export function openPicker(): void {
@@ -48,95 +31,109 @@ export function openPicker(): void {
 
 const IMPORT_LIMIT_MS = 60_000;
 
-type Step = { append?: boolean };
+type Step = { append?: boolean; cancel?: boolean };
 
-/** Waits until every report is there. */
-async function parsed(): Promise<void> {
-  for (const end = performance.now() + IMPORT_LIMIT_MS; isParsing(); await nextTask()) {
-    if (performance.now() > end) throw new Error("The import never ended");
-  }
+/** Cancels the next import as soon as its progress shows. */
+function cancelAtProgress(): void {
+  let isCancelled = false;
+  appStore.subscribe(({ importPercent }) => {
+    if (isCancelled || !importPercent) return;
+    isCancelled = true;
+    cancelImport();
+  });
+}
+
+/** Waits for an import and returns the message that the app shows then. */
+async function settle(importing: Promise<void>): Promise<string | null> {
+  const limit = new Promise<never>((_, reject) => {
+    setTimeout(() => reject(new Error("The import never ended")), IMPORT_LIMIT_MS);
+  });
+  // The message of the step before.
+  appStore.setState({ toast: null });
+  await Promise.race([importing, limit]);
+  // How long it took differs every time.
+  return appStore.getState().toast?.replace(/ in [\d.]+m?s$/, "") ?? null;
 }
 
 /** Imports the picked files like a drop on the page does. */
-export async function load(step: Step): Promise<void> {
+export async function load({ append = false, cancel }: Step): Promise<string | null> {
   const input = document.querySelector<HTMLInputElement>("#contract-files")!;
   const files = [...input.files!];
   input.remove();
-  await uploadFiles(files, step.append ? "append" : "replace");
-  await parsed();
+  if (cancel) cancelAtProgress();
+  return settle(importFiles(files, append));
 }
 
 /** Imports files like a drop on the desktop window does. */
-export async function loadPaths(paths: string[], step: Step): Promise<void> {
-  // The dashboards show why an import failed.
-  await handleNativePathsUpload(paths, step.append ? "append" : "replace").catch(() => {});
-  await parsed();
+export async function loadPaths(paths: string[], { append = false, cancel }: Step) {
+  if (cancel) cancelAtProgress();
+  return settle(importFiles(paths, append));
 }
 
-/** Pastes text into the box of a dashboard. */
-export async function paste(mode: AppMode, text: string): Promise<void> {
-  appModeStore.getState().setMode(mode);
-  submitPaste(mode, text);
-  await parsed();
+/** Imports text like the paste box of a dashboard does. */
+export async function paste(kind: LogKind, text: string): Promise<string | null> {
+  appStore.getState().setMode(kind);
+  return settle(importText(kind, text));
 }
 
-/** Clears one dashboard. */
-export async function clear(mode: AppMode): Promise<void> {
-  clearMode(mode);
-  await parsed();
-}
+export const clear = (kind: LogKind): void => clearLogs(kind);
 
 /**
  * Imports the picked files, with the warm-up coming right after the parser got them: on a page
  * that just opened, a user can be that fast.
  */
-export async function loadBeforeWarmUp(): Promise<void> {
+export async function loadBeforeWarmUp(): Promise<string | null> {
   const { postMessage } = Worker.prototype;
   Worker.prototype.postMessage = function (this: Worker, ...args: [unknown, never]) {
     postMessage.apply(this, args);
-    const { type } = args[0] as { type?: string };
-    if (type !== "PARSE_FILE") return;
+    const { name } = args[0] as { name?: string };
+    if (name !== "file") return;
     Worker.prototype.postMessage = postMessage;
-    void warmUpPm2();
+    void warmUp("pm2");
   } as typeof postMessage;
-  await load({});
+  return load({});
 }
-
-const REAGGREGATE = { pm2: reaggregate, mongo: reaggregateMongo, nginx: reaggregateNginx };
 
 /** What each dashboard has loaded. */
 export async function loaded() {
   const shown: Record<string, unknown> = {};
-  for (const mode of MODES) {
-    const { hasData, error, fileName, fileNames, fileSize, result } = STORES[mode].getState();
-    const state = { hasData, error, fileName, fileNames, fileSize };
+  for (const kind of LOG_KINDS) {
+    const { hasData, files, result } = LOG_STORES[kind].getState();
+    const fileNames = files.map(({ name }) => name);
+    const fileSize = files.reduce((sum, { size }) => sum + size, 0);
     if (!hasData) {
-      shown[mode] = { ...state, report: null };
+      shown[kind] = { hasData, fileNames, fileSize, report: null };
       continue;
     }
     // The logs are still there for another filter.
-    await REAGGREGATE[mode]();
-    const again = STORES[mode].getState().result?.summary;
-    shown[mode] = { ...state, report: result, again };
+    await refresh(kind);
+    const again = LOG_STORES[kind].getState().result?.summary;
+    shown[kind] = { hasData, fileNames, fileSize, report: result, again };
   }
   return shown;
 }
 
+const DEFAULTS = {
+  pm2: DEFAULT_PM2_FILTERS,
+  mongo: DEFAULT_MONGO_FILTERS,
+  nginx: DEFAULT_NGINX_FILTERS,
+};
+
 /** The report of one dashboard with `filters` in place of the usual ones. */
-export async function view(mode: AppMode, filters: object): Promise<unknown> {
-  // SAFETY: each mode is given its own filters.
-  const setFilters = STORES[mode].getState().setFilters as (filters: object) => void;
-  setFilters({ ...DEFAULTS[mode], ...filters });
-  await REAGGREGATE[mode]();
-  setFilters(DEFAULTS[mode]);
-  return STORES[mode].getState().result;
+export async function view(kind: LogKind, filters: object): Promise<unknown> {
+  // SAFETY: each kind is given its own filters.
+  const { setFilters } = LOG_STORES[kind].getState() as { setFilters: (filters: object) => void };
+  setFilters({ ...DEFAULTS[kind], ...filters });
+  await refresh(kind);
+  setFilters(DEFAULTS[kind]);
+  return LOG_STORES[kind].getState().result;
 }
 
 /** What the drawers show about the first rows of the loaded reports. */
 export async function details() {
-  await Promise.all([reaggregate(), reaggregateMongo(), reaggregateNginx()]);
+  await Promise.all(LOG_KINDS.map(refresh));
   // The busiest endpoint, whatever the order of rows with the same numbers.
-  const [endpoint] = analysisStore
+  const [endpoint] = pm2Store
     .getState()
     .result!.api.toSorted((a, b) => b.count - a.count || (a.key < b.key ? -1 : 1));
   const { method, path } = endpoint!;
@@ -168,8 +165,8 @@ export async function details() {
 }
 
 /** The Excel report of one dashboard as base64, made at a fixed time. */
-export async function workbook(mode: AppMode): Promise<string> {
-  appModeStore.getState().setMode(mode);
+export async function workbook(kind: LogKind): Promise<string> {
+  appStore.getState().setMode(kind);
   const { createObjectURL } = URL;
   const { click } = HTMLAnchorElement.prototype;
   const RealDate = Date;
@@ -188,7 +185,7 @@ export async function workbook(mode: AppMode): Promise<string> {
       };
       HTMLAnchorElement.prototype.click = () => {};
     });
-    await exportMode(mode);
+    await DASHBOARDS[kind].exportReport();
     const bytes = new Uint8Array(await (await saved).arrayBuffer());
     return bytes.toBase64();
   } finally {

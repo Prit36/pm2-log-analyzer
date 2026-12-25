@@ -45,7 +45,6 @@ export function finish(target, reports, problems = []) {
   if (values.dump) {
     writeFileSync(join(values.dump, `${target}.json`), JSON.stringify(actual, null, 2));
   }
-  for (const problem of problems) console.error(problem);
   if (problems.length > 0) process.exitCode = 1;
   if (files.length > 0) return;
 

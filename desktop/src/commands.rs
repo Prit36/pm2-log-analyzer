@@ -1,4 +1,4 @@
-//! The commands that the page calls through `src/services/desktop.ts`. They work without a window,
+//! The commands that the page calls through `src/engine/desktop/host.ts`. They work without a window,
 //! which `examples/headless.rs` uses to test them.
 
 use std::sync::Arc;
@@ -17,7 +17,7 @@ struct Inner {
 #[derive(Clone)]
 pub struct App(Arc<Inner>);
 
-/// Sent by `src/services/desktop.ts`.
+/// Sent by `src/engine/desktop/host.ts`.
 pub struct Request {
     pub(crate) id: u64,
     pub(crate) cmd: String,
@@ -55,14 +55,14 @@ impl App {
             "import_text" => import::import_text { kind: LogKind, text: String, filters: import::Filters }
             "cancel_import" => import::cancel {}
             "clear" => import::clear { kind: LogKind }
-            "reaggregate_pm2" => pm2::reaggregate { options: pm2::Filters }
-            "pm2_endpoint_timeline" => pm2::endpoint_timeline { options: pm2::Filters, method: String, path: String }
-            "pm2_endpoint_detail" => pm2::endpoint_detail { options: pm2::Filters, method: String, path: String }
-            "reaggregate_mongo" => mongo::reaggregate { options: mongo::Filters }
-            "mongo_detail" => mongo::detail { options: mongo::Filters, kind: String, key: String }
+            "pm2_report" => pm2::report { filters: pm2_core::Filters }
+            "pm2_endpoint_timeline" => pm2::endpoint_timeline { query: pm2_core::EndpointQuery }
+            "pm2_endpoint_detail" => pm2::endpoint_detail { query: pm2_core::EndpointQuery }
+            "mongo_report" => mongo::report { filters: mongo_core::Filters }
+            "mongo_detail" => mongo::detail { filters: mongo_core::Filters, kind: String, key: String }
             "mongo_log_line" => mongo::log_line { kind: String, index: u32 }
-            "mongo_user_log" => mongo::user_log { options: mongo::Filters, query: mongo::LogQuery }
-            "reaggregate_nginx" => nginx::reaggregate { options: nginx_core::Filters }
+            "mongo_user_log" => mongo::user_log { filters: mongo_core::Filters, query: mongo_core::LogQuery }
+            "nginx_report" => nginx::report { filters: nginx_core::Filters }
         }
     }
 

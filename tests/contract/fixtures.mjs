@@ -3,7 +3,7 @@ import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { crc32, deflateRawSync, gzipSync } from "node:zlib";
-import { sampleLog } from "../../src/workers/sampleLogs.ts";
+import { sampleLog } from "../../src/workers/parsers/sampleLogs.ts";
 
 const SAMPLES = new URL("../../wasm/archive-core/tests/samples", import.meta.url);
 

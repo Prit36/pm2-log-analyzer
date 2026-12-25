@@ -1,11 +1,11 @@
 import { children, createEffect, For, onCleanup, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { ArrowLeft, ChevronDown, ChevronUp, Copy, X } from "./icons";
-import { formatNum } from "../../utils/format";
+import { formatNum } from "../../preferences/numbers";
 import { cn } from "../../utils/cn";
 import { Meter } from "./primitives";
 
-export const iconButtonClass =
+const iconButtonClass =
   "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 active:scale-[0.94] disabled:pointer-events-none disabled:opacity-35 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100";
 
 export const inspectorCardClass =
@@ -266,7 +266,7 @@ export function PercentileStrip(props: {
   );
 }
 
-export type BreakdownRow = {
+type BreakdownRow = {
   key: string;
   label: JSX.Element;
   title?: string | undefined;

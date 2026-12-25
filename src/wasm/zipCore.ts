@@ -2,13 +2,11 @@ import { Core, type ReadCallback, type WasmCore, type WasmObject } from "./core"
 import url from "./zip_core.wasm?url";
 
 /** Gets the logs of an archive one after the other. */
-export type EntryCallbacks = [
+type EntryCallbacks = [
   begin: (path: string, size: number) => void,
   /** The bytes can be used until it returns. */
   chunk: (bytes: Uint8Array<ArrayBuffer>) => void,
   commit: () => void,
-  /** Gets the entries that are no logs. */
-  skipped: (path: string) => void,
 ];
 
 export type Lzma2PartDecoder = WasmObject & {
@@ -17,7 +15,7 @@ export type Lzma2PartDecoder = WasmObject & {
   output_crc(offset: number, length: number): number;
 };
 
-export type InflateStream = WasmObject & {
+type InflateStream = WasmObject & {
   input_ptr(length: number): number;
   end_input(): void;
   /** Returns 0 if it needs input, 1 if the output window is full, and 2 at the end. */
@@ -45,7 +43,7 @@ export type ChunkInflater = WasmObject & {
   crc32(): number;
 };
 
-export type BzipScanner = WasmObject & {
+type BzipScanner = WasmObject & {
   scan(bytes: Uint8Array): void;
   /** Lists what looks like the start of a block or the end of a stream, as JSON. */
   markers(): string;

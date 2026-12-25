@@ -2,18 +2,18 @@
 import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { RotateCcw, X } from "./icons";
-import type { AppMode } from "../../store/appModeStore";
+import type { LogKind } from "../../logs/kind";
 import { ariaBool } from "../../utils/aria";
 import { cn } from "../../utils/cn";
-import { formatNum } from "../../utils/format";
+import { formatNum } from "../../preferences/numbers";
 import { ghostButtonClass, inputClass } from "./primitives";
-import { MODE_THEME } from "./theme";
+import { KIND_THEME } from "./theme";
 
 type ViewInfo = { label: string; count: () => number | undefined };
 
 /** A mode's views as tabs, where the sidebar is hidden. */
 export function ViewTabs<T extends string>(props: {
-  mode: AppMode;
+  kind: LogKind;
   label: string;
   views: readonly T[];
   info: Record<T, ViewInfo>;
@@ -25,7 +25,7 @@ export function ViewTabs<T extends string>(props: {
       aria-label={props.label}
       class={cn(
         "-mx-3 flex gap-1 overflow-x-auto border-b border-slate-200 px-2 [scrollbar-width:none] slide-highlight before:top-auto before:h-0.5 lg:hidden dark:border-slate-800",
-        MODE_THEME[props.mode].tabLine,
+        KIND_THEME[props.kind].tabLine,
       )}
     >
       <For each={props.views}>
@@ -35,13 +35,13 @@ export function ViewTabs<T extends string>(props: {
           return (
             <button
               type="button"
-              data-testid={`${props.mode}-view-${view}`}
+              data-testid={`${props.kind}-view-${view}`}
               aria-current={active() ? "page" : undefined}
               onClick={() => props.onSelect(view)}
               class={cn(
                 "flex shrink-0 items-center gap-1.5 px-2.5 py-2.5 text-[13px] font-medium transition-colors",
                 active()
-                  ? MODE_THEME[props.mode].segActive
+                  ? KIND_THEME[props.kind].segActive
                   : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200",
               )}
             >
@@ -77,11 +77,11 @@ const CHIP_ACTIVE = {
     count: "text-violet-700 dark:text-violet-300",
     select: "border-violet-500 text-violet-800 dark:border-violet-500 dark:text-violet-200",
   },
-} satisfies Record<AppMode, { chip: string; count: string; select: string }>;
+} satisfies Record<LogKind, { chip: string; count: string; select: string }>;
 
 /** A filter as a toggle with the number of rows it would leave. */
 export function ToggleChip(props: {
-  mode: AppMode;
+  kind: LogKind;
   label: string;
   count: number;
   active: boolean;
@@ -98,7 +98,7 @@ export function ToggleChip(props: {
       class={cn(
         "inline-flex h-7 items-center gap-1 rounded-full border px-2 text-xs font-medium transition active:scale-[0.97]",
         props.active
-          ? CHIP_ACTIVE[props.mode].chip
+          ? CHIP_ACTIVE[props.kind].chip
           : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white",
       )}
     >
@@ -106,7 +106,7 @@ export function ToggleChip(props: {
       <span
         class={cn(
           "tabular-nums",
-          props.active ? CHIP_ACTIVE[props.mode].count : "text-slate-500 dark:text-slate-400",
+          props.active ? CHIP_ACTIVE[props.kind].count : "text-slate-500 dark:text-slate-400",
         )}
       >
         {formatNum(props.count)}
@@ -149,7 +149,7 @@ export function ResetButton(props: { active: number; onClick: () => void; testId
 
 /** A filter bar select; `idle` is the value that filters nothing. */
 export function FilterSelect(props: {
-  mode: AppMode;
+  kind: LogKind;
   label: string;
   value: string;
   idle: string;
@@ -165,9 +165,9 @@ export function FilterSelect(props: {
       onChange={(e) => props.onChange(e.currentTarget.value)}
       class={cn(
         inputClass,
-        MODE_THEME[props.mode].ring,
+        KIND_THEME[props.kind].ring,
         "max-w-52 max-sm:max-w-none max-sm:basis-[calc(50%-0.25rem)]",
-        props.value !== props.idle && CHIP_ACTIVE[props.mode].select,
+        props.value !== props.idle && CHIP_ACTIVE[props.kind].select,
       )}
     >
       <For each={props.options} keyed={(option) => option.value}>

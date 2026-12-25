@@ -28,7 +28,10 @@ const { page, close } = await launch([
 ]);
 page.timeout = 300_000;
 const problems = [];
-page.onError((message) => problems.push(message));
+page.onError((message) => {
+  problems.push(message);
+  console.error(message);
+});
 await page.send("Emulation.setTimezoneOverride", { timezoneId: "UTC" });
 await page.send("Emulation.setLocaleOverride", { locale: "en-US" });
 const desktop = target === "desktop" ? await connectDesktop(page) : null;
@@ -52,23 +55,18 @@ async function open() {
   await page.goto(url);
 }
 
+/** Returns the message that the app shows after the step. */
 async function run(step) {
-  if (step.paste) {
-    await drive("paste", step.paste, readFileSync(folder(step.file), "utf8"));
-    return;
-  }
-  if (step.clear) {
-    await drive("clear", step.clear);
-    return;
-  }
+  if (step.paste) return drive("paste", step.paste, readFileSync(folder(step.file), "utf8"));
+  if (step.clear) return drive("clear", step.clear);
   const paths = step.files.map((file) => folder(file));
   if (desktop) {
-    await drive("loadPaths", paths, step);
-    return;
+    if (step.cancel) desktop.hold();
+    return drive("loadPaths", paths, step);
   }
   await drive("openPicker");
   await page.setInputFiles("#contract-files", paths);
-  await drive(step.beforeWarmUp ? "loadBeforeWarmUp" : "load", step);
+  return drive(step.beforeWarmUp ? "loadBeforeWarmUp" : "load", step);
 }
 
 const reports = {};
@@ -80,13 +78,9 @@ try {
       source: parts.some((part) => part.beforeWarmUp) ? "requestIdleCallback = () => 0" : "",
     });
     await open();
-    for (const part of parts) await run(part);
-    const report = await drive("loaded");
-    for (const mode of Object.keys(VIEWS)) {
-      const { error } = report[mode];
-      // The folder has another name in each run.
-      if (error) report[mode].error = error.replaceAll(folder(""), "");
-    }
+    const messages = [];
+    for (const part of parts) messages.push((await run(part)) ?? null);
+    const report = { messages, ...(await drive("loaded")) };
     if (name === VIEWED && files.length === 0) {
       report.details = await drive("details");
       for (const [mode, views] of Object.entries(VIEWS)) {

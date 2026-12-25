@@ -3,8 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use json_core::from_json;
-use mongo_core::{MongoEngine, Records};
+use mongo_core::{Engine, Filters, LogQuery, Records};
 
 use crate::commands::App;
 use crate::import::{LogContent, Progress};
@@ -15,77 +14,21 @@ use crate::Loaded;
 /// Small enough that most shards are merged while others are still parsed.
 const SHARD_BYTES: usize = 8 * 1024 * 1024;
 
-pub type State = Mutex<Loaded<Option<MongoEngine>>>;
-
-/// Which queries to report on: `MongoFilters` in `src/mongo/types.ts`.
-pub struct Filters {
-    operation: String,
-    issue: String,
-    min_duration_ms: u32,
-    collection: String,
-    search: String,
-    user: String,
-    client: String,
-    date: String,
-    order: String,
-}
-
-from_json!(Filters {
-    operation,
-    issue,
-    min_duration_ms,
-    collection,
-    search,
-    user,
-    client,
-    date,
-    order,
-});
-
-/// Which page of a user's activity to list.
-pub struct LogQuery {
-    name: String,
-    kind: String,
-    oldest_first: bool,
-    offset: u32,
-    limit: u32,
-}
-
-from_json!(LogQuery {
-    name,
-    kind,
-    oldest_first,
-    offset,
-    limit
-});
-
-fn report(engine: &MongoEngine, filters: &Filters) -> PayloadRef {
-    publish(engine.reaggregate(
-        &filters.operation,
-        &filters.issue,
-        filters.min_duration_ms,
-        &filters.collection,
-        &filters.search,
-        &filters.user,
-        &filters.client,
-        &filters.date,
-        &filters.order,
-    ))
-}
+pub type State = Mutex<Loaded<Option<Engine>>>;
 
 /// Engines of the parts of one log, merged in log order while later parts are still parsed.
 #[derive(Default)]
 pub struct Merge {
     /// The part whose turn it is.
     next: usize,
-    waiting: BTreeMap<usize, MongoEngine>,
-    merged: Option<MongoEngine>,
+    waiting: BTreeMap<usize, Engine>,
+    merged: Option<Engine>,
     merging: bool,
 }
 
 impl Merge {
     /// Add the engine of the part at `index`, and merge every one whose turn it is.
-    pub fn add(merge: &Mutex<Self>, index: usize, engine: MongoEngine) {
+    pub fn add(merge: &Mutex<Self>, index: usize, engine: Engine) {
         let mut state = merge.lock().unwrap();
         state.waiting.insert(index, engine);
         if state.merging {
@@ -108,12 +51,12 @@ impl Merge {
     }
 
     /// The merged engine, once every part was added.
-    pub fn finish(merge: Mutex<Self>) -> Option<MongoEngine> {
+    pub fn finish(merge: Mutex<Self>) -> Option<Engine> {
         merge.into_inner().unwrap().merged
     }
 }
 
-fn merge_into(earlier: Option<MongoEngine>, later: MongoEngine) -> MongoEngine {
+fn merge_into(earlier: Option<Engine>, later: Engine) -> Engine {
     match earlier {
         Some(mut engine) => {
             engine.merge(later);
@@ -124,19 +67,19 @@ fn merge_into(earlier: Option<MongoEngine>, later: MongoEngine) -> MongoEngine {
 }
 
 /// Parse a log on all threads.
-pub fn parse(log: LogBytes, progress: &Progress) -> Option<MongoEngine> {
+pub fn parse(log: LogBytes, progress: &Progress) -> Option<Engine> {
     let shards = log.parts(SHARD_BYTES);
-    let records = (shards.len() > 1).then(Arc::<Records>::default);
+    let records = Arc::<Records>::default();
     let merge = Mutex::new(Merge::default());
     // The shards are handed out in order, so merging keeps up.
     pool_core::map(shards.into_iter().enumerate(), |(index, range)| {
-        let mut engine = MongoEngine::for_shard(records.clone());
+        let mut engine = Engine::for_part(records.clone());
         log.read(range, |bytes| {
             if progress.add(bytes.len() as u64) {
-                engine.feed_slice(bytes);
+                engine.feed(bytes);
             }
         });
-        engine.end_shard();
+        engine.end_log();
         Merge::add(&merge, index, engine);
     });
     Merge::finish(merge)
@@ -145,7 +88,7 @@ pub fn parse(log: LogBytes, progress: &Progress) -> Option<MongoEngine> {
 /// Load parsed logs, next to the loaded ones or in place of them, and report on all.
 pub fn load(
     state: &State,
-    parsed: Vec<MongoEngine>,
+    parsed: Vec<Engine>,
     logs: Vec<Arc<LogContent>>,
     filters: &Filters,
     append: bool,
@@ -158,60 +101,36 @@ pub fn load(
         loaded.data = Some(merge_into(loaded.data.take(), engine));
     }
     loaded.logs.extend(logs);
-    report(loaded.data.get_or_insert_default(), filters)
+    publish(mongo_core::report(
+        loaded.data.get_or_insert_default(),
+        filters,
+    ))
 }
 
 /// Answer a question about the loaded logs.
-fn ask<T>(app: &App, answer: impl FnOnce(&MongoEngine) -> T) -> Result<T, String> {
+fn ask<T>(app: &App, answer: impl FnOnce(&Engine) -> T) -> Result<T, String> {
     let loaded = app.state().mongo.lock().unwrap();
     let engine = loaded.data.as_ref().ok_or("No MongoDB logs are loaded")?;
     Ok(answer(engine))
 }
 
-pub fn reaggregate(options: Filters, app: &App) -> Result<PayloadRef, String> {
-    ask(app, |engine| report(engine, &options))
+pub fn report(filters: Filters, app: &App) -> Result<PayloadRef, String> {
+    ask(app, |engine| publish(mongo_core::report(engine, &filters)))
 }
 
 /// One shape, collection, client, user or index within the filters, as JSON.
-pub fn detail(options: Filters, kind: String, key: String, app: &App) -> Result<String, String> {
+pub fn detail(filters: Filters, kind: String, key: String, app: &App) -> Result<String, String> {
     ask(app, |engine| {
-        engine.detail(
-            &options.operation,
-            &options.issue,
-            options.min_duration_ms,
-            &options.collection,
-            &options.search,
-            &options.user,
-            &options.client,
-            &options.date,
-            &kind,
-            &key,
-        )
+        mongo_core::detail(engine, &filters, &kind, &key)
     })
 }
 
 /// A page of what one user did within the filters, as JSON.
-pub fn user_log(options: Filters, query: LogQuery, app: &App) -> Result<String, String> {
-    ask(app, |engine| {
-        engine.user_log(
-            &options.operation,
-            &options.issue,
-            options.min_duration_ms,
-            &options.collection,
-            &options.search,
-            &options.user,
-            &options.client,
-            &options.date,
-            &query.name,
-            &query.kind,
-            query.oldest_first,
-            query.offset,
-            query.limit,
-        )
-    })
+pub fn user_log(filters: Filters, query: LogQuery, app: &App) -> Result<String, String> {
+    ask(app, |engine| mongo_core::user_log(engine, &filters, &query))
 }
 
 /// The raw log line of a slow query or event, as JSON.
 pub fn log_line(kind: String, index: u32, app: &App) -> Result<String, String> {
-    ask(app, |engine| engine.log_line(&kind, index))
+    ask(app, |engine| mongo_core::log_line(engine, &kind, index))
 }

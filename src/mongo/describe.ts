@@ -1,13 +1,6 @@
-import { mongoState } from "../store/mongoStore";
-import { formatNum, formatRatio } from "../utils/format";
-import {
-  splitNamespace,
-  type MongoDriver,
-  type MongoIssue,
-  type MongoMetrics,
-  type MongoShape,
-  type MongoUser,
-} from "./types";
+import { formatNum, formatRatio } from "../preferences/numbers";
+import type { TagTone } from "../logs/tones";
+import type { MongoDriver, MongoIssue, MongoMetrics, MongoShape } from "./types";
 
 export const ISSUE_LABELS = {
   collscan: "Collection scan",
@@ -19,6 +12,30 @@ export const ISSUE_LABELS = {
   replanned: "Replanned",
   failed: "Failed",
 } satisfies Record<MongoIssue, string>;
+
+const OP_TONES = new Map<string, TagTone>([
+  ["find", "sky"],
+  ["aggregate", "violet"],
+  ["distinct", "indigo"],
+  ["getMore", "teal"],
+  ["update", "amber"],
+  ["findAndModify", "amber"],
+  ["delete", "rose"],
+]);
+
+export const opTone = (op: string): TagTone => OP_TONES.get(op) ?? "slate";
+
+/** What the letter of an event's severity means; a higher rank is worse. */
+type Severity = { rank: number; label: string; tone: TagTone };
+
+const INFO: Severity = { rank: 0, label: "Info", tone: "slate" };
+const SEVERITIES = new Map<string, Severity>([
+  ["W", { rank: 1, label: "Warning", tone: "amber" }],
+  ["E", { rank: 2, label: "Error", tone: "rose" }],
+  ["F", { rank: 3, label: "Fatal", tone: "rose" }],
+]);
+
+export const severityOf = (letter: string): Severity => SEVERITIES.get(letter) ?? INFO;
 
 /** The core's limits for a wide scan, per query. */
 const WIDE_SCAN_DOCS = 1000;
@@ -47,15 +64,6 @@ export function shapeText(shape: MongoShape): string {
   return shape.text && shape.text !== "{}" ? shape.text : "all documents";
 }
 
-/** Collection names leave the database out while the log only has one. */
-export function collectionLabel(ns: string): string {
-  const namespaces = mongoState.result?.options.collections ?? [];
-  const first = splitNamespace(namespaces[0] ?? "").db;
-  const { db, name } = splitNamespace(ns);
-  const single = db === first && namespaces.every((other) => splitNamespace(other).db === first);
-  return (single && name) || ns || "no collection";
-}
-
 /** What a client connected with: its application, or the library over the driver. */
 export function toolLabel(driver: MongoDriver): string {
   return driver.app || driver.name.split("|").at(-1) || "Unknown driver";
@@ -63,12 +71,6 @@ export function toolLabel(driver: MongoDriver): string {
 
 export function userLabel(name: string): string {
   return name || "Unknown user";
-}
-
-/** The tools a user connected with, each once though several versions were in use. */
-export function userTools(user: MongoUser): string[] {
-  const drivers = mongoState.result?.drivers ?? [];
-  return [...new Set(user.drivers.flatMap((i) => (drivers[i] ? toolLabel(drivers[i]) : [])))];
 }
 
 export function clientLabel(name: string): string {

@@ -1,101 +1,39 @@
 import { For, onCleanup, Show } from "solid-js";
 import { Dynamic } from "@solidjs/web";
-import { Moon, Settings, Sun, X } from "../ui/icons";
-import { appModeState, appModeStore, type AppMode } from "../../store/appModeStore";
-import { analysisState, analysisStore } from "../../store/analysisStore";
-import { mongoState, mongoStore, MONGO_VIEWS } from "../../store/mongoStore";
-import { nginxState, nginxStore, NGINX_VIEWS } from "../../store/nginxStore";
+import { LOG_KINDS, type LogKind } from "../../logs/kind";
+import { formatCompact } from "../../preferences/numbers";
+import { preferencesStore } from "../../preferences/preferences";
+import { isDark, setTheme } from "../../preferences/theme";
+import { appState, appStore } from "../../store/appStore";
+import { LOG_STATES } from "../../store/stores";
 import { cn } from "../../utils/cn";
-import { formatCompact } from "../../utils/format";
-import { MONGO_VIEW_INFO } from "../mongo/views";
-import { NGINX_VIEW_INFO } from "../nginx/views";
+import { Moon, Settings, Sun, X } from "../ui/icons";
 import { Presence } from "../ui/Presence";
-import { MODE_THEME, MODES } from "../ui/theme";
-import { scrollToSection } from "./actions";
-import { openPreferences } from "./Preferences";
+import { KIND_THEME } from "../ui/theme";
+import { DASHBOARDS } from "./dashboards";
 
-const { setMode } = appModeStore.getState();
-const { toggleTheme } = analysisStore.getState();
-const { setActiveView: setMongoView } = mongoStore.getState();
-const { setActiveView: setNginxView } = nginxStore.getState();
+const { setMode } = appStore.getState();
 
-type NavItem = {
-  key: string;
-  label: string;
-  count?: () => number | undefined;
-  visible?: () => boolean;
-  onSelect: () => void;
-};
-
-type NavSection = { items: NavItem[]; active: () => string };
-
-const NAV = {
-  pm2: {
-    active: () => "",
-    items: [
-      {
-        key: "endpoints",
-        label: "Endpoints",
-        count: () => analysisState.result?.api.length ?? 0,
-        onSelect: () => scrollToSection("pm2-endpoints"),
-      },
-      { key: "charts", label: "Charts", onSelect: () => scrollToSection("pm2-charts") },
-      {
-        key: "cron",
-        label: "Cron jobs",
-        count: () => analysisState.result?.cron.length ?? 0,
-        visible: () => (analysisState.result?.cron.length ?? 0) > 0,
-        onSelect: () => scrollToSection("pm2-cron"),
-      },
-    ],
-  },
-  mongo: {
-    active: () => mongoState.activeView,
-    items: MONGO_VIEWS.map((view) => ({
-      key: view,
-      ...MONGO_VIEW_INFO[view],
-      onSelect: () => setMongoView(view),
-    })),
-  },
-  nginx: {
-    active: () => nginxState.activeView,
-    items: NGINX_VIEWS.map((view) => ({
-      key: view,
-      ...NGINX_VIEW_INFO[view],
-      onSelect: () => setNginxView(view),
-    })),
-  },
-} satisfies Record<AppMode, NavSection>;
-
-const STATE = { pm2: analysisState, mongo: mongoState, nginx: nginxState } as const;
-
-function metric(mode: AppMode): number {
-  if (mode === "pm2") return analysisState.result?.summary.matched ?? 0;
-  if (mode === "mongo") return mongoState.result?.summary.count ?? 0;
-  return nginxState.result?.summary.count ?? 0;
+/** Empty until there are logs, so an idle row is just its name. */
+function statusLine(kind: LogKind): string {
+  const { importPercent } = appState;
+  if (importPercent !== null) return `Parsing… ${importPercent}%`;
+  return LOG_STATES[kind].hasData ? DASHBOARDS[kind].summary() : "";
 }
 
-/** Empty until the type has logs, so an idle row is just its name. */
-function statusLine(mode: AppMode): string {
-  const s = STATE[mode];
-  if (s.isParsing) return `Parsing… ${s.progress?.percent ?? 0}%`;
-  if (!s.hasData) return "";
-  return `${formatCompact(metric(mode))} ${mode === "mongo" ? "slow queries" : "requests"}`;
-}
-
-function ModeNav(props: { mode: AppMode }) {
-  const mode = props.mode;
-  const theme = MODE_THEME[mode];
-  const nav: NavSection = NAV[mode];
-  const active = () => appModeState.mode === mode;
+function KindNav(props: { kind: LogKind }) {
+  const { kind } = props;
+  const theme = KIND_THEME[kind];
+  const { nav } = DASHBOARDS[kind];
+  const active = () => appState.mode === kind;
 
   return (
     <li>
       <button
         type="button"
-        data-testid={`app-switcher-${mode}`}
+        data-testid={`app-switcher-${kind}`}
         aria-current={active() ? "page" : undefined}
-        onClick={() => setMode(mode)}
+        onClick={() => setMode(kind)}
         class={cn(
           "flex h-11 w-full items-center gap-2.5 rounded-xl px-2 text-left transition-colors",
           active()
@@ -113,14 +51,14 @@ function ModeNav(props: { mode: AppMode }) {
         </span>
         <span class="min-w-0 flex-1">
           <span class="block text-sm font-semibold">{theme.label}</span>
-          <Show when={statusLine(mode)}>
+          <Show when={statusLine(kind)}>
             <span class="block animate-fade truncate text-xs text-slate-500 tabular-nums dark:text-slate-400">
-              {statusLine(mode)}
+              {statusLine(kind)}
             </span>
           </Show>
         </span>
       </button>
-      <Show when={STATE[mode].hasData}>
+      <Show when={LOG_STATES[kind].hasData}>
         <div
           inert={!active()}
           class={cn(
@@ -135,7 +73,7 @@ function ModeNav(props: { mode: AppMode }) {
                   const selected = () => nav.active() === item.key;
                   const count = () => item.count?.();
                   return (
-                    <Show when={item.visible?.() ?? true}>
+                    <Show when={item.isVisible?.() ?? true}>
                       <li>
                         <button
                           type="button"
@@ -206,12 +144,11 @@ const iconButton =
 
 /** The theme toggle and preferences, at the right of the top row. */
 function AppControls() {
-  const isDark = () => analysisState.theme === "dark";
   return (
     <div class="ml-auto flex items-center">
       <button
         type="button"
-        onClick={toggleTheme}
+        onClick={() => setTheme(isDark() ? "light" : "dark")}
         aria-label={isDark() ? "Switch to light mode" : "Switch to dark mode"}
         title={isDark() ? "Switch to light mode" : "Switch to dark mode"}
         class={iconButton}
@@ -221,7 +158,7 @@ function AppControls() {
       <button
         type="button"
         data-testid="open-preferences"
-        onClick={openPreferences}
+        onClick={() => preferencesStore.getState().setOpen(true)}
         aria-label="Preferences"
         title="Preferences (Ctrl+,)"
         class={iconButton}
@@ -292,7 +229,7 @@ export function Sidebar(props: { open: boolean; onClose: () => void }) {
 
         <nav aria-label="Log sources" class="min-h-0 flex-1 overflow-y-auto px-3 pb-3 lg:pr-0">
           <ul class="space-y-1 rounded-2xl border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-slate-900">
-            <For each={MODES}>{(m) => <ModeNav mode={m} />}</For>
+            <For each={LOG_KINDS}>{(kind) => <KindNav kind={kind} />}</For>
           </ul>
         </nav>
       </aside>

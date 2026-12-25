@@ -1,51 +1,47 @@
 /** One endpoint's report, from its drawer: overview, status codes, URLs, days, hours and latency. */
+import { topBy } from "../utils/topBy";
+import { errorLevel, methodTone } from "../logs/tones";
 import type {
   AggregatedEndpoint,
   EndpointDetail,
   EndpointStatus,
   EndpointTimeline,
-} from "../parser";
-import { fetchEndpointDetail, fetchEndpointTimeline } from "../hooks/useParserWorker";
-import { analysisStore } from "../store/analysisStore";
-import { formatHour, formatWeekdayDay } from "../utils/dateTime";
-import { formatMs, formatMsTick, formatNum, plural } from "../utils/format";
-import { binOf, LATENCY_BIN_COUNT } from "../utils/latencyBins";
+} from "../pm2/types";
+import { fetchEndpointDetail, fetchEndpointTimeline } from "../session/details";
+import { pm2Store } from "../store/pm2Store";
+import { formatHour, formatWeekdayDay } from "../preferences/dates";
+import { formatShare, formatMs, formatMsTick, formatNum, plural } from "../preferences/numbers";
+import { binOf, LATENCY_BIN_COUNT } from "../logs/latencyBins";
 import type { Chart } from "./chart";
+import { HOUR_MS } from "../preferences/timeBuckets";
 import {
-  countAxis,
   days,
-  errorTone,
-  excelTime,
-  fileStamp,
   FIRST_ROW,
-  formatPercent,
   generated,
-  HOUR_MS,
   INK,
   latencySheet,
   MAX_TABLE_ROWS,
-  methodTone,
   overviewSheet,
   ratio,
   saveWorkbook,
   slug,
   sourceInfo,
-  statusColor,
-  statusTone,
   MONO,
   MUTED,
   TAG,
   tableSheet,
-  topBy,
   type Fact,
   type Field,
   type Kit,
   type RankedItem,
+  statusColumn,
+  statusChart,
 } from "./report";
-import { daysInView, pm2FilterNotes, timeSheets, type Point } from "./pm2";
-import { sheetRef } from "./xlsx";
+import { excelTime, sheetRef } from "./xlsx";
+import { pickDays } from "../store/pm2Rows";
+import { pm2FilterNotes, timeSheets, type Point } from "./pm2";
 
-export { warmXlsx } from "./report";
+export { warmXlsx } from "./xlsx";
 
 /** The drawer's totals over the endpoints the table lists, and the endpoint's ranks there. */
 export type EndpointContext = {
@@ -90,7 +86,7 @@ export async function exportEndpoint(
   context: EndpointContext,
   timeline: Promise<EndpointTimeline | null>,
 ): Promise<void> {
-  const state = analysisStore.getState();
+  const { files } = pm2Store.getState();
   const detail = fetchEndpointDetail(row.method, row.path);
   // Asked again when the drawer's request failed or a newer one replaced it.
   const hours = timeline
@@ -99,25 +95,20 @@ export async function exportEndpoint(
   // Awaited inside the build; this keeps an early failure from going unhandled meanwhile.
   detail.catch(() => {});
   hours.catch(() => {});
-  try {
-    await saveWorkbook(
-      "pm2",
-      {
-        title: `${row.method} ${row.path}`,
-        subject: sourceInfo(state).title,
-        fileName: `pm2-endpoint-${row.method}-${slug(row.path)}-${fileStamp()}.xlsx`,
-      },
-      async (kit) => {
-        await kit.book.ready;
-        const { dailyStats, hourlyStats } = await hours;
-        await buildReport(kit, row, context, await detail, dailyStats, hourlyStats);
-      },
-    );
-    state.showToast(`Excel report downloaded · ${row.method} ${row.path}`);
-  } catch (error) {
-    console.error(error);
-    state.showToast("Excel export failed");
-  }
+  await saveWorkbook(
+    "pm2",
+    {
+      title: `${row.method} ${row.path}`,
+      subject: sourceInfo(files).title,
+      fileName: `pm2-endpoint-${row.method}-${slug(row.path)}`,
+      done: `Excel report downloaded · ${row.method} ${row.path}`,
+    },
+    async (kit) => {
+      await kit.book.ready;
+      const { dailyStats, hourlyStats } = await hours;
+      await buildReport(kit, row, context, await detail, dailyStats, hourlyStats);
+    },
+  );
 }
 
 function statusFields(kit: Kit, row: AggregatedEndpoint): Field<EndpointStatus>[] {
@@ -125,15 +116,7 @@ function statusFields(kit: Kit, row: AggregatedEndpoint): Field<EndpointStatus>[
   const ms = (name: string, value: (s: EndpointStatus) => number) =>
     ({ name, width: 10, kind: "number", format: f.ms, value }) satisfies Field<EndpointStatus>;
   return [
-    {
-      name: "Status",
-      width: 9,
-      kind: "choice",
-      value: (s) => String(s.status),
-      tone: (status) => statusTone(Number(status)),
-      mono: true,
-      total: "label",
-    },
+    statusColumn(),
     {
       name: "Requests",
       width: 13,
@@ -263,8 +246,8 @@ async function buildReport(
   hourlyStats: EndpointTimeline["hourlyStats"],
 ): Promise<void> {
   const { f } = kit;
-  const state = analysisStore.getState();
-  const from = sourceInfo(state);
+  const state = pm2Store.getState();
+  const from = sourceInfo(state.files);
 
   // ── Data sheets ──
   const statusInfo = await tableSheet(kit, {
@@ -288,12 +271,7 @@ async function buildReport(
       rows: Array.from({ length: urls }, (_, i) => i),
     });
 
-  const times = await timeSheets(
-    kit,
-    daysInView(dailyStats, state.filters.dateFilter),
-    hourlyStats,
-    [],
-  );
+  const times = await timeSheets(kit, pickDays(dailyStats), hourlyStats, []);
 
   const distribution = await latencySheet(kit, {
     name: "Latency",
@@ -305,27 +283,8 @@ async function buildReport(
   });
 
   // ── Charts ──
-  const statusChart: Chart = {
-    kind: "column",
-    title: "Status codes",
-    categories: {
-      ref: statusInfo.ref("Status"),
-      values: statuses.map(({ status }) => String(status)),
-    },
-    series: [
-      {
-        name: "Requests",
-        ref: statusInfo.ref("Requests"),
-        values: statuses.map(({ count }) => count),
-        color: statusColor(statuses[0]?.status ?? 200),
-        pointColors: statuses.map(({ status }) => statusColor(status)),
-      },
-    ],
-    format: countAxis(statuses[0]?.count ?? 0),
-    gap: 40,
-  };
   const charts: Chart[] = [...times.charts];
-  if (statuses.length > 0) charts.push(statusChart);
+  if (statuses.length > 0) charts.push(statusChart(statusInfo, statuses));
   if (distribution) charts.push(distribution);
 
   // ── Ranked URLs, each row opening its line of the URLs sheet ──
@@ -395,7 +354,7 @@ async function buildReport(
       label: "Requests",
       value: row.count,
       format: f.count,
-      detail: `#${formatNum(rank.count)} of ${formatNum(context.endpoints)} · ${formatPercent(ratio(row.count, context.requests))} of all`,
+      detail: `#${formatNum(rank.count)} of ${formatNum(context.endpoints)} · ${formatShare(row.count, context.requests)} of all`,
       aside: times.step,
       trend: times.trend("Requests"),
     },
@@ -404,7 +363,7 @@ async function buildReport(
         label: "Error rate",
         value: rate,
         format: f.percent,
-        tone: errorTone(rate),
+        tone: errorLevel(rate),
         detail: `4xx ${formatNum(clientErrors)} · 5xx ${formatNum(serverErrors)}${of(rank.errors, "errors")}`,
         trend: times.trend("Error rate"),
       },
@@ -420,14 +379,14 @@ async function buildReport(
         label: "Time spent",
         value: days(context.ownTime),
         format: f.duration,
-        detail: `${formatPercent(ratio(context.ownTime, context.time))} of all time${of(rank.time, "time")}`,
+        detail: `${formatShare(context.ownTime, context.time)} of all time${of(rank.time, "time")}`,
       },
       {
         label: `Over ${formatMsTick(1000)}`,
         value: overOneSecond,
         format: f.count,
         tone: overOneSecond > 0 ? "warn" : undefined,
-        detail: `${formatPercent(ratio(overOneSecond, row.count))} of requests`,
+        detail: `${formatShare(overOneSecond, row.count)} of requests`,
       },
       {
         label: "Distinct URLs",

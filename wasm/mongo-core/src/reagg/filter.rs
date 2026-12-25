@@ -1,26 +1,40 @@
 //! Which rows a report covers.
 
+use json_core::from_json;
+
 use super::{Context, WASTEFUL_DOCS, WASTEFUL_RATIO};
 use crate::fingerprint::MongoOp;
 use crate::parse::{flag, parse_iso_epoch};
 use crate::store::{Activity, Engine, Interner, NONE, Row};
 
-/// The dashboard's filters. `"all"` and empty strings leave a filter off.
-pub struct Filters<'a> {
-    pub op: &'a str,
+/// The dashboard's filters: `MongoFilters` in `src/mongo/types.ts`. `"all"` and empty strings
+/// leave a filter off.
+pub struct Filters {
+    pub operation: String,
     /// One of [`ISSUES`].
-    pub issue: &'a str,
+    pub issue: String,
     pub min_duration_ms: u32,
     /// `db.collection`.
-    pub collection: &'a str,
-    pub search: &'a str,
-    pub user: &'a str,
-    pub client: &'a str,
+    pub collection: String,
+    pub search: String,
+    pub user: String,
+    pub client: String,
     /// `YYYY-MM-DD`.
-    pub date: &'a str,
-    /// What the listed operations are ranked by: duration, time, docs, read or planning.
-    pub order: &'a str,
+    pub date: String,
+    /// What a report's operations are ranked by: duration, time, docs, read or planning.
+    pub order: String,
 }
+from_json!(Filters {
+    operation,
+    issue,
+    min_duration_ms,
+    collection,
+    search,
+    user,
+    client,
+    date,
+    order,
+});
 
 /// Problems a query can have, by bit position.
 pub(super) const ISSUES: [&str; 8] = [
@@ -122,22 +136,22 @@ fn wanted(value: &str) -> Option<&str> {
 impl Selection {
     pub fn new(context: &Context, filters: &Filters) -> Self {
         let engine = context.engine;
-        let id = |names: &Interner, value| wanted(value).map(|name| names.find(name));
+        let id = |names: &Interner, value: &str| wanted(value).map(|name| names.find(name));
         let needle = filters.search.trim().to_lowercase();
         let contains = |name: &String| name.to_lowercase().contains(&needle);
         let names = |names: &Interner| names.names.iter().map(contains).collect();
         Self {
-            op: wanted(filters.op).and_then(MongoOp::parse),
+            op: wanted(&filters.operation).and_then(MongoOp::parse),
             issue: ISSUES
                 .iter()
                 .position(|&issue| issue == filters.issue)
                 .map_or(0, |index| 1 << index),
             min_duration_ms: filters.min_duration_ms,
-            collection: id(&engine.namespaces, filters.collection),
-            target: id(&engine.texts, filters.collection),
-            user: id(&engine.users, filters.user),
-            client: id(&engine.hosts, filters.client),
-            date: wanted(filters.date)
+            collection: id(&engine.namespaces, &filters.collection),
+            target: id(&engine.texts, &filters.collection),
+            user: id(&engine.users, &filters.user),
+            client: id(&engine.hosts, &filters.client),
+            date: wanted(&filters.date)
                 .map(|date| parse_iso_epoch(&format!("{date}T00:00:00")).div_euclid(86_400_000)),
             search: (!needle.is_empty()).then(|| Search {
                 namespaces: names(&engine.namespaces),
@@ -202,5 +216,22 @@ impl Selection {
 
     pub fn issue_allows(&self, issues: u8) -> bool {
         self.issue == 0 || issues & self.issue != 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Constants {
+        mongo_issues: Vec<String>,
+    }
+    from_json!(Constants { mongo_issues });
+
+    #[test]
+    fn the_page_has_the_same_issues() {
+        let file = include_str!("../../../../tests/unit/constants.json");
+        let constants: Constants = json_core::parse(file).unwrap();
+        assert_eq!(constants.mongo_issues, ISSUES);
     }
 }

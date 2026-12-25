@@ -98,8 +98,6 @@ pub(crate) struct Output {
     pub begin: Function,
     pub chunk: Function,
     pub commit: Function,
-    /// Gets the name of an entry that holds no log.
-    pub skipped: Function,
 }
 
 impl Output {
@@ -118,10 +116,6 @@ impl Output {
 
     pub fn commit(&self) -> io::Result<()> {
         self.commit.call()
-    }
-
-    pub fn skip(&self, name: &str) -> io::Result<()> {
-        self.skipped.text(name, 0)
     }
 
     fn entry(&mut self, name: &str, size: u64, reader: &mut dyn BufRead) -> io::Result<()> {
@@ -147,9 +141,6 @@ fn extract_7z(blob: &Blob, output: &mut Output) -> io::Result<()> {
     let archive = sevenz::Archive::read(blob.length, |at, bytes| blob.read.read(at, bytes))?;
     let wanted =
         |file: &sevenz::File| is_wanted(&file.name, file.size) && !archive.is_executable(file);
-    for file in archive.files.iter().filter(|file| !wanted(file)) {
-        output.skip(&file.name)?;
-    }
     archive.visit(
         wanted,
         |folder| folder.decode(blob.stream(folder.start, folder.packed)),
@@ -169,8 +160,6 @@ fn extract_tar(blob: &Blob, format: &str, output: &mut Output) -> io::Result<()>
     while let Some(entry) = archive.next_entry()? {
         if entry.is_file && is_wanted(&entry.name, entry.size) {
             output.entry(&entry.name, entry.size, &mut archive)?;
-        } else {
-            output.skip(&entry.name)?;
         }
     }
     Ok(())
@@ -186,7 +175,6 @@ js_core::export! {
         begin: Function,
         chunk: Function,
         commit: Function,
-        skipped: Function,
     ) -> io::Result<()> {
         let blob = Blob {
             length: length as u64,
@@ -196,7 +184,6 @@ js_core::export! {
             begin,
             chunk,
             commit,
-            skipped,
         };
         match format {
             "7z" => extract_7z(&blob, &mut output),

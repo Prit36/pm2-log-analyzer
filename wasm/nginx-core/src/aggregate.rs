@@ -1,7 +1,9 @@
 use std::cmp::Ordering;
 
 use json_core::{from_json, to_json};
-use request_core::{LATENCY_BINS, NormalizeMode, bucket_ms, latency_bin, normalize_into};
+use request_core::{
+    LATENCY_BINS, NormalizeMode, StatusFamily, bucket_ms, latency_bin, normalize_into,
+};
 use simd_core::{HashMap, HashSet, hash_bytes};
 
 use crate::time::{SLOT_MINUTES, SLOTS_PER_DAY, SLOTS_PER_HOUR, date_label, parse_date, slot_ms};
@@ -9,8 +11,8 @@ use crate::{Chunk, Engine, Intern, LARGE_BYTES, Normalized, Row, Timing};
 
 #[derive(Clone)]
 pub struct Filters {
-    pub normalize_mode: String,
-    pub status_family: String,
+    pub normalize_mode: NormalizeMode,
+    pub status_family: StatusFamily,
     /// Exact HTTP status; 0 matches every status.
     pub status_code: u16,
     pub min_ms: f64,
@@ -51,8 +53,8 @@ from_json!(Focus { field, values });
 impl Default for Filters {
     fn default() -> Self {
         Self {
-            normalize_mode: "collapseIds".into(),
-            status_family: "all".into(),
+            normalize_mode: NormalizeMode::default(),
+            status_family: StatusFamily::ALL,
             status_code: 0,
             min_ms: 0.0,
             methods: Vec::new(),
@@ -73,7 +75,7 @@ impl Default for Filters {
 
 impl Filters {
     fn by_status(&self) -> bool {
-        self.status_code != 0 || self.status_family != "all"
+        self.status_code != 0 || self.status_family != StatusFamily::ALL
     }
 
     fn by_date(&self) -> bool {
@@ -90,6 +92,9 @@ impl Filters {
 const SLOT_DAYS: usize = 3;
 /// The most points the fine timeline may have.
 const FINE_POINTS: i64 = 200;
+
+/// Unread lines a report has samples of.
+pub(crate) const SAMPLES: usize = 40;
 
 #[derive(Clone, Default)]
 pub struct Diagnostics {
@@ -533,7 +538,7 @@ impl TimingAcc {
             let value = if key == ZERO_KEY {
                 0.0
             } else {
-                bucket_ms(i32::from(key)).clamp(f64::from(self.min), f64::from(self.max))
+                bucket_ms(key).clamp(f64::from(self.min), f64::from(self.max))
             };
             rank += count;
             while next < targets.len() && rank as f64 > targets[next] {
@@ -551,11 +556,7 @@ impl TimingAcc {
         }
         let mut bins = vec![0; LATENCY_BINS];
         for (key, count) in self.hist.buckets() {
-            let value = if key == ZERO_KEY {
-                0.0
-            } else {
-                bucket_ms(i32::from(key))
-            };
+            let value = if key == ZERO_KEY { 0.0 } else { bucket_ms(key) };
             bins[latency_bin(value)] += count;
         }
         bins
@@ -801,7 +802,7 @@ struct RowFilter<'a> {
     visitor_allowed: Option<Vec<(bool, bool)>>,
     time_allowed: Option<Vec<bool>>,
     by_status: bool,
-    family: u16,
+    family: StatusFamily,
     status_code: u16,
     min_ms: f64,
     upstream: bool,
@@ -965,8 +966,7 @@ impl Totals {
             self.families[status as usize / 100] += 1;
             if filter.by_status {
                 self.any_status[group as usize] += 1;
-                let family = filter.family;
-                if (family != 0 && status / 100 != family)
+                if !filter.family.has(status)
                     || (filter.status_code != 0 && status != filter.status_code)
                 {
                     continue;
@@ -1121,7 +1121,7 @@ impl Engine {
     }
 
     pub fn aggregate(&mut self, filters: &Filters) -> Partial {
-        let mode = NormalizeMode::from_name(&filters.normalize_mode);
+        let mode = filters.normalize_mode;
         if mode != NormalizeMode::Exact {
             self.normalize_pending(mode);
         }
@@ -1141,13 +1141,6 @@ impl Engine {
                 .map(|slot| Some(slot / SLOTS_PER_DAY) == date)
                 .collect()
         });
-        let family = match filters.status_family.as_str() {
-            "2xx" => 2,
-            "3xx" => 3,
-            "4xx" => 4,
-            "5xx" => 5,
-            _ => 0,
-        };
         let dates: HashSet<u32> = self.times.iter().map(|slot| slot / SLOTS_PER_DAY).collect();
         let width = if filters.in_slots(dates.len()) {
             1
@@ -1173,7 +1166,7 @@ impl Engine {
             visitor_allowed: self.visitors_allowed(filters, &text, &client_queries),
             time_allowed,
             by_status: filters.by_status(),
-            family,
+            family: filters.status_family,
             status_code: filters.status_code,
             min_ms: filters.min_ms,
             upstream: filters.metric == "upstream",
@@ -1308,7 +1301,7 @@ impl Engine {
 }
 
 impl Partial {
-    pub(crate) fn merge(&mut self, other: Self) {
+    fn merge(&mut self, other: Self) {
         self.summary.merge(other.summary);
         let endpoints = self.endpoints.merge(other.endpoints, Metrics::merge);
         for (key, value) in other.times {
@@ -1337,17 +1330,9 @@ impl Partial {
         self.diagnostics.matched_lines += other.diagnostics.matched_lines;
         self.diagnostics.unmatched_count += other.diagnostics.unmatched_count;
         self.diagnostics.invalid_timing_count += other.diagnostics.invalid_timing_count;
-        let available = 40usize.saturating_sub(self.diagnostics.unmatched_sample.len());
-        self.diagnostics.unmatched_sample.extend(
-            other
-                .diagnostics
-                .unmatched_sample
-                .into_iter()
-                .take(available),
-        );
     }
 
-    pub(crate) fn finish(self, filters: &Filters) -> Report {
+    fn finish(self, filters: &Filters) -> Report {
         let endpoint_count = self.endpoints.len();
         let client_count = self.clients.len();
         let referrer_count = self.referrers.len();
@@ -1643,11 +1628,15 @@ fn sites(referrers: &Table<Counts>, sort: &str) -> (Vec<Site>, usize) {
     (rows.collect(), totals.len())
 }
 
-pub fn merge_partials(partials: Vec<Partial>, filters: &Filters) -> Report {
+/// The report on what every engine aggregated with the same filters. `unread` are the samples
+/// that the engines gave, in the order of the logs.
+pub fn report(partials: Vec<Partial>, unread: &[String], filters: &Filters) -> Report {
     let mut partials = partials.into_iter();
     let mut total = partials.next().unwrap_or_default();
     for partial in partials {
         total.merge(partial);
     }
+    let samples = &unread[..unread.len().min(SAMPLES)];
+    total.diagnostics.unmatched_sample = samples.to_vec();
     total.finish(filters)
 }

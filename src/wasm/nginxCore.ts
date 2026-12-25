@@ -1,26 +1,19 @@
-import { Core, type WasmCore, type WasmObject } from "./core";
+import { type Bytes, Core, type WasmCore, type WasmObject } from "./core";
 import url from "./nginx_core.wasm?url";
 
+/** Has the requests of logs. Filters are JSON. */
 export type NginxEngine = WasmObject & {
-  clear(): void;
-  /** Where to write up to `length` bytes of the log for `feed`. */
-  ingest_ptr(length: number): number;
-  feed(length: number): void;
-  end_source(): void;
-  hit_count(): number;
-  /** What an aggregator needs of this engine's requests. */
-  partial(filtersJson: string): Uint8Array;
-};
-
-export type NginxAggregator = WasmObject & {
-  add_partial(partial: Uint8Array): void;
-  /** Returns the report as JSON. */
-  finish(filtersJson: string): string;
+  feed(bytes: Uint8Array): void;
+  /** Ends a part of a log. Returns its first unread lines, whose order counts. */
+  end_part(): Bytes;
+  /** What `report` needs of the requests. */
+  partial(filters: string): Bytes;
 };
 
 export type NginxCore = WasmCore & {
   NginxEngine: new () => NginxEngine;
-  NginxAggregator: new () => NginxAggregator;
+  /** The report as JSON, from `wireList`s of partials and of the unread lines of parts. */
+  report(partials: Uint8Array, unread: Uint8Array, filters: string): Bytes;
 };
 
 export const nginxCore = new Core<NginxCore>(url);

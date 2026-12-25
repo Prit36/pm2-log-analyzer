@@ -1,8 +1,8 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { cn } from "../../utils/cn";
-import { formatHour } from "../../utils/dateTime";
+import { formatHour } from "../../preferences/dates";
 import { FloatingTooltip, TooltipCard, type TooltipRow } from "./kit";
-import { HOUR_MS } from "./time";
+import { HOUR_MS } from "../../preferences/timeBuckets";
 
 export type HeatmapRow = {
   key: string;

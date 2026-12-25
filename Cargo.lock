@@ -72,8 +72,11 @@ name = "pm2-core"
 version = "0.1.0"
 dependencies = [
  "js-core",
+ "json-core",
+ "pool-core",
  "request-core",
  "simd-core",
+ "wire-core",
 ]
 
 [[package]]
@@ -93,7 +96,9 @@ dependencies = [
 name = "request-core"
 version = "0.1.0"
 dependencies = [
+ "json-core",
  "simd-core",
+ "wire-core",
 ]
 
 [[package]]
@@ -120,6 +125,7 @@ dependencies = [
 name = "xlsx-core"
 version = "0.1.0"
 dependencies = [
+ "inflate-core",
  "js-core",
  "json-core",
  "simd-core",

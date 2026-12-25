@@ -9,12 +9,14 @@ license = "MIT"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-js-core = { path = "../js-core" }
 json-core = { path = "../json-core" }
 pool-core = { path = "../pool-core" }
 request-core = { path = "../request-core" }
 simd-core = { path = "../simd-core" }
 wire-core = { path = "../wire-core" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-core = { path = "../js-core" }
 
 [lints]
 workspace = true

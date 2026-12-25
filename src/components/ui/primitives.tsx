@@ -17,7 +17,7 @@ export const ghostButtonClass =
 export const solidButtonBase =
   "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-3 text-[13px] font-semibold transition active:scale-[0.97] disabled:pointer-events-none disabled:opacity-40";
 
-export const labelClass = "text-xs font-medium text-slate-600 dark:text-slate-300";
+const labelClass = "text-xs font-medium text-slate-600 dark:text-slate-300";
 
 /** Dims the page behind dialogs and the drop target. */
 export const SCRIM =
@@ -76,7 +76,7 @@ export function Field(props: { label: string; children: JSX.Element; class?: str
   );
 }
 
-export type SegmentOption<T extends string> = {
+type SegmentOption<T extends string> = {
   value: T;
   label: JSX.Element;
   title?: string;

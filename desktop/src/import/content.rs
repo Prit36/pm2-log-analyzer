@@ -1,4 +1,4 @@
-//! Which logs hold the same bytes, the desktop side of `src/utils/contentClaims.ts`.
+//! Which logs hold the same bytes, the desktop side of `src/engine/browser/contentClaims.ts`.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -196,8 +196,8 @@ type Claim = (Option<LogKind>, Arc<LogContent>);
 #[derive(Default)]
 pub struct ContentClaims {
     by_size: Mutex<HashMap<u64, Vec<Claim>>>,
-    /// Views that already show a rejected log.
-    shown: Mutex<HashSet<LogKind>>,
+    /// The kinds of the loaded logs that rejected ones are copies of.
+    already_in: Mutex<HashSet<LogKind>>,
     rejected: AtomicBool,
 }
 
@@ -268,7 +268,7 @@ impl ContentClaims {
             return true;
         };
         self.rejected.store(true, Ordering::Relaxed);
-        self.shown.lock().unwrap().extend(*kind);
+        self.already_in.lock().unwrap().extend(*kind);
         false
     }
 
@@ -276,7 +276,7 @@ impl ContentClaims {
         self.rejected.load(Ordering::Relaxed)
     }
 
-    pub fn into_shown(self) -> HashSet<LogKind> {
-        self.shown.into_inner().unwrap()
+    pub fn already_in(self) -> HashSet<LogKind> {
+        self.already_in.into_inner().unwrap()
     }
 }

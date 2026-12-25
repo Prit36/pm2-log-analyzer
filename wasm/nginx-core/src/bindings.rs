@@ -1,59 +1,41 @@
-//! Engine and aggregator handles for JS.
+//! What the browser's workers call: `src/wasm/nginxCore.ts` declares it.
+//!
+//! Filters come as JSON. What a worker sends to another one is in the format of `wire_core`,
+//! and several of those answers come back as the list that `wireList` makes of them.
 
-use crate::{Engine, Filters, Partial};
+use wire_core::{decode, encode};
 
-pub struct NginxEngine {
-    inner: Engine,
-}
+use crate::Engine;
+
+/// [`Engine`]
+pub struct NginxEngine(Engine);
 
 js_core::export! {
     impl NginxEngine {
         pub fn new() -> NginxEngine {
-            Self {
-                inner: Engine::new(),
-            }
+            NginxEngine(Engine::default())
         }
-        pub fn clear(&mut self) {
-            self.inner.clear();
+
+        pub fn feed(&mut self, bytes: &[u8]) {
+            self.0.feed(bytes);
         }
-        pub fn ingest_ptr(&mut self, len: u32) -> u32 {
-            self.inner.ingest_ptr(len)
+
+        pub fn end_part(&mut self) -> Vec<u8> {
+            self.0.end_log();
+            encode(&self.0.take_unread())
         }
-        pub fn feed(&mut self, len: u32) {
-            self.inner.feed(len);
-        }
-        pub fn end_source(&mut self) {
-            self.inner.end_source();
-        }
-        pub fn hit_count(&self) -> u32 {
-            self.inner.hit_count() as u32
-        }
-        pub fn partial(&mut self, filters_json: &str) -> Result<Vec<u8>, String> {
-            let filters: Filters = json_core::parse(filters_json)?;
-            Ok(wire_core::encode(&self.inner.aggregate(&filters)))
+
+        pub fn partial(&mut self, filters: &str) -> Result<Vec<u8>, String> {
+            Ok(encode(&self.0.aggregate(&json_core::parse(filters)?)))
         }
     }
 }
 
-pub struct NginxAggregator {
-    inner: Partial,
-}
-
 js_core::export! {
-    impl NginxAggregator {
-        pub fn new() -> NginxAggregator {
-            Self {
-                inner: Partial::default(),
-            }
-        }
-        pub fn add_partial(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
-            self.inner.merge(wire_core::decode(bytes)?);
-            Ok(())
-        }
-        pub fn finish(&mut self, filters_json: &str) -> Result<String, String> {
-            let filters: Filters = json_core::parse(filters_json)?;
-            let report = std::mem::take(&mut self.inner).finish(&filters);
-            Ok(json_core::to_string(&report))
-        }
+    pub fn report(partials: &[u8], unread: &[u8], filters: &str) -> Result<Vec<u8>, String> {
+        let unread: Vec<Vec<String>> = decode(unread)?;
+        let filters = json_core::parse(filters)?;
+        let report = crate::report(decode(partials)?, &unread.concat(), &filters);
+        Ok(json_core::to_string(&report).into_bytes())
     }
 }

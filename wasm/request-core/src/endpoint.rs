@@ -21,31 +21,15 @@
 
 use simd_core::{any_mask, block_at, equal_mask, find_byte, within_mask};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
+/// Which paths are one endpoint.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NormalizeMode {
-    Exact = 0,
-    StripQuery = 1,
-    CollapseIds = 2,
-}
-
-impl NormalizeMode {
-    /// The mode that the page's filters call `name` (`NormalizeMode` in `src/parser/types.ts`).
-    pub fn from_name(name: &str) -> Self {
-        match name {
-            "stripQuery" => Self::StripQuery,
-            "collapseIds" => Self::CollapseIds,
-            _ => Self::Exact,
-        }
-    }
-
-    pub fn from_u8(value: u8) -> Self {
-        match value {
-            1 => Self::StripQuery,
-            2 => Self::CollapseIds,
-            _ => Self::Exact,
-        }
-    }
+    /// Every path as it was logged.
+    Exact,
+    StripQuery,
+    /// Without queries, and with `:id` in place of values.
+    #[default]
+    CollapseIds,
 }
 
 /// Byte classes for the segment scan.

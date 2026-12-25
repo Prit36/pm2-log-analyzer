@@ -5,8 +5,11 @@ export type WasmCore = { memory: WebAssembly.Memory };
 /** An object that lives in Wasm memory until `free`, or until it is garbage-collected. */
 export type WasmObject = { free(): void };
 
+/** Bytes in an array of their own, which can be moved to another thread. */
+export type Bytes = Uint8Array<ArrayBuffer>;
+
 /** Gets bytes from an offset of the source on; it has to fill the target. */
-export type ReadCallback = (offset: number, target: Uint8Array<ArrayBuffer>) => void;
+export type ReadCallback = (offset: number, target: Bytes) => void;
 
 /** A core that this thread and other ones can run. `T` declares what its Rust code exports. */
 export class Core<T extends WasmCore> {

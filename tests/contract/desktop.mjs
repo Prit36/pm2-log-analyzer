@@ -22,7 +22,7 @@ function addWebView() {
   };
 }
 
-/** Returns a function that starts the app anew, with nothing loaded, or stops it. */
+/** Builds the app without its window, and starts it for the page. */
 export async function connectDesktop(page) {
   const cargo = ["build", "--release", "-p", "app", "--example", "headless"];
   const { executable } = execFileSync("cargo", [...cargo, "--message-format=json"], {
@@ -47,6 +47,8 @@ export async function connectDesktop(page) {
         page.evaluate(`fromDesktop(${message})`).catch(() => {});
       });
     },
+    /** Keeps the next import from being done before it is cancelled. */
+    hold: () => app.stdin.write("hold\n"),
     stop: () => app?.kill(),
   };
 }

@@ -2,11 +2,13 @@
 name = "request-core"
 version = "0.1.0"
 edition = "2024"
-description = "What the logs of all servers have in common: endpoints and latencies"
+description = "What the logs of all servers have in common: endpoints, latencies and filters"
 license = "MIT"
 
 [dependencies]
+json-core = { path = "../json-core" }
 simd-core = { path = "../simd-core" }
+wire-core = { path = "../wire-core" }
 
 [lints]
 workspace = true

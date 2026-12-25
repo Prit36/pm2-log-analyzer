@@ -1,13 +1,10 @@
 //! PM2 logs: parsing them, keeping them, and what the page asks about them.
 
-mod cron;
-mod report;
-
 use std::sync::{Arc, Mutex};
 
-use json_core::from_json;
-use pm2_core::{DecodedPartial, Pm2Engine};
-use request_core::NormalizeMode;
+use pm2_core::{
+    EndpointQuery, EndpointTimeline, Endpoints, Engine, Events, Filters, Overview, Reporter,
+};
 
 use crate::commands::App;
 use crate::import::{LogContent, Progress};
@@ -15,85 +12,56 @@ use crate::log_bytes::LogBytes;
 use crate::payload::{publish, PayloadRef};
 use crate::Loaded;
 
-pub type State = Mutex<Loaded<Vec<Pm2Engine>>>;
+pub type State = Mutex<Loaded<Data>>;
 
-/// Which requests and cron runs to report on: `ParseOptions` in `src/parser/types.ts`.
-pub struct Filters {
-    normalize_mode: String,
-    status_family: String,
-    min_ms: f32,
-    /// One day, or `None` for all.
-    date_filter: Option<String>,
-    cron_query: String,
-    cron_min_ms: f32,
-    cron_show_failed_only: bool,
-}
-
-from_json!(Filters {
-    normalize_mode,
-    status_family,
-    min_ms,
-    date_filter,
-    cron_query,
-    cron_min_ms,
-    cron_show_failed_only,
-});
-
-impl Filters {
-    pub fn mode(&self) -> u8 {
-        NormalizeMode::from_name(&self.normalize_mode) as u8
-    }
-
-    /// The first digit of the statuses to count, or 0 for all.
-    fn status(&self) -> u8 {
-        match self.status_family.as_str() {
-            "2xx" => 2,
-            "3xx" => 3,
-            "4xx" => 4,
-            "5xx" => 5,
-            _ => 0,
-        }
-    }
-
-    fn date(&self) -> &str {
-        self.date_filter.as_deref().unwrap_or_default()
-    }
-
-    fn totals(&self, engine: &mut Pm2Engine) -> DecodedPartial {
-        let date = self.date().as_bytes();
-        engine.reaggregate_decoded(self.mode(), self.status(), self.min_ms, date, true)
-    }
+#[derive(Default)]
+pub struct Data {
+    engines: Vec<Engine>,
+    reporter: Reporter,
 }
 
 /// The parsed lines of a part of a log, and what they add to the report.
 pub struct Shard {
-    pub engine: Pm2Engine,
-    totals: DecodedPartial,
+    engine: Engine,
+    events: Vec<Events>,
+    overview: Overview,
+    endpoints: Endpoints,
 }
 
 impl Shard {
-    pub fn new(mut engine: Pm2Engine, filters: &Filters) -> Self {
-        let totals = filters.totals(&mut engine);
-        Self { engine, totals }
+    pub fn new(mut engine: Engine, filters: &Filters) -> Self {
+        Self {
+            events: vec![engine.take_events()],
+            overview: engine.overview(),
+            endpoints: engine.endpoints(filters),
+            engine,
+        }
     }
 }
 
 /// Parse a log on all threads.
 pub fn parse(log: LogBytes, filters: &Filters, progress: &Progress) -> Vec<Shard> {
     pool_core::map(log.shards(), |range| {
-        let mut engine = Pm2Engine::new();
-        let len = range.len() as f64;
-        engine.begin_shard(0.0, len, len);
-        let mut offset = 0;
+        let mut engine = Engine::default();
+        engine.expect(range.len(), filters.normalize_mode);
         log.read(range, |bytes| {
             if progress.add(bytes.len() as u64) {
-                engine.feed_slice(bytes, offset);
-                offset += bytes.len() as u64;
+                engine.feed(bytes);
             }
         });
-        engine.end_shard();
+        engine.end_log();
         Shard::new(engine, filters)
     })
+}
+
+/// The shards of a log whose lines the engines got in no order, but its `events` are in that of
+/// the log.
+pub fn unordered(engines: Vec<Engine>, events: Vec<Events>, filters: &Filters) -> Vec<Shard> {
+    let mut shards = pool_core::map(engines, |engine| Shard::new(engine, filters));
+    if let Some(first) = shards.first_mut() {
+        first.events = events;
+    }
+    shards
 }
 
 /// Load parsed logs, next to the loaded ones or in place of them, and report on all.
@@ -108,52 +76,53 @@ pub fn load(
     if !append {
         *loaded = Loaded::default();
     }
-    let mut totals = pool_core::map(loaded.data.iter_mut(), |engine| filters.totals(engine));
-    for shard in parsed {
-        loaded.data.push(shard.engine);
-        totals.push(shard.totals);
-    }
     loaded.logs.extend(logs);
-    publish(report::report(&loaded.data, totals, filters))
+    let Data { engines, reporter } = &mut loaded.data;
+    let mut endpoints = pool_core::map(engines.iter_mut(), |engine| engine.endpoints(filters));
+    for shard in parsed {
+        reporter.add(vec![shard.overview], shard.events);
+        endpoints.push(shard.endpoints);
+        engines.push(shard.engine);
+    }
+    publish(reporter.report(&endpoints, filters))
 }
 
-/// Answer a question about the loaded logs.
-fn ask<T>(
+/// Answer a question about the loaded logs with what each engine says to it.
+fn ask<A: Send, T>(
     app: &App,
-    answer: impl FnOnce(&mut [Pm2Engine]) -> Result<T, String>,
+    question: impl Fn(&mut Engine) -> A + Sync,
+    answer: impl FnOnce(Vec<A>, &Reporter) -> T,
 ) -> Result<T, String> {
-    let engines = &mut app.state().pm2.lock().unwrap().data;
+    let Data { engines, reporter } = &mut app.state().pm2.lock().unwrap().data;
     if engines.is_empty() {
         return Err("No PM2 logs are loaded".into());
     }
-    answer(engines)
+    Ok(answer(
+        pool_core::map(engines.iter_mut(), question),
+        reporter,
+    ))
 }
 
-pub fn reaggregate(options: Filters, app: &App) -> Result<PayloadRef, String> {
-    ask(app, |engines| {
-        let totals = pool_core::map(engines.iter_mut(), |engine| options.totals(engine));
-        Ok(publish(report::report(engines, totals, &options)))
-    })
+pub fn report(filters: Filters, app: &App) -> Result<PayloadRef, String> {
+    ask(
+        app,
+        |engine| engine.endpoints(&filters),
+        |endpoints, reporter| publish(reporter.report(&endpoints, &filters)),
+    )
 }
 
-pub fn endpoint_timeline(
-    options: Filters,
-    method: String,
-    path: String,
-    app: &App,
-) -> Result<report::EndpointTimeline, String> {
-    ask(app, |engines| {
-        report::endpoint_timeline(engines, &options, &method, &path)
-    })
+pub fn endpoint_timeline(query: EndpointQuery, app: &App) -> Result<EndpointTimeline, String> {
+    ask(
+        app,
+        |engine| engine.endpoint_hours(&query),
+        |hours, _| pm2_core::endpoint_timeline(hours),
+    )
 }
 
-pub fn endpoint_detail(
-    options: Filters,
-    method: String,
-    path: String,
-    app: &App,
-) -> Result<PayloadRef, String> {
-    ask(app, |engines| {
-        report::endpoint_detail(engines, &options, &method, &path).map(publish)
-    })
+pub fn endpoint_detail(query: EndpointQuery, app: &App) -> Result<PayloadRef, String> {
+    ask(
+        app,
+        |engine| engine.endpoint_detail(&query),
+        |details, _| publish(pm2_core::endpoint_detail(&details)),
+    )
 }

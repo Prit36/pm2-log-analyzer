@@ -99,8 +99,6 @@ impl TarStream {
         let wanted = entry.is_file && is_wanted(&entry.name, entry.size);
         if wanted {
             self.output.begin(&entry.name, entry.size)?;
-        } else {
-            self.output.skip(&entry.name)?;
         }
         Ok(match more {
             true => State::Holes(entry.size),
@@ -115,7 +113,6 @@ js_core::export! {
             begin: Function,
             chunk: Function,
             commit: Function,
-            skipped: Function,
         ) -> TarStream {
             Self {
                 state: State::Header,
@@ -126,7 +123,6 @@ js_core::export! {
                     begin,
                     chunk,
                     commit,
-                    skipped,
                 },
             }
         }

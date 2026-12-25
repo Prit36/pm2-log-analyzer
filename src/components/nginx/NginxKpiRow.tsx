@@ -1,9 +1,8 @@
+import { formatShare, formatBytes, formatCompact, formatNum } from "../../preferences/numbers";
 import { clientErrors, formatLatency } from "../../nginx/describe";
 import { countActiveNginxFilters, type NginxLatency, type NginxResult } from "../../nginx/types";
 import { nginxState } from "../../store/nginxStore";
-import { formatBytes, formatCompact, formatNum } from "../../utils/format";
-import { share } from "../charts/kit";
-import { HOUR_MS } from "../charts/time";
+import { HOUR_MS } from "../../preferences/timeBuckets";
 import { KpiCard, type KpiItem } from "../ui/KpiCard";
 
 function timeItem(label: string, time: NginxLatency): KpiItem {
@@ -19,7 +18,7 @@ function itemsFor({ summary, clients, errorGroupCounts }: NginxResult): KpiItem[
   const items: KpiItem[] = [
     {
       label: "4xx rate",
-      value: share(clientErrors(summary), summary.count),
+      value: formatShare(clientErrors(summary), summary.count),
       detail: `${formatNum(clientErrors(summary))} responses`,
       tone: rate > 0.1 ? "text-amber-600 dark:text-amber-400" : undefined,
     },
@@ -28,7 +27,7 @@ function itemsFor({ summary, clients, errorGroupCounts }: NginxResult): KpiItem[
       value: formatNum(summary.serverErrorCount),
       detail:
         summary.serverErrorCount > 0
-          ? `${share(summary.serverErrorCount, summary.count)} · ${formatNum(errorGroupCounts[1])} distinct`
+          ? `${formatShare(summary.serverErrorCount, summary.count)} · ${formatNum(errorGroupCounts[1])} distinct`
           : "0%",
       tone: summary.serverErrorCount > 0 ? "text-rose-600 dark:text-rose-400" : undefined,
     },
@@ -45,7 +44,7 @@ function itemsFor({ summary, clients, errorGroupCounts }: NginxResult): KpiItem[
     {
       label: "Clients",
       value: formatNum(summary.uniqueClients),
-      detail: top ? `busiest ${share(top.count, summary.count)} of requests` : "",
+      detail: top ? `busiest ${formatShare(top.count, summary.count)} of requests` : "",
     },
   );
   return items;
@@ -62,7 +61,7 @@ export function NginxKpiRow(props: { result: NginxResult }) {
   const fine = () => props.result.fineMinutes > 0;
   return (
     <KpiCard
-      mode="nginx"
+      kind="nginx"
       label="Nginx key metrics"
       testId="nginx-kpi-row"
       lead={{

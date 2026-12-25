@@ -16,7 +16,7 @@ use pool_core::{map, threads};
 use tally::{Bucket, DurationBins, HOUR_MS, Ranked, Tally};
 
 pub use filter::Filters;
-pub use users::{LogQuery, log as user_log};
+pub use users::{LogQuery, user_log};
 
 /// Queries listed in a report's `operations`.
 const MAX_OPERATIONS: usize = 300;
@@ -656,7 +656,7 @@ fn fold_prefixes(found: &mut Vec<Suggestion>) {
 }
 
 /// The dashboard's data for the queries that pass `filters`.
-pub fn reaggregate(engine: &Engine, filters: &Filters) -> String {
+pub fn report(engine: &Engine, filters: &Filters) -> String {
     let context = Context::new(engine);
     let selection = Selection::new(&context, filters);
     let groups = Groups::new(&context, |issues, row| {
@@ -666,7 +666,7 @@ pub fn reaggregate(engine: &Engine, filters: &Filters) -> String {
             selection.issue_allows(found)
         }
     });
-    report::write_report(&context, &selection, &groups, filters.order)
+    report::write_report(&context, &selection, &groups, &filters.order)
 }
 
 /// One shape, collection, client, user or index within the current filters; `null` when

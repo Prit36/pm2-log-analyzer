@@ -8,17 +8,14 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use mongo_core::{MongoEngine, Records};
-use pm2_core::Pm2Engine;
+use mongo_core::{Engine, Records};
 
 use super::{Import, Progress, Shards};
 use crate::kind::LogKind;
 use crate::mongo::Merge;
 use crate::par_inflate::{chunk_count, inflate_into, Chunk, Output};
-use crate::pm2;
+use crate::{nginx, pm2};
 
-/// Unread lines kept as samples per log, like one engine keeps.
-const SAMPLES: usize = 40;
 /// Chunks one MongoDB engine parses in a row.
 const MONGO_CHUNKS: usize = 4;
 
@@ -128,72 +125,55 @@ fn whole_lines(buffer: &mut Vec<u8>, chunk: &Chunk, fill: &mut dyn FnMut(&mut [u
     }
 }
 
-/// What a chunk of PM2 lines gives that must stay in log order: cron events and samples of
-/// unread lines.
-type Ordered = (Vec<pm2_core::CronEv>, Vec<Vec<u8>>);
-
 /// PM2 lines, parsed by one engine per worker.
 struct Pm2Lines<'a> {
-    filters: &'a pm2::Filters,
+    filters: &'a pm2_core::Filters,
     /// Expected bytes per worker.
     share: usize,
-    ordered: Mutex<BTreeMap<usize, Ordered>>,
+    /// By part, because they must stay in log order.
+    events: Mutex<BTreeMap<usize, pm2_core::Events>>,
 }
 
 impl<'a> Pm2Lines<'a> {
-    fn new(filters: &'a pm2::Filters, size: usize) -> Self {
+    fn new(filters: &'a pm2_core::Filters, size: usize) -> Self {
         let workers = size
             .div_ceil(part_size(LogKind::Pm2))
             .clamp(1, pool_core::threads());
         Self {
             filters,
             share: size / workers,
-            ordered: Mutex::default(),
+            events: Mutex::default(),
         }
     }
 }
 
 impl Lines for Pm2Lines<'_> {
-    type Worker = Pm2Engine;
+    type Worker = pm2_core::Engine;
 
     fn worker(&self) -> Self::Worker {
-        let mut engine = Pm2Engine::new();
-        engine.begin_lines(self.share);
+        let mut engine = pm2_core::Engine::default();
+        engine.expect(self.share, self.filters.normalize_mode);
         engine
     }
 
     fn parse(&self, engine: &mut Self::Worker, index: usize, lines: &[u8]) {
-        let ordered = engine.parse_lines(lines);
-        engine.settle_streams(self.filters.mode());
-        if !ordered.0.is_empty() || !ordered.1.is_empty() {
-            self.ordered.lock().unwrap().insert(index, ordered);
-        }
+        engine.feed(lines);
+        engine.end_log();
+        let events = engine.take_events();
+        self.events.lock().unwrap().insert(index, events);
     }
 
-    fn finish(self, workers: Vec<Self::Worker>) -> Shards {
-        let mut cron = Vec::new();
-        let mut samples = Vec::new();
-        for (events, unread) in self.ordered.into_inner().unwrap().into_values() {
-            cron.extend(events);
-            samples.extend(unread);
-        }
-        samples.truncate(SAMPLES);
-        let mut shards = pool_core::map(workers, |mut engine| {
-            engine.finish_streams();
-            pm2::Shard::new(engine, self.filters)
-        });
-        if let Some(first) = shards.first_mut() {
-            first.engine.set_ordered(cron, samples);
-        }
-        Shards::Pm2(shards)
+    fn finish(self, engines: Vec<Self::Worker>) -> Shards {
+        let events = self.events.into_inner().unwrap().into_values().collect();
+        Shards::Pm2(pm2::unordered(engines, events, self.filters))
     }
 }
 
 /// Nginx lines, parsed by one engine per worker.
 #[derive(Default)]
 struct NginxLines {
-    /// Samples of unread lines by part.
-    samples: Mutex<BTreeMap<usize, Vec<String>>>,
+    /// Samples of the lines that could not be read, by part.
+    unread: Mutex<BTreeMap<usize, Vec<String>>>,
 }
 
 impl Lines for NginxLines {
@@ -204,20 +184,20 @@ impl Lines for NginxLines {
     }
 
     fn parse(&self, engine: &mut Self::Worker, index: usize, lines: &[u8]) {
-        engine.feed_slice(lines);
-        engine.end_source();
-        let samples = std::mem::take(engine.unread_samples());
-        if !samples.is_empty() {
-            self.samples.lock().unwrap().insert(index, samples);
+        engine.feed(lines);
+        engine.end_log();
+        let unread = engine.take_unread();
+        if !unread.is_empty() {
+            self.unread.lock().unwrap().insert(index, unread);
         }
     }
 
-    fn finish(self, mut workers: Vec<Self::Worker>) -> Shards {
-        if let Some(first) = workers.first_mut() {
-            let samples = self.samples.into_inner().unwrap().into_values().flatten();
-            *first.unread_samples() = samples.take(SAMPLES).collect();
-        }
-        Shards::Nginx(workers)
+    fn finish(self, engines: Vec<Self::Worker>) -> Shards {
+        let unread = self.unread.into_inner().unwrap().into_values().flatten();
+        Shards::Nginx(nginx::Data {
+            engines,
+            unread: unread.collect(),
+        })
     }
 }
 
@@ -230,11 +210,11 @@ struct MongoLines {
 
 impl MongoLines {
     fn parse_all<'l>(&self, index: usize, lines: impl IntoIterator<Item = &'l [u8]>) {
-        let mut engine = MongoEngine::for_shard(Some(self.records.clone()));
+        let mut engine = Engine::for_part(self.records.clone());
         for lines in lines {
-            engine.feed_slice(lines);
+            engine.feed(lines);
         }
-        engine.end_shard();
+        engine.end_log();
         Merge::add(&self.merge, index, engine);
     }
 }

@@ -4,12 +4,6 @@ use super::{Activity, Engine, EventGroup, Interner, MAX_EVENT_GROUPS, NONE, entr
 use crate::parse::Address;
 
 impl Engine {
-    /// Decodes a serialized shard and merges it into `self`.
-    pub fn merge_shard_bytes(&mut self, data: &[u8]) -> Result<(), &'static str> {
-        self.merge(wire_core::decode(data)?);
-        Ok(())
-    }
-
     /// Appends another engine's rows and folds its names, connections and events in.
     pub fn merge(&mut self, other: Engine) {
         if other.total_lines == 0 {

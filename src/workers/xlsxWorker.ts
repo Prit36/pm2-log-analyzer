@@ -1,4 +1,5 @@
-import { xlsxCore, type XlsxWriter } from "../wasm/xlsxCore";
+import { type XlsxCore, xlsxCore, type XlsxWriter } from "../wasm/xlsxCore";
+import { serve, transfer } from "./rpc";
 
 export type XlsxColumnSpec = { kind: "number" | "text"; style: number } | { kind: "choice" };
 
@@ -20,12 +21,7 @@ export type XlsxOp =
       cells: Float64Array<ArrayBuffer>;
       text: string;
       choices: XlsxChoice[];
-    }
-  | { type: "finish" };
-
-export type XlsxReply =
-  /** Sent once, when the worker can take ops. */
-  { ready: true } | { chunks: Uint8Array<ArrayBuffer>[] } | { error: string };
+    };
 
 type ZipEntry = {
   path: string;
@@ -37,45 +33,10 @@ type ZipEntry = {
 
 const DRAIN_BYTES = 1 << 20;
 
-// Set by `start`, which every op waits for.
-let memory: WebAssembly.Memory;
-let writer: XlsxWriter;
 const encoder = new TextEncoder();
-const entries: ZipEntry[] = [];
-let current: ZipEntry | null = null;
-
-function drain(entry: ZipEntry) {
-  const start = writer.out_ptr();
-  const chunk = new Uint8Array(memory.buffer.slice(start, start + writer.out_len()));
-  writer.clear_out();
-  entry.chunks.push(chunk);
-  entry.compressedSize += chunk.byteLength;
-}
-
-/** Writes `text` at `offset` in the Wasm input (which has room for it) and returns its length. */
-function encodeText(text: string, pointer: number): number {
-  return encoder.encodeInto(text, new Uint8Array(memory.buffer, pointer)).written;
-}
-
-function writeRows(op: Extract<XlsxOp, { type: "rows" }>) {
-  for (const { column, text, style } of op.choices) writer.add_choice(column, text, style);
-  const cellBytes = op.cells.byteLength;
-  const pointer = writer.input_ptr(cellBytes + op.text.length * 3);
-  new Uint8Array(memory.buffer).set(new Uint8Array(op.cells.buffer), pointer);
-  writer.write_rows(op.count, encodeText(op.text, pointer + cellBytes));
-}
-
-function beginColumns(op: Extract<XlsxOp, { type: "columns" }>) {
-  writer.begin_rows(op.firstRow, op.hasHeight);
-  for (const column of op.columns) {
-    if (column.kind === "number") writer.number_column(column.style);
-    else if (column.kind === "text") writer.text_column(column.style);
-    else writer.choice_column();
-  }
-}
 
 /** Local headers, entry data and the central directory. Excel files stay far below ZIP64 limits. */
-function zipChunks(): Uint8Array<ArrayBuffer>[] {
+function zipChunks(entries: ZipEntry[]): Uint8Array<ArrayBuffer>[] {
   const chunks: Uint8Array<ArrayBuffer>[] = [];
   const directory: Uint8Array<ArrayBuffer>[] = [];
   let offset = 0;
@@ -124,49 +85,83 @@ function zipChunks(): Uint8Array<ArrayBuffer>[] {
   return [...chunks, ...directory, new Uint8Array(end.buffer)];
 }
 
-function endCurrent() {
-  if (!current) return;
-  writer.end_entry();
-  drain(current);
-  current.crc = writer.crc();
-  current.size = writer.size();
-  entries.push(current);
-  current = null;
-}
+/** Writes and compresses one Excel file, whose parts arrive in their order. */
+export class XlsxFile {
+  readonly #memory: WebAssembly.Memory;
+  readonly #writer: XlsxWriter;
+  readonly #entries: ZipEntry[] = [];
+  #current: ZipEntry | undefined;
 
-function handle(op: XlsxOp) {
-  if (op.type === "entry") {
-    endCurrent();
-    current = { path: op.path, chunks: [], compressedSize: 0, size: 0, crc: 0 };
-  } else if (op.type === "xml") {
-    writer.write(encodeText(op.text, writer.input_ptr(op.text.length * 3)));
-  } else if (op.type === "columns") {
-    beginColumns(op);
-  } else if (op.type === "rows") {
-    writeRows(op);
-  } else {
-    endCurrent();
-    const chunks = zipChunks();
-    const reply: XlsxReply = { chunks };
-    self.postMessage(reply, { transfer: chunks.map((chunk) => chunk.buffer) });
+  constructor({ memory, XlsxWriter }: XlsxCore) {
+    this.#memory = memory;
+    this.#writer = new XlsxWriter();
   }
-  if (current && writer.out_len() >= DRAIN_BYTES) drain(current);
+
+  /** Answers once parts can be added without a wait. */
+  ready(): void {}
+
+  add(op: XlsxOp): void {
+    if (op.type === "entry") {
+      this.#endEntry();
+      this.#current = { path: op.path, chunks: [], compressedSize: 0, size: 0, crc: 0 };
+    } else if (op.type === "xml") {
+      const pointer = this.#writer.input_ptr(op.text.length * 3);
+      this.#writer.write(this.#encode(op.text, pointer));
+    } else if (op.type === "columns") this.#beginColumns(op);
+    else this.#writeRows(op);
+    if (this.#current && this.#writer.out_len() >= DRAIN_BYTES) this.#drain(this.#current);
+  }
+
+  /** The finished file. */
+  finish(): Uint8Array<ArrayBuffer>[] {
+    this.#endEntry();
+    const chunks = zipChunks(this.#entries);
+    return transfer(
+      chunks,
+      chunks.map(({ buffer }) => buffer),
+    );
+  }
+
+  #beginColumns({ firstRow, hasHeight, columns }: Extract<XlsxOp, { type: "columns" }>) {
+    this.#writer.begin_rows(firstRow, hasHeight);
+    for (const column of columns) {
+      if (column.kind === "number") this.#writer.number_column(column.style);
+      else if (column.kind === "text") this.#writer.text_column(column.style);
+      else this.#writer.choice_column();
+    }
+  }
+
+  #writeRows({ choices, cells, text, count }: Extract<XlsxOp, { type: "rows" }>) {
+    for (const { column, text, style } of choices) this.#writer.add_choice(column, text, style);
+    const pointer = this.#writer.input_ptr(cells.byteLength + text.length * 3);
+    new Uint8Array(this.#memory.buffer).set(new Uint8Array(cells.buffer), pointer);
+    this.#writer.write_rows(count, this.#encode(text, pointer + cells.byteLength));
+  }
+
+  /** Writes `text` at `pointer` in the Wasm input, which has room for it. Returns its length. */
+  #encode(text: string, pointer: number): number {
+    return encoder.encodeInto(text, new Uint8Array(this.#memory.buffer, pointer)).written;
+  }
+
+  #endEntry() {
+    const entry = this.#current;
+    if (!entry) return;
+    this.#writer.end_entry();
+    this.#drain(entry);
+    entry.crc = this.#writer.crc();
+    entry.size = this.#writer.size();
+    this.#entries.push(entry);
+    this.#current = undefined;
+  }
+
+  /** Moves what is compressed so far out of the Wasm memory. */
+  #drain(entry: ZipEntry) {
+    const start = this.#writer.out_ptr();
+    const chunk = new Uint8Array(this.#memory.buffer.slice(start, start + this.#writer.out_len()));
+    this.#writer.clear_out();
+    entry.chunks.push(chunk);
+    entry.compressedSize += chunk.byteLength;
+  }
 }
 
-async function start() {
-  const xlsx = await xlsxCore.open();
-  memory = xlsx.memory;
-  writer = new xlsx.XlsxWriter();
-  const ready: XlsxReply = { ready: true };
-  self.postMessage(ready);
-}
-
-function fail(error: unknown) {
-  const reply: XlsxReply = { error: error instanceof Error ? error.message : String(error) };
-  self.postMessage(reply);
-}
-
-let queue = start().catch(fail);
-self.onmessage = (event: MessageEvent<XlsxOp>) => {
-  queue = queue.then(() => handle(event.data)).catch(fail);
-};
+serve(xlsxCore.open().then((core) => new XlsxFile(core)));

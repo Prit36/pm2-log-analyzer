@@ -1,7 +1,7 @@
 import { For } from "solid-js";
-import type { AppMode } from "../../store/appModeStore";
+import type { LogKind } from "../../logs/kind";
 import { cn } from "../../utils/cn";
-import { fillGaps } from "../charts/time";
+import { fillGaps } from "../../preferences/timeBuckets";
 import { Sparkline } from "./primitives";
 
 export type KpiItem = { label: string; value: string; detail: string; tone?: string | undefined };
@@ -18,11 +18,11 @@ const SPARK = {
   pm2: { stroke: "stroke-blue-600 dark:stroke-blue-400", fill: "fill-blue-500/15" },
   mongo: { stroke: "stroke-emerald-600 dark:stroke-emerald-400", fill: "fill-emerald-500/15" },
   nginx: { stroke: "stroke-violet-600 dark:stroke-violet-400", fill: "fill-violet-500/15" },
-} satisfies Record<AppMode, { stroke: string; fill: string }>;
+} satisfies Record<LogKind, { stroke: string; fill: string }>;
 
 /** Headline figures: one lead tile with its curve over time, then the supporting numbers. */
 export function KpiCard(props: {
-  mode: AppMode;
+  kind: LogKind;
   label: string;
   testId: string;
   lead: {
@@ -60,8 +60,8 @@ export function KpiCard(props: {
         </span>
         <Sparkline
           values={trend()}
-          strokeClass={SPARK[props.mode].stroke}
-          fillClass={SPARK[props.mode].fill}
+          strokeClass={SPARK[props.kind].stroke}
+          fillClass={SPARK[props.kind].fill}
           class="mt-auto h-auto max-h-14 min-h-6 flex-[1_1_1.5rem]"
         />
       </div>

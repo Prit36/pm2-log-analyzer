@@ -1,32 +1,26 @@
 import { createMemo, createRoot, createSignal, Show } from "solid-js";
+import { severityOf } from "../../mongo/describe";
 import type { MongoEvent } from "../../mongo/types";
 import { mongoState, mongoStore } from "../../store/mongoStore";
-import { formatMoment } from "../../utils/dateTime";
-import { formatNum } from "../../utils/format";
-import { HOUR_MS } from "../charts/time";
+import { formatMoment } from "../../preferences/dates";
+import { formatNum } from "../../preferences/numbers";
+import { HOUR_MS } from "../../preferences/timeBuckets";
 import { DataTable, type Column } from "../ui/DataTable";
 import { Panel, Segmented, Sparkline } from "../ui/primitives";
-import { Tag, type TagTone } from "../ui/Tag";
-import { MODE_THEME } from "../ui/theme";
+import { Tag } from "../ui/Tag";
+import { KIND_THEME } from "../ui/theme";
 import { selectedKey, TALL_ROW } from "./MongoViews";
 
 const { select } = mongoStore.getState();
 
 type EventFilter = "all" | "problems" | "info";
 
-/** Levels that rank above information, most severe last. */
-const LEVELS = new Map<string, { rank: number; label: string; tone: TagTone }>([
-  ["W", { rank: 1, label: "Warning", tone: "amber" }],
-  ["E", { rank: 2, label: "Error", tone: "rose" }],
-  ["F", { rank: 3, label: "Fatal", tone: "rose" }],
-]);
-
-const rank = (event: MongoEvent) => LEVELS.get(event.severity)?.rank ?? 0;
-
 export function SeverityTag(props: { severity: string }) {
-  const level = () => LEVELS.get(props.severity);
-  return <Tag tone={level()?.tone ?? "slate"}>{level()?.label ?? "Info"}</Tag>;
+  const severity = () => severityOf(props.severity);
+  return <Tag tone={severity().tone}>{severity().label}</Tag>;
 }
+
+const rank = (event: MongoEvent) => severityOf(event.severity).rank;
 
 const [filter, setFilter] = createSignal<EventFilter>("all");
 
@@ -137,7 +131,7 @@ export function EventsView() {
             select(null);
             setFilter(value);
           }}
-          activeClass={MODE_THEME.mongo.segActive}
+          activeClass={KIND_THEME.mongo.segActive}
           options={[
             { value: "all", label: "All" },
             { value: "problems", label: `Warnings and errors ${formatNum(problems())}` },
@@ -148,7 +142,7 @@ export function EventsView() {
       class="min-w-0 overflow-hidden"
     >
       <DataTable
-        mode="mongo"
+        kind="mongo"
         label="Server events"
         rows={eventRows()}
         columns={columns}

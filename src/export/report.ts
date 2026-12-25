@@ -2,11 +2,15 @@
  * The report design shared by every export: palette, number and date formats, a dashboard
  * sheet (header, KPI card, charts, ranked lists, contents) and the data sheet recipes.
  */
-import type { AppMode } from "../store/appModeStore";
-import { preferencesStore } from "../store/preferencesStore";
-import { formatFullDate, formatNow } from "../utils/dateTime";
-import { decimal, formatBytes, formatNum, plural } from "../utils/format";
-import { binStartMs, LATENCY_BIN_COUNT, LATENCY_BIN_EDGES_MS } from "../utils/latencyBins";
+import type { LogKind } from "../logs/kind";
+import type { LogFile } from "../logs/logFile";
+import { methodTone, statusTone, type TagTone } from "../logs/tones";
+import { appStore } from "../store/appStore";
+import { preferencesStore } from "../preferences/preferences";
+import { formatFullDate, formatNow } from "../preferences/dates";
+import { decimal, formatBytes, formatNum, plural } from "../preferences/numbers";
+import { binStartMs, LATENCY_BIN_COUNT, LATENCY_BIN_EDGES_MS } from "../logs/latencyBins";
+import { DAY_MS, defaultGranularity, fillGaps, HOUR_MS } from "../preferences/timeBuckets";
 import type { Chart, ChartSeries } from "./chart";
 import {
   buildXlsx,
@@ -29,34 +33,32 @@ import {
   type Total,
 } from "./xlsx";
 
-export { excelTime, nextTask, warmXlsx } from "./xlsx";
-
 // ── Palette ─────────────────────────────────────────────────────────────────
 
-export const FONT = "Calibri";
+const FONT = "Calibri";
 export const MONO = "Consolas";
 const FONT_SIZE = 10;
 
 /** The modes' colors, as the dashboards draw them. */
-export const ACCENT: Record<AppMode, string> = { pm2: "257DE0", mongo: "059669", nginx: "6A4CE2" };
-export const MODE_NAME: Record<AppMode, string> = { pm2: "PM2", mongo: "MongoDB", nginx: "Nginx" };
+const ACCENT: Record<LogKind, string> = { pm2: "257DE0", mongo: "059669", nginx: "6A4CE2" };
+const KIND_NAME: Record<LogKind, string> = { pm2: "PM2", mongo: "MongoDB", nginx: "Nginx" };
 
 export const INK = "0F172A";
-export const TEXT = "1E293B";
-export const SECONDARY = "475569";
+const TEXT = "1E293B";
+const SECONDARY = "475569";
 export const MUTED = "64748B";
-export const FAINT = "94A3B8";
-export const LINE = "E2E8F0";
-export const RULE = "CBD5E1";
-export const CANVAS = "F5F7FA";
-export const HEAD_FILL = "F1F5F9";
+const FAINT = "94A3B8";
+const LINE = "E2E8F0";
+const RULE = "CBD5E1";
+const CANVAS = "F5F7FA";
+const HEAD_FILL = "F1F5F9";
 /** Chart colors for errors and for the slowest percentile. */
 export const ERROR = "DC3C3D";
 export const WARN = "F2A600";
 
 /** Text colors for good, warning and bad figures. */
-export const TONE = { good: "059669", warn: "D97706", bad: "E11D48" } as const;
-export type Tone = keyof typeof TONE | "accent";
+const TONE = { good: "059669", warn: "D97706", bad: "E11D48" } as const;
+type Tone = keyof typeof TONE | "accent";
 
 /** The app's tag colors: soft fill, strong text. */
 export const TAG = {
@@ -68,21 +70,10 @@ export const TAG = {
   violet: ["F5F3FF", "6D28D9"],
   indigo: ["EEF2FF", "4338CA"],
   teal: ["F0FDFA", "0F766E"],
-} as const;
-export type TagTone = keyof typeof TAG;
-
-const METHOD_TONES = new Map<string, TagTone>([
-  ["GET", "sky"],
-  ["POST", "emerald"],
-  ["PUT", "amber"],
-  ["PATCH", "amber"],
-  ["DELETE", "rose"],
-]);
-
-export const methodTone = (method: string): TagTone => METHOD_TONES.get(method) ?? "slate";
+} as const satisfies Record<TagTone, [fill: string, text: string]>;
 
 /** Bars of 2xx, 3xx, 4xx and 5xx responses. */
-export function statusColor(status: number): string {
+function statusColor(status: number): string {
   return (
     (["94A3B8", "94A3B8", "10B981", "0EA5E9", "F59E0B", "F43F5E"] as const)[
       Math.floor(status / 100)
@@ -90,16 +81,8 @@ export function statusColor(status: number): string {
   );
 }
 
-/** 2xx, 3xx, 4xx and 5xx as the dashboards color them. */
-export function statusTone(status: number): TagTone {
-  return (
-    (["slate", "slate", "emerald", "sky", "amber", "rose"] as const)[Math.floor(status / 100)] ??
-    "slate"
-  );
-}
-
 /** `color` moved `amount` (0–1) of the way to white. */
-export function tint(color: string, amount: number): string {
+function tint(color: string, amount: number): string {
   let out = "";
   for (let i = 0; i < 6; i += 2) {
     const channel = Number.parseInt(color.slice(i, i + 2), 16);
@@ -141,7 +124,7 @@ function localeCode(options: Intl.DateTimeFormatOptions): string {
 }
 
 /** Number formats in the units and date style the app's preferences pick. */
-export function formats() {
+function formats() {
   const { latency, dateFormat, clock } = preferencesStore.getState();
   const [date, day] =
     dateFormat === "system"
@@ -173,8 +156,6 @@ export function formats() {
   };
 }
 
-export type Formats = ReturnType<typeof formats>;
-
 /** One unit for a whole count axis, picked from its largest value (never "50K" beside "1M"). */
 export function countAxis(max: number): string {
   if (max >= 2_000_000) return '#,##0.0,,"M";;0';
@@ -201,9 +182,11 @@ const micros = (ms: number | null | undefined) => (ms ? Math.round(ms * 1000) / 
 
 // ── Workbook ────────────────────────────────────────────────────────────────
 
-function design(mode: AppMode, title: string, subject: string): BookDesign {
-  const accent = ACCENT[mode];
-  const others = (Object.keys(ACCENT) as AppMode[]).filter((m) => m !== mode).map((m) => ACCENT[m]);
+function design(kind: LogKind, title: string, subject: string): BookDesign {
+  const accent = ACCENT[kind];
+  const others = (Object.keys(ACCENT) as LogKind[])
+    .filter((other) => other !== kind)
+    .map((other) => ACCENT[other]);
   return {
     title,
     subject,
@@ -227,36 +210,74 @@ function design(mode: AppMode, title: string, subject: string): BookDesign {
       total: { bold: true, border: { top: { color: FAINT } } },
     },
     chart: { font: FONT, ink: INK, muted: MUTED, axis: RULE, grid: "EEF0F3", border: LINE },
-    footer: `&L&8&K${MUTED}${MODE_NAME[mode]} report · &A&R&8&K${MUTED}Page &P of &N`,
+    footer: `&L&8&K${MUTED}${KIND_NAME[kind]} report · &A&R&8&K${MUTED}Page &P of &N`,
   };
 }
 
-/** Builds a report's workbook and saves it as `fileName`. */
+let isExporting = false;
+
+type ReportInfo = {
+  title: string;
+  subject: string;
+  /** The start of the file's name, which ends with the time. */
+  fileName: string;
+  /** Said once the file is saved. */
+  done?: string;
+};
+
+/** Builds a workbook, saves it and says so. */
 export async function saveWorkbook(
-  mode: AppMode,
-  info: { title: string; subject: string; fileName: string },
+  kind: LogKind,
+  { title, subject, fileName, done = "Excel report downloaded" }: ReportInfo,
   build: (kit: Kit) => Promise<void>,
 ): Promise<void> {
-  const blob = await buildXlsx(design(mode, info.title, info.subject), async (book) => {
-    await build(createKit(book, mode));
-  });
-  downloadXlsx(blob, info.fileName);
+  if (isExporting) return;
+  isExporting = true;
+  const { showToast } = appStore.getState();
+  try {
+    const blob = await buildXlsx(design(kind, title, subject), (book) =>
+      build(createKit(book, kind)),
+    );
+    downloadXlsx(blob, `${fileName}-${fileStamp()}.xlsx`);
+    showToast(done);
+  } catch (error) {
+    console.error(error);
+    showToast("Excel export failed");
+  } finally {
+    isExporting = false;
+  }
 }
+
+/** Saves the report on the loaded logs of a kind. */
+export function saveReport(
+  kind: LogKind,
+  fileName: string,
+  files: LogFile[],
+  build: (kit: Kit, from: SourceInfo) => Promise<void>,
+): Promise<void> {
+  const from = sourceInfo(files);
+  const title = `${KIND_NAME[kind]} report · ${from.title}`;
+  return saveWorkbook(kind, { title, subject: from.title, fileName }, (kit) => build(kit, from));
+}
+
+export const nothingToExport = () => appStore.getState().showToast("Nothing to export yet");
+
+export type SourceInfo = { title: string; meta: string[] };
 
 /** What was loaded: a file name, a count of files, or pasted lines, and its size. */
-export function sourceInfo(state: {
-  sourceKind: string;
-  fileNames: readonly string[];
-  fileSize: number | null;
-}): { title: string; meta: string[] } {
-  if (state.sourceKind === "paste") return { title: "Pasted lines", meta: [] };
-  const names = state.fileNames;
-  const title = names.length === 1 ? names[0]! : plural(names.length, "log file");
-  return { title, meta: state.fileSize ? [formatBytes(state.fileSize)] : [] };
+export function sourceInfo(files: LogFile[]): SourceInfo {
+  const size = files.reduce((sum, file) => sum + file.size, 0);
+  const title =
+    files.length === 0
+      ? "Pasted lines"
+      : files.length === 1
+        ? files[0]!.name
+        : plural(files.length, "log file");
+  return { title, meta: size > 0 ? [formatBytes(size)] : [] };
 }
 
-/** `pm2-report-2026-12-21-1405.xlsx` */
-export function fileStamp(): string {
+/** The time as "2026-12-21-1405". */
+function fileStamp(): string {
   const now = new Date();
   const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
   return local.toISOString().slice(0, 16).replace("T", "-").replace(":", "");
@@ -274,8 +295,8 @@ export function slug(text: string, max = 60): string {
 
 export type Kit = ReturnType<typeof createKit>;
 
-function createKit(book: Book, mode: AppMode) {
-  const accent = ACCENT[mode];
+function createKit(book: Book, kind: LogKind) {
+  const accent = ACCENT[kind];
   const f = formats();
   const base: Style = { valign: "center" };
   const style = (s: Style) => book.style({ ...base, ...s });
@@ -287,7 +308,7 @@ function createKit(book: Book, mode: AppMode) {
   };
   return {
     book,
-    mode,
+    kind,
     accent,
     /** Data bars behind numbers: light enough to read the figure on. */
     bar: tint(accent, 0.62),
@@ -316,7 +337,7 @@ function mergeStyle(old: Style | undefined, patch: Style): Style {
 }
 
 /** Cells placed by row and column, styled as objects until written. */
-export class Grid {
+class Grid {
   private readonly cells = new Map<number, GridCell>();
   private readonly heights = new Map<number, number>();
   readonly merges: string[] = [];
@@ -426,7 +447,7 @@ export type Kpi = {
   trend?: string | undefined;
 };
 
-export type Lead = Kpi & { aside?: string };
+type Lead = Kpi & { aside?: string };
 
 export type RankedItem = {
   /** Text, or pieces with their own fonts, such as a method beside a path. */
@@ -446,7 +467,7 @@ export type Fact = {
   tone?: Tone | undefined;
 };
 
-export type Overview = {
+type Overview = {
   kicker: string;
   /** Text, or pieces with their own colors, such as a method and a path. */
   title: string | Run[];
@@ -627,6 +648,17 @@ function rankedLists(grid: Grid, kit: Kit, top: number, lists: RankedList[]): nu
   return rows + 2;
 }
 
+/** An empty card over the whole width, with a title and room for `rows` lines. */
+function listCard(grid: Grid, top: number, rows: number, title: string): void {
+  const bottom = top + rows + 1;
+  grid.height(top, 24);
+  for (let row = top + 1; row < bottom; row++) grid.height(row, 18);
+  grid.height(bottom, 8);
+  grid.paint(top, FIRST, bottom, LAST, { fill: "FFFFFF" });
+  grid.outline(top, FIRST, bottom, LAST, CARD_EDGE);
+  grid.put(top, FIRST, title, { bold: true, size: 10.5, color: INK, indent: 1 });
+}
+
 function factsCard(
   grid: Grid,
   kit: Kit,
@@ -636,13 +668,7 @@ function factsCard(
   const span = COLUMNS / 3;
   const columns = facts.columns.filter((column) => column.length > 0);
   const rows = Math.max(...columns.map((column) => column.length));
-  grid.height(top, 24);
-  for (let r = 1; r <= rows; r++) grid.height(top + r, 18);
-  grid.height(top + rows + 1, 8);
-  const bottom = top + rows + 1;
-  grid.paint(top, FIRST, bottom, LAST, { fill: "FFFFFF" });
-  grid.outline(top, FIRST, bottom, LAST, CARD_EDGE);
-  grid.put(top, FIRST, facts.title, { bold: true, size: 10.5, color: INK, indent: 1 });
+  listCard(grid, top, rows, facts.title);
   columns.forEach((list, c) =>
     list.forEach((fact, i) => {
       const row = top + 1 + i;
@@ -665,13 +691,7 @@ function factsCard(
 function contents(grid: Grid, kit: Kit, top: number, sheets: Overview["contents"]): number {
   const span = COLUMNS / 3;
   const rows = Math.ceil(sheets.length / 3);
-  grid.height(top, 24);
-  for (let r = 1; r <= rows; r++) grid.height(top + r, 18);
-  grid.height(top + rows + 1, 8);
-  const bottom = top + rows + 1;
-  grid.paint(top, FIRST, bottom, LAST, { fill: "FFFFFF" });
-  grid.outline(top, FIRST, bottom, LAST, CARD_EDGE);
-  grid.put(top, FIRST, "Sheets", { bold: true, size: 10.5, color: INK, indent: 1 });
+  listCard(grid, top, rows, "Sheets");
   sheets.forEach(({ sheet, detail }, i) => {
     const row = top + 1 + (i % rows);
     const column = FIRST + Math.floor(i / rows) * span;
@@ -742,7 +762,7 @@ export async function overviewSheet(kit: Kit, overview: Overview): Promise<void>
 // ── Data sheets ─────────────────────────────────────────────────────────────
 
 /** Rows above a data sheet's table: title, meta, a gap; the header is the next. */
-export const HEADER_ROW = 4;
+const HEADER_ROW = 4;
 export const FIRST_ROW = HEADER_ROW + 1;
 /** Excel's row limit, less the rows around a table. */
 export const MAX_TABLE_ROWS = MAX_ROWS - HEADER_ROW - 1;
@@ -781,9 +801,39 @@ export type Field<R> =
   | (FieldBase & {
       kind: "choice";
       value: (row: R) => string;
-      tone: (value: string) => TagTone;
+      tone: (row: R) => TagTone;
       mono?: boolean;
     });
+
+/** The columns that name an endpoint. */
+export function endpointColumns<R extends { method: string; path: string }>(
+  total?: "label",
+): Field<R>[] {
+  return [
+    {
+      name: "Method",
+      width: 10,
+      kind: "choice",
+      value: (r) => r.method,
+      tone: (r) => methodTone(r.method),
+      mono: true,
+      ...(total ? { total } : {}),
+    },
+    { name: "Endpoint", width: 60, kind: "text", mono: true, value: (r) => r.path },
+  ];
+}
+
+export function statusColumn<R extends { status: number }>(): Field<R> {
+  return {
+    name: "Status",
+    width: 9,
+    kind: "choice",
+    value: (r) => String(r.status),
+    tone: (r) => statusTone(r.status),
+    mono: true,
+    total: "label",
+  };
+}
 
 export type TableInfo = {
   sheet: string;
@@ -857,17 +907,8 @@ export async function tableSheet<R>(
     });
   const columns = fields.map((field, i): Column<R> => {
     if (field.kind === "choice") {
-      const styles = new Map<string, number>();
-      const tone = field.tone;
-      return {
-        kind: "choice",
-        value: field.value,
-        style: (value) => {
-          let id = styles.get(value);
-          if (id === undefined) styles.set(value, (id = kit.tag(tone(value), field.mono)));
-          return id;
-        },
-      };
+      const { value, tone, mono } = field;
+      return { kind: "choice", value, style: (row) => kit.tag(tone(row), mono) };
     }
     const style = kit.style(styles[i]!);
     if (field.kind === "text") return { kind: "text", style, value: field.value };
@@ -996,10 +1037,6 @@ export function rateTotal(part: string, whole: string): FieldTotal {
 
 // ── Time ────────────────────────────────────────────────────────────────────
 
-export const HOUR_MS = 3_600_000;
-export const DAY_MS = 86_400_000;
-/** Hourly charts up to a week; days beyond that. */
-const HOURLY_CHART_SPAN = 7 * DAY_MS;
 /** Longer series are not filled in with quiet periods. */
 const MAX_FILLED = 50_000;
 
@@ -1013,25 +1050,17 @@ export function fillTime<T extends { t: number }>(
   step: number,
   empty: (t: number) => T,
 ): T[] {
-  if (points.length === 0) return [];
   const sorted = [...points].sort((a, b) => a.t - b.t);
-  let first = sorted[0]!.t;
-  const last = sorted[sorted.length - 1]!.t;
-  if (step <= HOUR_MS && last - first > 36 * HOUR_MS) first -= first % DAY_MS;
-  else if (step < HOUR_MS) first -= first % HOUR_MS;
-  if ((last - first) / step > MAX_FILLED) return sorted;
-  const out: T[] = [];
-  let index = 0;
-  for (let t = first; t <= last; t += step) {
-    if (index < sorted.length && sorted[index]!.t === t) out.push(sorted[index++]!);
-    else out.push(empty(t));
-  }
-  return out;
+  if (sorted.length === 0) return sorted;
+  let start = sorted[0]!.t;
+  if (step <= HOUR_MS && sorted.at(-1)!.t - start > 36 * HOUR_MS) start -= start % DAY_MS;
+  else if (step < HOUR_MS) start -= start % HOUR_MS;
+  return fillGaps(sorted, step, empty, { start, limit: MAX_FILLED });
 }
 
 /** Whether a series over this span is charted by hour rather than by day. */
 export function hourlyChart(hours: readonly { t: number }[]): boolean {
-  return hours.length > 0 && hours[hours.length - 1]!.t - hours[0]!.t <= HOURLY_CHART_SPAN;
+  return hours.length > 0 && defaultGranularity(hours[0]!.t, hours.at(-1)!.t) === "hour";
 }
 
 /** Category axis labels for times every `step`: a few hours apart, or one or more days. */
@@ -1062,7 +1091,7 @@ export function timeAxis(kit: Kit, times: readonly number[], step: number) {
 // ── Shared sheets ───────────────────────────────────────────────────────────
 
 /** A cell range and the values it holds, for a chart. */
-export type ChartData = { ref: string; values: (number | null)[] };
+type ChartData = { ref: string; values: (number | null)[] };
 
 export function chartData<R>(
   info: TableInfo,
@@ -1413,35 +1442,26 @@ export async function latencySheet(
   };
 }
 
-/** The `k` rows with the largest positive `value`, largest first, ties in input order. */
-export function topBy<T>(rows: readonly T[], k: number, value: (row: T) => number): T[] {
-  const top: T[] = [];
-  const values: number[] = [];
-  for (const row of rows) {
-    const v = value(row);
-    if (!(v > 0) || (top.length === k && v <= values[k - 1]!)) continue;
-    let i = top.length;
-    while (i > 0 && values[i - 1]! < v) i--;
-    top.splice(i, 0, row);
-    values.splice(i, 0, v);
-    if (top.length > k) {
-      top.pop();
-      values.pop();
-    }
-  }
-  return top;
-}
-
-/** Error rates as the dashboards color them. */
-export function errorTone(rate: number): Tone {
-  return rate >= 0.05 ? "bad" : rate >= 0.01 ? "warn" : "good";
-}
-
-/** "4.2%", "<0.1%", as the dashboard writes shares. */
-export function formatPercent(rate: number): string {
-  if (rate === 0) return "0%";
-  const percent = rate * 100;
-  return `${decimal(percent < 0.1 ? "<0.1" : percent.toFixed(percent >= 10 ? 0 : 1))}%`;
+/** Requests per status, from a table with a `statusColumn` and "Requests". */
+export function statusChart(table: TableInfo, rows: { status: number; count: number }[]): Chart {
+  const values = rows.map(({ count }) => count);
+  const colors = rows.map(({ status }) => statusColor(status));
+  return {
+    kind: "column",
+    title: "Status codes",
+    categories: { ref: table.ref("Status"), values: rows.map(({ status }) => String(status)) },
+    series: [
+      {
+        name: "Requests",
+        ref: table.ref("Requests"),
+        values,
+        color: colors[0] ?? statusColor(200),
+        pointColors: colors,
+      },
+    ],
+    format: countAxis(Math.max(0, ...values)),
+    gap: 40,
+  };
 }
 
 /** "Sep 5, 2026 – Sep 16, 2026", or one date; log times read as UTC. */

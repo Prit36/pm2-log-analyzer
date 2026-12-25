@@ -8,18 +8,17 @@
     <script>
       (function () {
         try {
-          var store = localStorage.getItem("pm2-analyzer-filters");
-          if (store) {
-            var state = JSON.parse(store).state;
-            var dark =
-              state &&
-              (state.systemTheme
-                ? matchMedia("(prefers-color-scheme: dark)").matches
-                : state.theme === "dark");
-            if (dark) {
-              document.documentElement.classList.add("dark");
-            }
+          var saved = function (key) {
+            return (JSON.parse(localStorage.getItem(key)) || {}).state || {};
+          };
+          // Older versions saved the theme with the filters (`src/preferences/preferences.ts`).
+          var old = saved("pm2-analyzer-filters");
+          var theme =
+            saved("log-analyzer-preferences").theme || (old.systemTheme ? "system" : old.theme);
+          if (theme === "system") {
+            theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
           }
+          if (theme === "dark") document.documentElement.classList.add("dark");
         } catch (e) {}
       })();
     </script>

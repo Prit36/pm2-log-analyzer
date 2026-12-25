@@ -127,7 +127,7 @@ js_core::export! {
             })
         }
 
-        /// JSON list of the members, the `RarManifestEntry[]` of `archiveExtractWorker.ts`.
+        /// The members as JSON: `RarEntry[]` in `src/workers/decoders/rarExtractor.ts`.
         pub fn manifest(&self) -> String {
             let entry = |entry: &MemberInfo| Entry {
                 name: entry.name.clone(),
@@ -213,15 +213,7 @@ js_core::export! {
             literals: &[u8],
             callback: Function,
         ) -> Result<(), String> {
-            let (member, written, size) = self.split.as_mut().ok_or("No RAR member in segments")?;
-            let mut output = Output {
-                callback,
-                written: *written,
-                size: *size,
-            };
-            let result = member.apply(words, literals, &mut output);
-            *written = output.written;
-            result.map_err(|error| error.to_string())
+            self.split_step(callback, |member, output| member.apply(words, literals, output))
         }
 
         /// Decodes the next segment here: whole blocks `input[..length]`, then padding.
@@ -231,15 +223,7 @@ js_core::export! {
             length: usize,
             callback: Function,
         ) -> Result<(), String> {
-            let (member, written, size) = self.split.as_mut().ok_or("No RAR member in segments")?;
-            let mut output = Output {
-                callback,
-                written: *written,
-                size: *size,
-            };
-            let result = member.decode(input, length, &mut output);
-            *written = output.written;
-            result.map_err(|error| error.to_string())
+            self.split_step(callback, |member, output| member.decode(input, length, output))
         }
 
         /// Writes the rest of the member and checks its size and checksum.
@@ -258,6 +242,25 @@ js_core::export! {
             }
             Ok(size as f64)
         }
+    }
+}
+
+impl RarExtractor {
+    /// Goes on with the member that is decoded in segments.
+    fn split_step<E: ToString>(
+        &mut self,
+        callback: Function,
+        step: impl FnOnce(&mut SplitMember, &mut Output) -> Result<(), E>,
+    ) -> Result<(), String> {
+        let (member, written, size) = self.split.as_mut().ok_or("No RAR member in segments")?;
+        let mut output = Output {
+            callback,
+            written: *written,
+            size: *size,
+        };
+        let result = step(member, &mut output);
+        *written = output.written;
+        result.map_err(|error| error.to_string())
     }
 }
 

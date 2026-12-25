@@ -1,23 +1,29 @@
+import { formatShare, formatBytes, formatNum, plural } from "../../preferences/numbers";
+import { applyFilters } from "../../session/reports";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { filterNginx } from "../../hooks/useNginxParserWorker";
-import { endpointKey, formatLatency, splitReferrer, valueSelection } from "../../nginx/describe";
-import { statusSelection } from "../../nginx/describe";
+import {
+  endpointKey,
+  formatLatency,
+  splitReferrer,
+  valueSelection,
+  statusSelection,
+} from "../../nginx/describe";
 import type {
   NginxBreakdown,
   NginxErrorGroup,
   NginxResult,
   NginxTimeBucket,
+  NginxSelection,
 } from "../../nginx/types";
-import { nginxState, nginxStore, type NginxSelection } from "../../store/nginxStore";
+import { nginxState, nginxStore } from "../../store/nginxStore";
 import { cn } from "../../utils/cn";
-import { formatTimeRange, formatWeekdayDay } from "../../utils/dateTime";
-import { formatBytes, formatNum, plural } from "../../utils/format";
-import { ChartCard, ChartTabs, share, TabbedCard } from "../charts/kit";
-import { HOUR_MS } from "../charts/time";
+import { formatTimeRange, formatWeekdayDay } from "../../preferences/dates";
+import { ChartCard, ChartTabs, TabbedCard } from "../charts/kit";
+import { HOUR_MS } from "../../preferences/timeBuckets";
 import { DataTable, type Column, type SortedRows } from "../ui/DataTable";
 import { EmptyNote, inputClass, Panel, StatGrid, type Stat } from "../ui/primitives";
-import { MODE_THEME } from "../ui/theme";
+import { KIND_THEME } from "../ui/theme";
 import {
   LatencyDistribution,
   NginxHeatmap,
@@ -48,12 +54,12 @@ import {
 
 const { select } = nginxStore.getState();
 
-export const panelClass = "min-w-0 overflow-hidden";
-export const NO_REQUESTS = "No requests match these filters.";
+const panelClass = "min-w-0 overflow-hidden";
+const NO_REQUESTS = "No requests match these filters.";
 const CHART_GRID = "grid min-w-0 items-start gap-3 lg:grid-cols-2 2xl:grid-cols-1";
 
 /** The open row of a view's own table. */
-export function selectedKey(kind: NginxSelection["kind"]): string | undefined {
+function selectedKey(kind: NginxSelection["kind"]): string | undefined {
   const root = nginxState.drawer[0];
   return root?.kind === kind ? root.key : undefined;
 }
@@ -75,9 +81,9 @@ function RowLimit() {
   return (
     <select
       aria-label="Endpoints listed"
-      class={cn(inputClass, MODE_THEME.nginx.ring, "h-7 text-xs")}
+      class={cn(inputClass, KIND_THEME.nginx.ring, "h-7 text-xs")}
       value={nginxState.filters.topN}
-      onChange={(e) => filterNginx({ topN: Number(e.currentTarget.value) })}
+      onChange={(e) => applyFilters("nginx", { topN: Number(e.currentTarget.value) })}
     >
       <For each={limits()}>{(limit) => <option value={limit}>Top {limit}</option>}</For>
     </select>
@@ -94,7 +100,7 @@ export function EndpointsView(props: { result: NginxResult }) {
         class={panelClass}
       >
         <DataTable
-          mode="nginx"
+          kind="nginx"
           label="Endpoints"
           rows={props.result.endpoints}
           columns={endpointColumns()}
@@ -127,7 +133,7 @@ function ResponsesCard(props: { result: NginxResult }) {
         tabs={
           <ChartTabs
             label="Responses"
-            mode="nginx"
+            kind="nginx"
             value={tab()}
             onChange={setTab}
             options={[
@@ -185,7 +191,7 @@ function ErrorPanel(props: {
     <Show when={props.responses > 0}>
       <Panel title={props.title} meta={meta()} class={panelClass}>
         <DataTable
-          mode="nginx"
+          kind="nginx"
           label={props.title}
           rows={props.table.rows()}
           columns={errorColumns}
@@ -288,7 +294,7 @@ function peakHours(result: NginxResult): Stat[] {
     out.push({
       label: "Highest error rate",
       value: name(failing),
-      detail: `${share(failing.errorCount, failing.count)} of ${formatNum(failing.count)}`,
+      detail: `${formatShare(failing.errorCount, failing.count)} of ${formatNum(failing.count)}`,
     });
   const heaviest = top((bucket) => bucket.bodyBytes);
   if (heaviest)
@@ -369,7 +375,7 @@ export function SourceTable<T extends SourceRow>(props: {
   return (
     <Panel title={props.title} meta={props.meta} class={panelClass}>
       <DataTable
-        mode="nginx"
+        kind="nginx"
         label={props.title}
         testId={props.testId}
         rows={props.rows()}

@@ -1,6 +1,6 @@
-import { reactive } from "../store/reactive";
-import { createStore } from "../store/createStore";
-import { preferencesStore } from "../store/preferencesStore";
+import { reactive } from "../utils/reactive";
+import { createStore } from "../utils/createStore";
+import { preferencesStore } from "../preferences/preferences";
 
 /**
  * Client IP → country / network lookups through the free country.is API

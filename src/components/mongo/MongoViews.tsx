@@ -1,16 +1,16 @@
+import { applyFilters } from "../../session/reports";
 import { createMemo, For, Show } from "solid-js";
-import { filterMongo } from "../../hooks/useMongoParserWorker";
 import { clientLabel } from "../../mongo/describe";
 import type { MongoDriver, MongoOperation, MongoOrder } from "../../mongo/types";
 import { mongoState, mongoStore } from "../../store/mongoStore";
-import { formatMoment } from "../../utils/dateTime";
-import { formatCountAxisTick, formatDuration, formatNum } from "../../utils/format";
+import { formatMoment } from "../../preferences/dates";
+import { formatCountAxisTick, formatDuration, formatNum } from "../../preferences/numbers";
 import { ChartCard, chartColors } from "../charts/kit";
 import { SyncedTimeline, type TimelinePanel } from "../charts/SyncedTimeline";
-import { fillGaps, HOUR_MS } from "../charts/time";
+import { fillGaps, HOUR_MS } from "../../preferences/timeBuckets";
 import { DataTable, type Column } from "../ui/DataTable";
 import { Panel, Segmented, StatGrid } from "../ui/primitives";
-import { MODE_THEME } from "../ui/theme";
+import { KIND_THEME } from "../ui/theme";
 import { MongoChartPanel } from "./MongoCharts";
 import { QueryLine } from "./MongoTags";
 import {
@@ -43,7 +43,7 @@ export function QueriesView() {
     <div class="grid items-start gap-3 2xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
       <Panel title="Queries" meta={formatNum(tables.shape.rows().length)} class={panelClass}>
         <DataTable
-          mode="mongo"
+          kind="mongo"
           label="Queries"
           rows={tables.shape.rows()}
           columns={shapeColumns}
@@ -79,7 +79,7 @@ export function IndexesView() {
         class={panelClass}
       >
         <DataTable
-          mode="mongo"
+          kind="mongo"
           label="Missing indexes"
           rows={tables.suggestion.rows()}
           columns={suggestionColumns}
@@ -97,7 +97,7 @@ export function IndexesView() {
       </Panel>
       <Panel title="Indexes used" meta={formatNum(tables.index.rows().length)} class={panelClass}>
         <DataTable
-          mode="mongo"
+          kind="mongo"
           label="Indexes used"
           rows={tables.index.rows()}
           columns={indexColumns}
@@ -119,7 +119,7 @@ export function CollectionsView() {
   return (
     <Panel title="Collections" meta={formatNum(tables.collection.rows().length)} class={panelClass}>
       <DataTable
-        mode="mongo"
+        kind="mongo"
         label="Collections"
         rows={tables.collection.rows()}
         columns={collectionColumns}
@@ -209,16 +209,16 @@ export function OperationsView() {
           value={mongoState.filters.order}
           onChange={(order) => {
             select(null);
-            filterMongo({ order });
+            applyFilters("mongo", { order });
           }}
-          activeClass={MODE_THEME.mongo.segActive}
+          activeClass={KIND_THEME.mongo.segActive}
           options={ORDERS}
         />
       }
       class={panelClass}
     >
       <DataTable
-        mode="mongo"
+        kind="mongo"
         label="Slowest runs"
         rows={rows()}
         columns={operationColumns}
@@ -278,7 +278,7 @@ export function UsersView() {
   return (
     <Panel title="Users" meta={formatNum(rows().length) + covers()} class={panelClass}>
       <DataTable
-        mode="mongo"
+        kind="mongo"
         label="Users"
         rows={rows()}
         columns={userColumns}
@@ -307,7 +307,7 @@ export function ClientsView() {
         class={panelClass}
       >
         <DataTable
-          mode="mongo"
+          kind="mongo"
           label="Addresses"
           rows={tables.client.rows()}
           columns={clientColumns}
@@ -326,7 +326,7 @@ export function ClientsView() {
       </Show>
       <Panel title="Drivers" meta={formatNum(drivers().length)} class={panelClass}>
         <DataTable
-          mode="mongo"
+          kind="mongo"
           label="Drivers"
           rows={drivers()}
           columns={driverColumns}

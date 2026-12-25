@@ -1,10 +1,11 @@
 //! `[cron]` line shape: `[timestamp] [cron] start|done|fail NAME [DURATIONms]`.
 
-use super::LineKind;
 use super::scan::{
     TIMESTAMP_LEN, parse_float, skip_space_ansi, strip_ansi_bytes, trim_spaces_and_tabs,
     trim_spaces_and_tabs_end,
 };
+
+use crate::cron::{CronEvent, CronStep};
 
 const CRON_MARK: &[u8] = b"[cron]";
 
@@ -15,37 +16,37 @@ pub(super) fn try_cron(
     body: usize,
     end: usize,
     stamp: Option<usize>,
-) -> Option<LineKind> {
+) -> Option<CronEvent> {
     if !buf[body..end].starts_with(CRON_MARK) {
         return None;
     }
-    let (event, after_event) = parse_cron_event(buf, body + CRON_MARK.len(), end)?;
-    let name = parse_cron_name(buf, after_event, end)?;
+    let (step, after_step) = parse_cron_step(buf, body + CRON_MARK.len(), end)?;
+    let name = parse_cron_name(buf, after_step, end)?;
     let (name, duration_ms) = split_cron_duration(name);
-    let ts = stamp.map(|start| buf[start..start + TIMESTAMP_LEN].to_vec());
-    Some(LineKind::Cron {
-        event,
-        name,
-        ts,
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    Some(CronEvent {
+        step,
+        name: text(&name),
+        time: stamp.map(|start| text(&buf[start..start + TIMESTAMP_LEN])),
         duration_ms,
     })
 }
 
-/// `start` / `done` / `fail` after the `[cron]` mark, with `event` 0/1/2.
-fn parse_cron_event(buf: &[u8], index: usize, end: usize) -> Option<(u8, usize)> {
+/// `start` / `done` / `fail` after the `[cron]` mark.
+fn parse_cron_step(buf: &[u8], index: usize, end: usize) -> Option<(CronStep, usize)> {
     let index = skip_space_ansi(buf, index, end);
     let rest = &buf[index..end];
-    for (literal, event) in [
-        (b"start".as_slice(), 0u8),
-        (b"done".as_slice(), 1u8),
-        (b"fail".as_slice(), 2u8),
+    for (literal, step) in [
+        (b"start".as_slice(), CronStep::Start),
+        (b"done".as_slice(), CronStep::Done),
+        (b"fail".as_slice(), CronStep::Fail),
     ] {
         if !rest.starts_with(literal) {
             continue;
         }
         let after = index + literal.len();
         if after >= end || buf[after] == b' ' {
-            return Some((event, after));
+            return Some((step, after));
         }
     }
     None

@@ -26,13 +26,13 @@ use crate::payload::PayloadRef;
 use crate::{allocator, mongo, nginx, pm2, AppState};
 use content::{ArchiveFile, ContentClaims, LoadedContent};
 
-/// What an import that was cancelled fails with. The page knows it: `src/services/nativeBridge.ts`.
+/// What an import that was cancelled fails with. The page knows it: `src/engine/desktop/engine.ts`.
 const CANCELLED: &str = "The import was cancelled";
 
 /// What to report on.
 pub struct Filters {
-    pm2: pm2::Filters,
-    mongo: mongo::Filters,
+    pm2: pm2_core::Filters,
+    mongo: mongo_core::Filters,
     nginx: nginx_core::Filters,
 }
 
@@ -66,14 +66,15 @@ impl Imports {
     }
 }
 
-/// What an import loaded: `ImportReport` in `src/services/nativeBridge.ts`.
+/// What an import loaded: `ImportReport` in `src/engine/desktop/engine.ts`.
 pub struct Report {
     pm2: Option<PayloadRef>,
     mongo: Option<PayloadRef>,
     nginx: Option<PayloadRef>,
     files: Vec<LogFile>,
-    /// Names of the files that could not be read.
-    unread: Vec<String>,
+    unread: Vec<UnreadFile>,
+    /// The kinds of the loaded logs that some of the files are copies of.
+    already_in: Vec<LogKind>,
     wall_ms: u64,
 }
 
@@ -83,8 +84,17 @@ to_json!(Report {
     nginx,
     files,
     unread,
+    already_in,
     wall_ms
 });
+
+/// A file or an archive entry that could not be read, or only in part.
+struct UnreadFile {
+    name: String,
+    error: String,
+}
+
+to_json!(UnreadFile { name, error });
 
 struct LogFile {
     name: String,
@@ -208,8 +218,8 @@ impl Import<'_> {
 enum Shards {
     Pm2(Vec<pm2::Shard>),
     /// At most one.
-    Mongo(Vec<mongo_core::MongoEngine>),
-    Nginx(Vec<nginx_core::Engine>),
+    Mongo(Vec<mongo_core::Engine>),
+    Nginx(nginx::Data),
 }
 
 struct ParsedLog {
@@ -289,28 +299,16 @@ pub fn import_files(
     } else {
         Vec::new()
     };
-    let (outcome, shown) = read_logs(&paths, &filters, &loaded, number, app);
-    let Outcome { logs, failures } = outcome;
-    // An append that only holds copies changes nothing, but still shows what has them.
-    let shown = if logs.is_empty() {
-        shown
-    } else {
-        HashSet::new()
-    };
-    if logs.is_empty() && shown.is_empty() && app.state().imports.is_running(number) {
-        if failures.is_empty() {
-            return Err("No valid log files found".into());
-        }
-        let errors: Vec<_> = failures
-            .iter()
-            .map(|failure| format!("Could not read {}: {}", failure.path, failure.error))
-            .collect();
-        return Err(errors.join("\n"));
-    }
-    let load = || load(logs, shown, append, &filters, app.state());
+    let (Outcome { logs, failures }, already_in) =
+        read_logs(&paths, &filters, &loaded, number, app);
+    let load = || load(logs, append, &filters, app.state());
     let mut report = app.state().imports.load(number, load)?;
-    let unread = failures.iter().map(|failure| file_name(&failure.path));
-    report.unread = unread.collect();
+    report.already_in = already_in.into_iter().collect();
+    let unread = |Failure { path, error }| UnreadFile {
+        name: file_name(&path),
+        error,
+    };
+    report.unread = failures.into_iter().map(unread).collect();
     report.wall_ms = started.elapsed().as_millis() as u64;
     // Nothing needs buffers like those of an import soon.
     std::thread::spawn(allocator::trim);
@@ -340,7 +338,7 @@ pub fn import_text(
         content: LogContent::known(simd_core::crc32(text.as_bytes(), 0), text.len() as u64),
         shards: import.parse(kind, text.as_bytes().into()),
     };
-    let load = || load(vec![log], HashSet::new(), false, &filters, app.state());
+    let load = || load(vec![log], false, &filters, app.state());
     let mut report = app.state().imports.load(number, load)?;
     report.wall_ms = started.elapsed().as_millis() as u64;
     Ok(report)
@@ -364,15 +362,9 @@ pub fn clear(kind: LogKind, app: &App) -> Result<(), String> {
     Ok(())
 }
 
-/// Load parsed logs, and report on their kinds and those in `shown`.
-fn load(
-    logs: Vec<ParsedLog>,
-    shown: HashSet<LogKind>,
-    append: bool,
-    filters: &Filters,
-    state: &AppState,
-) -> Report {
-    let mut kinds = shown;
+/// Load parsed logs, and report on their kinds.
+fn load(logs: Vec<ParsedLog>, append: bool, filters: &Filters, state: &AppState) -> Report {
+    let mut kinds = HashSet::new();
     let mut files = Vec::with_capacity(logs.len());
     let (mut pm2_shards, mut pm2_logs) = (Vec::new(), Vec::new());
     let (mut mongo_shards, mut mongo_logs) = (Vec::new(), Vec::new());
@@ -390,7 +382,7 @@ fn load(
                 LogKind::Mongo
             }
             Shards::Nginx(shards) => {
-                nginx_shards.extend(shards);
+                nginx_shards.push(shards);
                 nginx_logs.push(log.content);
                 LogKind::Nginx
             }
@@ -423,6 +415,7 @@ fn load(
         nginx,
         files,
         unread: Vec::new(),
+        already_in: Vec::new(),
         wall_ms: 0,
     }
 }
@@ -439,8 +432,8 @@ fn loaded_logs(state: &AppState) -> Vec<LoadedContent> {
         .collect()
 }
 
-/// Parse the logs in every file, each of them once. Also returns which kinds already show a
-/// log that is a copy.
+/// Parse the logs in every file, each of them once. Also returns the kinds of the loaded logs that
+/// some of them are copies of.
 fn read_logs(
     chosen: &[String],
     filters: &Filters,
@@ -481,8 +474,8 @@ fn read_logs(
         let settled = ContentClaims::new(loaded);
         outcome.logs.retain(|log| settled.claim(&log.content));
         outcome.failures = failures;
-        let mut shown = claims.into_shown();
-        shown.extend(settled.into_shown());
-        return (outcome, shown);
+        let mut already_in = claims.already_in();
+        already_in.extend(settled.already_in());
+        return (outcome, already_in);
     }
 }

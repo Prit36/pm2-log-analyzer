@@ -1,3 +1,4 @@
+import { formatShare } from "../../preferences/numbers";
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { ariaBool } from "../../utils/aria";
 import { cn } from "../../utils/cn";
@@ -6,7 +7,6 @@ import {
   chartColors,
   FloatingTooltip,
   HOVER_MOTION,
-  share,
   TooltipCard,
   X_AXIS_HEIGHT,
   type TooltipRow,
@@ -21,9 +21,15 @@ import {
   niceTicks,
   textWidth,
 } from "./svg";
-import { DAY_MS, HOUR_MS, timeTick, timeTitle, type Granularity } from "./time";
+import {
+  DAY_MS,
+  HOUR_MS,
+  timeTick,
+  timeTitle,
+  type Granularity,
+} from "../../preferences/timeBuckets";
 
-export type TimelineSeries = {
+type TimelineSeries = {
   key: string;
   label: string;
   color: string;
@@ -372,7 +378,9 @@ function PanelView(props: {
         const first = s === panel.series[0];
         return {
           name:
-            first || total === 0 || !panel.totalLabel ? s.label : `${s.label} · ${share(v, total)}`,
+            first || total === 0 || !panel.totalLabel
+              ? s.label
+              : `${s.label} · ${formatShare(v, total)}`,
           value: panel.format(v),
           color: s.color,
           kind,
@@ -488,7 +496,7 @@ function PanelView(props: {
                   </span>
                   <Show when={props.panel.totalLabel && k() > 0 && totals().total > 0}>
                     <span class="text-slate-500 tabular-nums dark:text-slate-400">
-                      {share(value(), totals().total)}
+                      {formatShare(value(), totals().total)}
                     </span>
                   </Show>
                 </Show>

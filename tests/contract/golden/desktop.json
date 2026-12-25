@@ -1,18 +1,17 @@
 {
   "pm2 log": {
+    "messages": [
+      "Parsed 6,215 requests"
+    ],
     "mongo": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
     "nginx": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
@@ -26,15 +25,13 @@
         "slow": 0,
         "unmatched": 4229
       },
-      "error": null,
-      "fileName": "api-out.log",
       "fileNames": [
         "api-out.log"
       ],
       "fileSize": 961340,
       "hasData": true,
       "report": {
-        "api": "54 rows #8fcadcc99a74",
+        "api": "54 rows #a1a5552abfaa",
         "cron": "3 rows #d497b19acbbb",
         "cronSummary": {
           "dones": 770,
@@ -70,6 +67,9 @@
     }
   },
   "mongo log": {
+    "messages": [
+      "Parsed 2,000 MongoDB lines (1,653 slow)"
+    ],
     "mongo": {
       "again": {
         "collscans": 555,
@@ -96,8 +96,6 @@
         "sorts": 1653,
         "totalMs": 2658850
       },
-      "error": null,
-      "fileName": "mongod.log",
       "fileNames": [
         "mongod.log"
       ],
@@ -161,28 +159,25 @@
       }
     },
     "nginx": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
     "pm2": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     }
   },
   "nginx log": {
+    "messages": [
+      "Parsed 5,000 Nginx requests"
+    ],
     "mongo": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
@@ -236,8 +231,6 @@
           "totalMs": 0
         }
       },
-      "error": null,
-      "fileName": "access.log",
       "fileNames": [
         "access.log"
       ],
@@ -318,28 +311,25 @@
       }
     },
     "pm2": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     }
   },
   "log of an unknown type": {
+    "messages": [
+      "Parsed 0 requests"
+    ],
     "mongo": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
     "nginx": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
@@ -353,8 +343,6 @@
         "slow": 0,
         "unmatched": 2
       },
-      "error": null,
-      "fileName": "notes.txt",
       "fileNames": [
         "notes.txt"
       ],
@@ -392,6 +380,9 @@
     }
   },
   "all kinds at once": {
+    "messages": [
+      "Parsed 6,215 requests, 2,000 MongoDB lines (1,653 slow), and 5,000 Nginx requests"
+    ],
     "mongo": {
       "again": {
         "collscans": 555,
@@ -418,8 +409,6 @@
         "sorts": 1653,
         "totalMs": 2658850
       },
-      "error": null,
-      "fileName": "mongod.log",
       "fileNames": [
         "mongod.log"
       ],
@@ -532,8 +521,6 @@
           "totalMs": 0
         }
       },
-      "error": null,
-      "fileName": "access.log",
       "fileNames": [
         "access.log"
       ],
@@ -623,15 +610,13 @@
         "slow": 0,
         "unmatched": 4229
       },
-      "error": null,
-      "fileName": "api-out.log",
       "fileNames": [
         "api-out.log"
       ],
       "fileSize": 961340,
       "hasData": true,
       "report": {
-        "api": "54 rows #8fcadcc99a74",
+        "api": "54 rows #a1a5552abfaa",
         "cron": "3 rows #d497b19acbbb",
         "cronSummary": {
           "dones": 770,
@@ -667,6 +652,9 @@
     }
   },
   "names that say nothing": {
+    "messages": [
+      "Parsed 6,215 requests, 2,000 MongoDB lines (1,653 slow), and 5,000 Nginx requests"
+    ],
     "mongo": {
       "again": {
         "collscans": 555,
@@ -693,8 +681,6 @@
         "sorts": 1653,
         "totalMs": 2658850
       },
-      "error": null,
-      "fileName": "two.txt",
       "fileNames": [
         "two.txt"
       ],
@@ -807,8 +793,6 @@
           "totalMs": 0
         }
       },
-      "error": null,
-      "fileName": "three.txt",
       "fileNames": [
         "three.txt"
       ],
@@ -898,15 +882,13 @@
         "slow": 0,
         "unmatched": 4229
       },
-      "error": null,
-      "fileName": "one.txt",
       "fileNames": [
         "one.txt"
       ],
       "fileSize": 961340,
       "hasData": true,
       "report": {
-        "api": "54 rows #8fcadcc99a74",
+        "api": "54 rows #a1a5552abfaa",
         "cron": "3 rows #d497b19acbbb",
         "cronSummary": {
           "dones": 770,
@@ -942,19 +924,18 @@
     }
   },
   "log before the warm-up": {
+    "messages": [
+      "Parsed 6,215 requests"
+    ],
     "mongo": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
     "nginx": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
@@ -968,15 +949,13 @@
         "slow": 0,
         "unmatched": 4229
       },
-      "error": null,
-      "fileName": "api-out.log",
       "fileNames": [
         "api-out.log"
       ],
       "fileSize": 961340,
       "hasData": true,
       "report": {
-        "api": "54 rows #8fcadcc99a74",
+        "api": "54 rows #a1a5552abfaa",
         "cron": "3 rows #d497b19acbbb",
         "cronSummary": {
           "dones": 770,
@@ -1012,6 +991,9 @@
     }
   },
   "large logs": {
+    "messages": [
+      "Parsed 248,600 requests, 80,000 MongoDB lines (66,120 slow), and 200,000 Nginx requests"
+    ],
     "mongo": {
       "again": {
         "collscans": 22200,
@@ -1038,8 +1020,6 @@
         "sorts": 66120,
         "totalMs": 106354000
       },
-      "error": null,
-      "fileName": "mongod.log",
       "fileNames": [
         "mongod.log"
       ],
@@ -1152,8 +1132,6 @@
           "totalMs": 0
         }
       },
-      "error": null,
-      "fileName": "access.log",
       "fileNames": [
         "access.log"
       ],
@@ -1243,15 +1221,13 @@
         "slow": 0,
         "unmatched": 169160
       },
-      "error": null,
-      "fileName": "api-out.log",
       "fileNames": [
         "api-out.log"
       ],
       "fileSize": 38453600,
       "hasData": true,
       "report": {
-        "api": "54 rows #8823f4d697ac",
+        "api": "54 rows #dc04a4b0921b",
         "cron": "3 rows #c76ddf53bd63",
         "cronSummary": {
           "dones": 30800,
@@ -1287,19 +1263,18 @@
     }
   },
   "gzip log": {
+    "messages": [
+      "Parsed 6,215 requests"
+    ],
     "mongo": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
     "nginx": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
@@ -1313,15 +1288,13 @@
         "slow": 0,
         "unmatched": 4229
       },
-      "error": null,
-      "fileName": "api-out.log.1",
       "fileNames": [
         "api-out.log.1"
       ],
       "fileSize": 961340,
       "hasData": true,
       "report": {
-        "api": "54 rows #8fcadcc99a74",
+        "api": "54 rows #a1a5552abfaa",
         "cron": "3 rows #d497b19acbbb",
         "cronSummary": {
           "dones": 770,
@@ -1593,8 +1566,8 @@
         "userAgents": "4 rows #d34ae86bed67"
       },
       "pm2 endpoint": {
-        "paths": "27557 characters #173b5c3e7fd1",
-        "statuses": "6 rows #0f5a3ee0df26"
+        "paths": "28394 characters #74c5eac1724b",
+        "statuses": "6 rows #330c1097a334"
       },
       "pm2 timeline": {
         "dailyStats": "3 rows #a5412daa243e",
@@ -1672,6 +1645,9 @@
         "usersCount": 1
       }
     },
+    "messages": [
+      "Parsed 6,215 requests, 2,000 MongoDB lines (1,653 slow), and 5,000 Nginx requests"
+    ],
     "mongo": {
       "again": {
         "collscans": 555,
@@ -1698,8 +1674,6 @@
         "sorts": 1653,
         "totalMs": 2658850
       },
-      "error": null,
-      "fileName": "mongod.log",
       "fileNames": [
         "mongod.log"
       ],
@@ -1821,8 +1795,6 @@
           "totalMs": 0
         }
       },
-      "error": null,
-      "fileName": "access.log",
       "fileNames": [
         "access.log"
       ],
@@ -1922,15 +1894,13 @@
         "slow": 0,
         "unmatched": 4229
       },
-      "error": null,
-      "fileName": "api-out.log",
       "fileNames": [
         "api-out.log"
       ],
       "fileSize": 961340,
       "hasData": true,
       "report": {
-        "api": "54 rows #8fcadcc99a74",
+        "api": "54 rows #a1a5552abfaa",
         "cron": "3 rows #d497b19acbbb",
         "cronSummary": {
           "dones": 770,
@@ -1964,13 +1934,13 @@
         "unmatchedSample": "40 rows #03b542b62926"
       },
       "views": {
-        "exact paths": "1089249 characters #f8d10eaface4",
-        "failed cron jobs": "27630 characters #5d070cdd7706",
-        "one cron job": "27837 characters #1a9814d982ec",
-        "one day": "28061 characters #65e73889fdd9",
-        "paths without query": "861122 characters #1a79f17c9f0d",
-        "server errors": "27947 characters #d50f684c848a",
-        "slow requests": "28197 characters #98b2f53fae09"
+        "exact paths": "1113711 characters #eb693cd51c46",
+        "failed cron jobs": "27816 characters #28985f6cbe07",
+        "one cron job": "28023 characters #38353e5cf07c",
+        "one day": "28276 characters #94a84ef4f1a8",
+        "paths without query": "880967 characters #4ca99bdf9e06",
+        "server errors": "28229 characters #bef3d6ca63fe",
+        "slow requests": "28380 characters #ac8cda0e5af0"
       }
     },
     "workbooks": {
@@ -2121,18 +2091,21 @@
         "xl/worksheets/_rels/sheet6.xml.rels": "309 characters #6000448e513d",
         "xl/worksheets/_rels/sheet7.xml.rels": "309 characters #1f6e6ffafb0b",
         "xl/worksheets/_rels/sheet8.xml.rels": "315 characters #71f85afd4066",
-        "xl/worksheets/sheet1.xml": "40111 characters #f54e22bdf1c3",
+        "xl/worksheets/sheet1.xml": "40501 characters #b20452091991",
         "xl/worksheets/sheet2.xml": "6169 characters #f62d69071698",
         "xl/worksheets/sheet3.xml": "6562 characters #74c6fc01cd3f",
         "xl/worksheets/sheet4.xml": "30908 characters #385251c7bd48",
         "xl/worksheets/sheet5.xml": "10986 characters #3b4d4f780ff5",
         "xl/worksheets/sheet6.xml": "7860 characters #d26e12deed86",
         "xl/worksheets/sheet7.xml": "8499 characters #f63409ab1ac7",
-        "xl/worksheets/sheet8.xml": "37469 characters #ff87fe7e3513"
+        "xl/worksheets/sheet8.xml": "37549 characters #063663a73b81"
       }
     }
   },
   "zip in a zip": {
+    "messages": [
+      "Parsed 9,303 requests, 2,000 MongoDB lines (1,653 slow), and 5,000 Nginx requests"
+    ],
     "mongo": {
       "again": {
         "collscans": 555,
@@ -2159,8 +2132,6 @@
         "sorts": 1653,
         "totalMs": 2658850
       },
-      "error": null,
-      "fileName": "mongod.log",
       "fileNames": [
         "mongod.log"
       ],
@@ -2273,8 +2244,6 @@
           "totalMs": 0
         }
       },
-      "error": null,
-      "fileName": "access.log",
       "fileNames": [
         "access.log"
       ],
@@ -2364,8 +2333,6 @@
         "slow": 0,
         "unmatched": 6329
       },
-      "error": null,
-      "fileName": "2 log files (api-out.log, ...)",
       "fileNames": [
         "api-out.log",
         "api-out.log.1"
@@ -2373,7 +2340,7 @@
       "fileSize": 1442040,
       "hasData": true,
       "report": {
-        "api": "54 rows #621fa2f39ef0",
+        "api": "54 rows #6330204f3a14",
         "cron": "3 rows #a1abca243e83",
         "cronSummary": {
           "dones": 1177,
@@ -2409,6 +2376,9 @@
     }
   },
   "zip with large logs": {
+    "messages": [
+      "Parsed 248,600 requests and 80,000 MongoDB lines (66,120 slow)"
+    ],
     "mongo": {
       "again": {
         "collscans": 22200,
@@ -2435,8 +2405,6 @@
         "sorts": 66120,
         "totalMs": 106354000
       },
-      "error": null,
-      "fileName": "mongod.log",
       "fileNames": [
         "mongod.log"
       ],
@@ -2500,10 +2468,8 @@
       }
     },
     "nginx": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
@@ -2517,15 +2483,13 @@
         "slow": 0,
         "unmatched": 169160
       },
-      "error": null,
-      "fileName": "api-out.log",
       "fileNames": [
         "api-out.log"
       ],
       "fileSize": 38453600,
       "hasData": true,
       "report": {
-        "api": "54 rows #8823f4d697ac",
+        "api": "54 rows #dc04a4b0921b",
         "cron": "3 rows #c76ddf53bd63",
         "cronSummary": {
           "dones": 30800,
@@ -2561,19 +2525,18 @@
     }
   },
   "zip with a damaged log": {
+    "messages": [
+      "Could not read mongod.log (damaged, encrypted or unsupported)"
+    ],
     "mongo": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
     "nginx": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
@@ -2587,15 +2550,13 @@
         "slow": 0,
         "unmatched": 4229
       },
-      "error": null,
-      "fileName": "api-out.log",
       "fileNames": [
         "api-out.log"
       ],
       "fileSize": 961340,
       "hasData": true,
       "report": {
-        "api": "54 rows #8fcadcc99a74",
+        "api": "54 rows #a1a5552abfaa",
         "cron": "3 rows #d497b19acbbb",
         "cronSummary": {
           "dones": 770,
@@ -2631,19 +2592,18 @@
     }
   },
   "zip with a damaged access log": {
+    "messages": [
+      "Could not read access.log (damaged, encrypted or unsupported)"
+    ],
     "mongo": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
     "nginx": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
@@ -2657,15 +2617,13 @@
         "slow": 0,
         "unmatched": 2100
       },
-      "error": null,
-      "fileName": "api-2-out.log",
       "fileNames": [
         "api-2-out.log"
       ],
       "fileSize": 480695,
       "hasData": true,
       "report": {
-        "api": "54 rows #64c9046177cb",
+        "api": "54 rows #e3fbb7063480",
         "cron": "3 rows #105c52de490a",
         "cronSummary": {
           "dones": 407,
@@ -2700,32 +2658,32 @@
     }
   },
   "zip with only a damaged log": {
+    "messages": [
+      "Could not read api-out.log (damaged, encrypted or unsupported)"
+    ],
     "mongo": {
-      "error": "Could not read \\damaged-only.zip/api-out.log: the entry is damaged",
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
     "nginx": {
-      "error": "Could not read \\damaged-only.zip/api-out.log: the entry is damaged",
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
     "pm2": {
-      "error": "Could not read \\damaged-only.zip/api-out.log: the entry is damaged",
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     }
   },
   "a log beside a damaged access log": {
+    "messages": [
+      "Could not read access.log (damaged, encrypted or unsupported)"
+    ],
     "mongo": {
       "again": {
         "collscans": 555,
@@ -2752,8 +2710,6 @@
         "sorts": 1653,
         "totalMs": 2658850
       },
-      "error": null,
-      "fileName": "mongod.log",
       "fileNames": [
         "mongod.log"
       ],
@@ -2817,10 +2773,8 @@
       }
     },
     "nginx": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
@@ -2834,15 +2788,13 @@
         "slow": 0,
         "unmatched": 2100
       },
-      "error": null,
-      "fileName": "api-2-out.log",
       "fileNames": [
         "api-2-out.log"
       ],
       "fileSize": 480695,
       "hasData": true,
       "report": {
-        "api": "54 rows #64c9046177cb",
+        "api": "54 rows #e3fbb7063480",
         "cron": "3 rows #105c52de490a",
         "cronSummary": {
           "dones": 407,
@@ -2877,45 +2829,41 @@
     }
   },
   "cut zip": {
+    "messages": [
+      "Could not read cut.zip (damaged, encrypted or unsupported)"
+    ],
     "mongo": {
-      "error": "Could not read \\cut.zip: End of Central Directory record not found",
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
     "nginx": {
-      "error": "Could not read \\cut.zip: End of Central Directory record not found",
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
     "pm2": {
-      "error": "Could not read \\cut.zip: End of Central Directory record not found",
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     }
   },
   "a log beside a cut zip": {
+    "messages": [
+      "Could not read cut.zip (damaged, encrypted or unsupported)"
+    ],
     "mongo": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
     "nginx": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
@@ -2929,15 +2877,13 @@
         "slow": 0,
         "unmatched": 4229
       },
-      "error": null,
-      "fileName": "api-out.log",
       "fileNames": [
         "api-out.log"
       ],
       "fileSize": 961340,
       "hasData": true,
       "report": {
-        "api": "54 rows #8fcadcc99a74",
+        "api": "54 rows #a1a5552abfaa",
         "cron": "3 rows #d497b19acbbb",
         "cronSummary": {
           "dones": 770,
@@ -2973,45 +2919,41 @@
     }
   },
   "cut gzip": {
+    "messages": [
+      "Could not read cut.log.gz (damaged, encrypted or unsupported)"
+    ],
     "mongo": {
-      "error": "Could not read \\cut.log.gz: Gzip data is damaged or cut off",
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
     "nginx": {
-      "error": "Could not read \\cut.log.gz: Gzip data is damaged or cut off",
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
     "pm2": {
-      "error": "Could not read \\cut.log.gz: Gzip data is damaged or cut off",
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     }
   },
   "a log beside a cut gzip": {
+    "messages": [
+      "Could not read cut.log.gz (damaged, encrypted or unsupported)"
+    ],
     "mongo": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
     "nginx": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
@@ -3025,15 +2967,13 @@
         "slow": 0,
         "unmatched": 4229
       },
-      "error": null,
-      "fileName": "api-out.log",
       "fileNames": [
         "api-out.log"
       ],
       "fileSize": 961340,
       "hasData": true,
       "report": {
-        "api": "54 rows #8fcadcc99a74",
+        "api": "54 rows #a1a5552abfaa",
         "cron": "3 rows #d497b19acbbb",
         "cronSummary": {
           "dones": 770,
@@ -3069,11 +3009,12 @@
     }
   },
   "an access log beside a cut gzip": {
+    "messages": [
+      "Could not read cut.log.gz (damaged, encrypted or unsupported)"
+    ],
     "mongo": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
@@ -3127,8 +3068,6 @@
           "totalMs": 0
         }
       },
-      "error": null,
-      "fileName": "access.log",
       "fileNames": [
         "access.log"
       ],
@@ -3209,41 +3148,39 @@
       }
     },
     "pm2": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     }
   },
   "only a log that is ignored": {
+    "messages": [
+      "No valid API, MongoDB or Nginx logs found in the selected files"
+    ],
     "mongo": {
-      "error": "No valid log files found",
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
     "nginx": {
-      "error": "No valid log files found",
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
     "pm2": {
-      "error": "No valid log files found",
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     }
   },
   "tar": {
+    "messages": [
+      "Parsed 6,215 requests, 2,000 MongoDB lines (1,653 slow), and 5,000 Nginx requests"
+    ],
     "mongo": {
       "again": {
         "collscans": 555,
@@ -3270,8 +3207,6 @@
         "sorts": 1653,
         "totalMs": 2658850
       },
-      "error": null,
-      "fileName": "mongod.log",
       "fileNames": [
         "mongod.log"
       ],
@@ -3384,8 +3319,6 @@
           "totalMs": 0
         }
       },
-      "error": null,
-      "fileName": "access.log",
       "fileNames": [
         "access.log"
       ],
@@ -3475,15 +3408,13 @@
         "slow": 0,
         "unmatched": 4229
       },
-      "error": null,
-      "fileName": "api-out.log",
       "fileNames": [
         "api-out.log"
       ],
       "fileSize": 961340,
       "hasData": true,
       "report": {
-        "api": "54 rows #8fcadcc99a74",
+        "api": "54 rows #a1a5552abfaa",
         "cron": "3 rows #d497b19acbbb",
         "cronSummary": {
           "dones": 770,
@@ -3519,6 +3450,9 @@
     }
   },
   "gzip tar": {
+    "messages": [
+      "Parsed 6,215 requests, 2,000 MongoDB lines (1,653 slow), and 5,000 Nginx requests"
+    ],
     "mongo": {
       "again": {
         "collscans": 555,
@@ -3545,8 +3479,6 @@
         "sorts": 1653,
         "totalMs": 2658850
       },
-      "error": null,
-      "fileName": "mongod.log",
       "fileNames": [
         "mongod.log"
       ],
@@ -3659,8 +3591,6 @@
           "totalMs": 0
         }
       },
-      "error": null,
-      "fileName": "access.log",
       "fileNames": [
         "access.log"
       ],
@@ -3750,15 +3680,13 @@
         "slow": 0,
         "unmatched": 4229
       },
-      "error": null,
-      "fileName": "api-out.log",
       "fileNames": [
         "api-out.log"
       ],
       "fileSize": 961340,
       "hasData": true,
       "report": {
-        "api": "54 rows #8fcadcc99a74",
+        "api": "54 rows #a1a5552abfaa",
         "cron": "3 rows #d497b19acbbb",
         "cronSummary": {
           "dones": 770,
@@ -3794,19 +3722,18 @@
     }
   },
   "bzip2 tar": {
+    "messages": [
+      "Parsed 0 requests"
+    ],
     "mongo": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
     "nginx": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
@@ -3820,8 +3747,6 @@
         "slow": 0,
         "unmatched": 489
       },
-      "error": null,
-      "fileName": "2 log files (api-out.log, ...)",
       "fileNames": [
         "api-out.log",
         "service-service-service-service-service-service-service-service-service-service-service-service-service-service-service-out.log"
@@ -3857,19 +3782,18 @@
     }
   },
   "xz tar": {
+    "messages": [
+      "Parsed 0 requests"
+    ],
     "mongo": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
     "nginx": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
@@ -3883,8 +3807,6 @@
         "slow": 0,
         "unmatched": 489
       },
-      "error": null,
-      "fileName": "2 log files (api-out.log, ...)",
       "fileNames": [
         "api-out.log",
         "service-service-service-service-service-service-service-service-service-service-service-service-service-service-service-out.log"
@@ -3920,19 +3842,18 @@
     }
   },
   "7z": {
+    "messages": [
+      "Parsed 0 requests"
+    ],
     "mongo": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
     "nginx": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
@@ -3946,8 +3867,6 @@
         "slow": 0,
         "unmatched": 489
       },
-      "error": null,
-      "fileName": "2 log files (api-out.log, ...)",
       "fileNames": [
         "api-out.log",
         "b-out.log"
@@ -3983,19 +3902,18 @@
     }
   },
   "the same log twice": {
+    "messages": [
+      "Parsed 6,215 requests"
+    ],
     "mongo": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
     "nginx": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
@@ -4009,15 +3927,13 @@
         "slow": 0,
         "unmatched": 4229
       },
-      "error": null,
-      "fileName": "api-out.log",
       "fileNames": [
         "api-out.log"
       ],
       "fileSize": 961340,
       "hasData": true,
       "report": {
-        "api": "54 rows #8fcadcc99a74",
+        "api": "54 rows #a1a5552abfaa",
         "cron": "3 rows #d497b19acbbb",
         "cronSummary": {
           "dones": 770,
@@ -4053,6 +3969,10 @@
     }
   },
   "more logs appended": {
+    "messages": [
+      "Parsed 6,215 requests",
+      "Parsed 9,303 requests and 1,009 MongoDB lines (822 slow)"
+    ],
     "mongo": {
       "again": {
         "collscans": 272,
@@ -4079,8 +3999,6 @@
         "sorts": 822,
         "totalMs": 1310720
       },
-      "error": null,
-      "fileName": "mongod-2.log",
       "fileNames": [
         "mongod-2.log"
       ],
@@ -4163,10 +4081,8 @@
       }
     },
     "nginx": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
@@ -4180,8 +4096,6 @@
         "slow": 0,
         "unmatched": 6329
       },
-      "error": null,
-      "fileName": "2 log files (api-out.log, ...)",
       "fileNames": [
         "api-out.log",
         "api-2-out.log"
@@ -4189,7 +4103,7 @@
       "fileSize": 1442040,
       "hasData": true,
       "report": {
-        "api": "54 rows #621fa2f39ef0",
+        "api": "54 rows #6330204f3a14",
         "cron": "3 rows #a1abca243e83",
         "cronSummary": {
           "dones": 1177,
@@ -4225,6 +4139,10 @@
     }
   },
   "a loaded log appended": {
+    "messages": [
+      "Parsed 6,215 requests, 2,000 MongoDB lines (1,653 slow), and 5,000 Nginx requests",
+      "All selected files are already loaded (identical content)"
+    ],
     "mongo": {
       "again": {
         "collscans": 555,
@@ -4251,8 +4169,6 @@
         "sorts": 1653,
         "totalMs": 2658850
       },
-      "error": null,
-      "fileName": "mongod.log",
       "fileNames": [
         "mongod.log"
       ],
@@ -4365,8 +4281,6 @@
           "totalMs": 0
         }
       },
-      "error": null,
-      "fileName": "access.log",
       "fileNames": [
         "access.log"
       ],
@@ -4456,15 +4370,13 @@
         "slow": 0,
         "unmatched": 4229
       },
-      "error": null,
-      "fileName": "api-out.log",
       "fileNames": [
         "api-out.log"
       ],
       "fileSize": 961340,
       "hasData": true,
       "report": {
-        "api": "54 rows #8fcadcc99a74",
+        "api": "54 rows #a1a5552abfaa",
         "cron": "3 rows #d497b19acbbb",
         "cronSummary": {
           "dones": 770,
@@ -4500,19 +4412,18 @@
     }
   },
   "pasted pm2 log": {
+    "messages": [
+      "Parsed 6,215 requests"
+    ],
     "mongo": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
     "nginx": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
@@ -4526,13 +4437,11 @@
         "slow": 0,
         "unmatched": 4229
       },
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": true,
       "report": {
-        "api": "54 rows #8fcadcc99a74",
+        "api": "54 rows #a1a5552abfaa",
         "cron": "3 rows #d497b19acbbb",
         "cronSummary": {
           "dones": 770,
@@ -4568,6 +4477,9 @@
     }
   },
   "pasted mongo log": {
+    "messages": [
+      "Parsed 2,000 MongoDB lines (1,653 slow)"
+    ],
     "mongo": {
       "again": {
         "collscans": 555,
@@ -4594,10 +4506,8 @@
         "sorts": 1653,
         "totalMs": 2658850
       },
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": true,
       "report": {
         "clientCount": 6,
@@ -4657,28 +4567,25 @@
       }
     },
     "nginx": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
     "pm2": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     }
   },
   "pasted nginx log": {
+    "messages": [
+      "Parsed 5,000 Nginx requests"
+    ],
     "mongo": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
@@ -4732,10 +4639,8 @@
           "totalMs": 0
         }
       },
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": true,
       "report": {
         "clientCount": 250,
@@ -4812,15 +4717,19 @@
       }
     },
     "pm2": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     }
   },
   "pastes after an import": {
+    "messages": [
+      "Parsed 6,215 requests, 2,000 MongoDB lines (1,653 slow), and 5,000 Nginx requests",
+      "Parsed 3,088 requests",
+      "Parsed 1,009 MongoDB lines (822 slow)",
+      "Parsed 2,496 Nginx requests"
+    ],
     "mongo": {
       "again": {
         "collscans": 272,
@@ -4847,10 +4756,8 @@
         "sorts": 822,
         "totalMs": 1310720
       },
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": true,
       "report": {
         "clientCount": 6,
@@ -4978,10 +4885,8 @@
           "totalMs": 0
         }
       },
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": true,
       "report": {
         "clientCount": 250,
@@ -5066,13 +4971,11 @@
         "slow": 0,
         "unmatched": 2100
       },
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": true,
       "report": {
-        "api": "54 rows #64c9046177cb",
+        "api": "54 rows #e3fbb7063480",
         "cron": "3 rows #105c52de490a",
         "cronSummary": {
           "dones": 407,
@@ -5107,6 +5010,10 @@
     }
   },
   "a log appended to a paste": {
+    "messages": [
+      "Parsed 5,000 Nginx requests",
+      "Parsed 3,088 requests and 1,009 MongoDB lines (822 slow)"
+    ],
     "mongo": {
       "again": {
         "collscans": 272,
@@ -5133,8 +5040,6 @@
         "sorts": 822,
         "totalMs": 1310720
       },
-      "error": null,
-      "fileName": "mongod-2.log",
       "fileNames": [
         "mongod-2.log"
       ],
@@ -5266,10 +5171,8 @@
           "totalMs": 0
         }
       },
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": true,
       "report": {
         "clientCount": 250,
@@ -5355,15 +5258,13 @@
         "slow": 0,
         "unmatched": 2100
       },
-      "error": null,
-      "fileName": "api-2-out.log",
       "fileNames": [
         "api-2-out.log"
       ],
       "fileSize": 480695,
       "hasData": true,
       "report": {
-        "api": "54 rows #64c9046177cb",
+        "api": "54 rows #e3fbb7063480",
         "cron": "3 rows #105c52de490a",
         "cronSummary": {
           "dones": 407,
@@ -5398,11 +5299,13 @@
     }
   },
   "a cleared dashboard": {
+    "messages": [
+      "Parsed 6,215 requests, 2,000 MongoDB lines (1,653 slow), and 5,000 Nginx requests",
+      null
+    ],
     "mongo": {
-      "error": null,
-      "fileName": null,
       "fileNames": [],
-      "fileSize": null,
+      "fileSize": 0,
       "hasData": false,
       "report": null
     },
@@ -5456,8 +5359,6 @@
           "totalMs": 0
         }
       },
-      "error": null,
-      "fileName": "access.log",
       "fileNames": [
         "access.log"
       ],
@@ -5547,15 +5448,13 @@
         "slow": 0,
         "unmatched": 4229
       },
-      "error": null,
-      "fileName": "api-out.log",
       "fileNames": [
         "api-out.log"
       ],
       "fileSize": 961340,
       "hasData": true,
       "report": {
-        "api": "54 rows #8fcadcc99a74",
+        "api": "54 rows #a1a5552abfaa",
         "cron": "3 rows #d497b19acbbb",
         "cronSummary": {
           "dones": 770,
@@ -5591,6 +5490,11 @@
     }
   },
   "a log appended after a clear": {
+    "messages": [
+      "Parsed 6,215 requests, 2,000 MongoDB lines (1,653 slow), and 5,000 Nginx requests",
+      null,
+      "Parsed 3,088 requests and 3,009 MongoDB lines (2,475 slow)"
+    ],
     "mongo": {
       "again": {
         "collscans": 827,
@@ -5617,8 +5521,6 @@
         "sorts": 2475,
         "totalMs": 3969570
       },
-      "error": null,
-      "fileName": "2 log files (mongod.log, ...)",
       "fileNames": [
         "mongod.log",
         "mongod-2.log"
@@ -5732,8 +5634,6 @@
           "totalMs": 0
         }
       },
-      "error": null,
-      "fileName": "access.log",
       "fileNames": [
         "access.log"
       ],
@@ -5823,15 +5723,13 @@
         "slow": 0,
         "unmatched": 2100
       },
-      "error": null,
-      "fileName": "api-2-out.log",
       "fileNames": [
         "api-2-out.log"
       ],
       "fileSize": 480695,
       "hasData": true,
       "report": {
-        "api": "54 rows #64c9046177cb",
+        "api": "54 rows #e3fbb7063480",
         "cron": "3 rows #105c52de490a",
         "cronSummary": {
           "dones": 407,
@@ -5866,6 +5764,10 @@
     }
   },
   "a second import replaces the first": {
+    "messages": [
+      "Parsed 6,215 requests, 2,000 MongoDB lines (1,653 slow), and 5,000 Nginx requests",
+      "Parsed 3,088 requests"
+    ],
     "mongo": {
       "again": {
         "collscans": 555,
@@ -5892,8 +5794,6 @@
         "sorts": 1653,
         "totalMs": 2658850
       },
-      "error": null,
-      "fileName": "mongod.log",
       "fileNames": [
         "mongod.log"
       ],
@@ -6006,8 +5906,6 @@
           "totalMs": 0
         }
       },
-      "error": null,
-      "fileName": "access.log",
       "fileNames": [
         "access.log"
       ],
@@ -6097,15 +5995,13 @@
         "slow": 0,
         "unmatched": 2100
       },
-      "error": null,
-      "fileName": "api-2-out.log",
       "fileNames": [
         "api-2-out.log"
       ],
       "fileSize": 480695,
       "hasData": true,
       "report": {
-        "api": "54 rows #64c9046177cb",
+        "api": "54 rows #e3fbb7063480",
         "cron": "3 rows #105c52de490a",
         "cronSummary": {
           "dones": 407,
@@ -6135,6 +6031,1098 @@
           "unmatched": 2100
         },
         "unmatchedCount": 2100,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "a cancelled import": {
+    "messages": [
+      "Parsed 6,215 requests, 2,000 MongoDB lines (1,653 slow), and 5,000 Nginx requests",
+      null
+    ],
+    "mongo": {
+      "again": {
+        "collscans": 555,
+        "count": 1653,
+        "cpuMs": 81,
+        "disk": 0,
+        "docs": 73978700,
+        "failed": 0,
+        "firstAt": 1767570000000,
+        "keysRead": 49991200,
+        "lastAt": 1767830000000,
+        "maxMs": 3099,
+        "minMs": 104,
+        "p50Ms": 1610,
+        "p95Ms": 2944,
+        "p99Ms": 3074,
+        "planningMs": 0,
+        "readKb": 783181,
+        "readMs": 7591,
+        "replanned": 0,
+        "responseBytes": 8324500,
+        "returned": 33060,
+        "slowPlans": 0,
+        "sorts": 1653,
+        "totalMs": 2658850
+      },
+      "fileNames": [
+        "mongod.log"
+      ],
+      "fileSize": 1317070,
+      "hasData": true,
+      "report": {
+        "clientCount": 6,
+        "clients": "6 rows #93b635f99ceb",
+        "collections": "6 rows #1aad0013692b",
+        "connections": "3087 characters #ba0ba6fac756",
+        "daily": "3 rows #4c443129613e",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "drivers": [
+          {
+            "app": "",
+            "connections": 104,
+            "name": "nodejs",
+            "os": "",
+            "platform": "",
+            "version": "6.1.0"
+          }
+        ],
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          70,
+          147,
+          270,
+          828,
+          338,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "events": [],
+        "hourly": "72 rows #2298846e9b3a",
+        "indexes": "12 rows #2c03851a8842",
+        "issues": "329 characters #b3480061cacf",
+        "operations": "300 rows #01328d050ea8",
+        "options": "208 characters #fe6b2653df94",
+        "shapes": "26 rows #63a2cc172d9c",
+        "span": {
+          "from": 1767570000000,
+          "to": 1767830000000
+        },
+        "suggestions": "24 rows #b0637bab2d5b",
+        "summary": "353 characters #b4674353eb2a",
+        "totalLines": 2000,
+        "users": "2 rows #4b820639d229"
+      }
+    },
+    "nginx": {
+      "again": {
+        "bodyBytes": 220987000,
+        "count": 5000,
+        "errorCount": 1693,
+        "requestBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          386,
+          735,
+          1365,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "requestTime": {
+          "avgMs": 549.62,
+          "count": 2502,
+          "maxMs": 999,
+          "minMs": 100,
+          "p50Ms": 539.27,
+          "p90Ms": 907.08,
+          "p95Ms": 963.17,
+          "p99Ms": 982.63,
+          "totalMs": 1375140
+        },
+        "serverErrorCount": 587,
+        "uniqueClients": 250,
+        "upstreamBins": [],
+        "upstreamTime": {
+          "avgMs": null,
+          "count": 0,
+          "maxMs": null,
+          "minMs": null,
+          "p50Ms": null,
+          "p90Ms": null,
+          "p95Ms": null,
+          "p99Ms": null,
+          "totalMs": 0
+        }
+      },
+      "fileNames": [
+        "access.log"
+      ],
+      "fileSize": 1043110,
+      "hasData": true,
+      "report": {
+        "clientCount": 250,
+        "clients": "100 rows #7755414b97d5",
+        "dailyStats": "3 rows #8098e1b4871d",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "diagnostics": {
+          "invalidTimingCount": 0,
+          "matchedLines": 5000,
+          "totalLines": 5000,
+          "unmatchedCount": 0,
+          "unmatchedSample": []
+        },
+        "endpointCount": 36,
+        "endpoints": "36 rows #e04db2172138",
+        "errorGroupCounts": [
+          72,
+          36
+        ],
+        "errors": "108 rows #6e11ca132bcf",
+        "familyCounts": [
+          0,
+          0,
+          2744,
+          563,
+          1106,
+          587
+        ],
+        "fineMinutes": 30,
+        "fineStats": "144 rows #9e523646554d",
+        "hourlyStats": "72 rows #509ff8ea46f5",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "referrerCount": 7,
+        "referrers": "7 rows #de12adfcdf11",
+        "requests": [],
+        "siteCount": 2,
+        "sites": "2 rows #8ab1ee9ba024",
+        "statusCounts": [
+          {
+            "count": 2237,
+            "status": 200
+          },
+          {
+            "count": 507,
+            "status": 201
+          },
+          {
+            "count": 563,
+            "status": 304
+          },
+          {
+            "count": 559,
+            "status": 400
+          },
+          {
+            "count": 547,
+            "status": 404
+          },
+          {
+            "count": 587,
+            "status": 500
+          }
+        ],
+        "summary": "449 characters #342a9df5f0f8",
+        "userAgentCount": 4,
+        "userAgents": "4 rows #8f2635b4f57a"
+      }
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "fileNames": [
+        "api-out.log"
+      ],
+      "fileSize": 961340,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #a1a5552abfaa",
+        "cron": "3 rows #d497b19acbbb",
+        "cronSummary": {
+          "dones": 770,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 770
+        },
+        "dailyStats": "3 rows #252b05df59f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #78f840ae7755",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 2053,
+          "matched": 6215,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 4229
+        },
+        "unmatchedCount": 4229,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "a cancelled append": {
+    "messages": [
+      "Parsed 6,215 requests, 2,000 MongoDB lines (1,653 slow), and 5,000 Nginx requests",
+      null
+    ],
+    "mongo": {
+      "again": {
+        "collscans": 555,
+        "count": 1653,
+        "cpuMs": 81,
+        "disk": 0,
+        "docs": 73978700,
+        "failed": 0,
+        "firstAt": 1767570000000,
+        "keysRead": 49991200,
+        "lastAt": 1767830000000,
+        "maxMs": 3099,
+        "minMs": 104,
+        "p50Ms": 1610,
+        "p95Ms": 2944,
+        "p99Ms": 3074,
+        "planningMs": 0,
+        "readKb": 783181,
+        "readMs": 7591,
+        "replanned": 0,
+        "responseBytes": 8324500,
+        "returned": 33060,
+        "slowPlans": 0,
+        "sorts": 1653,
+        "totalMs": 2658850
+      },
+      "fileNames": [
+        "mongod.log"
+      ],
+      "fileSize": 1317070,
+      "hasData": true,
+      "report": {
+        "clientCount": 6,
+        "clients": "6 rows #93b635f99ceb",
+        "collections": "6 rows #1aad0013692b",
+        "connections": "3087 characters #ba0ba6fac756",
+        "daily": "3 rows #4c443129613e",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "drivers": [
+          {
+            "app": "",
+            "connections": 104,
+            "name": "nodejs",
+            "os": "",
+            "platform": "",
+            "version": "6.1.0"
+          }
+        ],
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          70,
+          147,
+          270,
+          828,
+          338,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "events": [],
+        "hourly": "72 rows #2298846e9b3a",
+        "indexes": "12 rows #2c03851a8842",
+        "issues": "329 characters #b3480061cacf",
+        "operations": "300 rows #01328d050ea8",
+        "options": "208 characters #fe6b2653df94",
+        "shapes": "26 rows #63a2cc172d9c",
+        "span": {
+          "from": 1767570000000,
+          "to": 1767830000000
+        },
+        "suggestions": "24 rows #b0637bab2d5b",
+        "summary": "353 characters #b4674353eb2a",
+        "totalLines": 2000,
+        "users": "2 rows #4b820639d229"
+      }
+    },
+    "nginx": {
+      "again": {
+        "bodyBytes": 220987000,
+        "count": 5000,
+        "errorCount": 1693,
+        "requestBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          386,
+          735,
+          1365,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "requestTime": {
+          "avgMs": 549.62,
+          "count": 2502,
+          "maxMs": 999,
+          "minMs": 100,
+          "p50Ms": 539.27,
+          "p90Ms": 907.08,
+          "p95Ms": 963.17,
+          "p99Ms": 982.63,
+          "totalMs": 1375140
+        },
+        "serverErrorCount": 587,
+        "uniqueClients": 250,
+        "upstreamBins": [],
+        "upstreamTime": {
+          "avgMs": null,
+          "count": 0,
+          "maxMs": null,
+          "minMs": null,
+          "p50Ms": null,
+          "p90Ms": null,
+          "p95Ms": null,
+          "p99Ms": null,
+          "totalMs": 0
+        }
+      },
+      "fileNames": [
+        "access.log"
+      ],
+      "fileSize": 1043110,
+      "hasData": true,
+      "report": {
+        "clientCount": 250,
+        "clients": "100 rows #7755414b97d5",
+        "dailyStats": "3 rows #8098e1b4871d",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "diagnostics": {
+          "invalidTimingCount": 0,
+          "matchedLines": 5000,
+          "totalLines": 5000,
+          "unmatchedCount": 0,
+          "unmatchedSample": []
+        },
+        "endpointCount": 36,
+        "endpoints": "36 rows #e04db2172138",
+        "errorGroupCounts": [
+          72,
+          36
+        ],
+        "errors": "108 rows #6e11ca132bcf",
+        "familyCounts": [
+          0,
+          0,
+          2744,
+          563,
+          1106,
+          587
+        ],
+        "fineMinutes": 30,
+        "fineStats": "144 rows #9e523646554d",
+        "hourlyStats": "72 rows #509ff8ea46f5",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "referrerCount": 7,
+        "referrers": "7 rows #de12adfcdf11",
+        "requests": [],
+        "siteCount": 2,
+        "sites": "2 rows #8ab1ee9ba024",
+        "statusCounts": [
+          {
+            "count": 2237,
+            "status": 200
+          },
+          {
+            "count": 507,
+            "status": 201
+          },
+          {
+            "count": 563,
+            "status": 304
+          },
+          {
+            "count": 559,
+            "status": 400
+          },
+          {
+            "count": 547,
+            "status": 404
+          },
+          {
+            "count": 587,
+            "status": 500
+          }
+        ],
+        "summary": "449 characters #342a9df5f0f8",
+        "userAgentCount": 4,
+        "userAgents": "4 rows #8f2635b4f57a"
+      }
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "fileNames": [
+        "api-out.log"
+      ],
+      "fileSize": 961340,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #a1a5552abfaa",
+        "cron": "3 rows #d497b19acbbb",
+        "cronSummary": {
+          "dones": 770,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 770
+        },
+        "dailyStats": "3 rows #252b05df59f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #78f840ae7755",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 2053,
+          "matched": 6215,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 4229
+        },
+        "unmatchedCount": 4229,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "a cancelled zip": {
+    "messages": [
+      "Parsed 6,215 requests, 2,000 MongoDB lines (1,653 slow), and 5,000 Nginx requests",
+      null
+    ],
+    "mongo": {
+      "again": {
+        "collscans": 555,
+        "count": 1653,
+        "cpuMs": 81,
+        "disk": 0,
+        "docs": 73978700,
+        "failed": 0,
+        "firstAt": 1767570000000,
+        "keysRead": 49991200,
+        "lastAt": 1767830000000,
+        "maxMs": 3099,
+        "minMs": 104,
+        "p50Ms": 1610,
+        "p95Ms": 2944,
+        "p99Ms": 3074,
+        "planningMs": 0,
+        "readKb": 783181,
+        "readMs": 7591,
+        "replanned": 0,
+        "responseBytes": 8324500,
+        "returned": 33060,
+        "slowPlans": 0,
+        "sorts": 1653,
+        "totalMs": 2658850
+      },
+      "fileNames": [
+        "mongod.log"
+      ],
+      "fileSize": 1317070,
+      "hasData": true,
+      "report": {
+        "clientCount": 6,
+        "clients": "6 rows #93b635f99ceb",
+        "collections": "6 rows #1aad0013692b",
+        "connections": "3087 characters #ba0ba6fac756",
+        "daily": "3 rows #4c443129613e",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "drivers": [
+          {
+            "app": "",
+            "connections": 104,
+            "name": "nodejs",
+            "os": "",
+            "platform": "",
+            "version": "6.1.0"
+          }
+        ],
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          70,
+          147,
+          270,
+          828,
+          338,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "events": [],
+        "hourly": "72 rows #2298846e9b3a",
+        "indexes": "12 rows #2c03851a8842",
+        "issues": "329 characters #b3480061cacf",
+        "operations": "300 rows #01328d050ea8",
+        "options": "208 characters #fe6b2653df94",
+        "shapes": "26 rows #63a2cc172d9c",
+        "span": {
+          "from": 1767570000000,
+          "to": 1767830000000
+        },
+        "suggestions": "24 rows #b0637bab2d5b",
+        "summary": "353 characters #b4674353eb2a",
+        "totalLines": 2000,
+        "users": "2 rows #4b820639d229"
+      }
+    },
+    "nginx": {
+      "again": {
+        "bodyBytes": 220987000,
+        "count": 5000,
+        "errorCount": 1693,
+        "requestBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          386,
+          735,
+          1365,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "requestTime": {
+          "avgMs": 549.62,
+          "count": 2502,
+          "maxMs": 999,
+          "minMs": 100,
+          "p50Ms": 539.27,
+          "p90Ms": 907.08,
+          "p95Ms": 963.17,
+          "p99Ms": 982.63,
+          "totalMs": 1375140
+        },
+        "serverErrorCount": 587,
+        "uniqueClients": 250,
+        "upstreamBins": [],
+        "upstreamTime": {
+          "avgMs": null,
+          "count": 0,
+          "maxMs": null,
+          "minMs": null,
+          "p50Ms": null,
+          "p90Ms": null,
+          "p95Ms": null,
+          "p99Ms": null,
+          "totalMs": 0
+        }
+      },
+      "fileNames": [
+        "access.log"
+      ],
+      "fileSize": 1043110,
+      "hasData": true,
+      "report": {
+        "clientCount": 250,
+        "clients": "100 rows #7755414b97d5",
+        "dailyStats": "3 rows #8098e1b4871d",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "diagnostics": {
+          "invalidTimingCount": 0,
+          "matchedLines": 5000,
+          "totalLines": 5000,
+          "unmatchedCount": 0,
+          "unmatchedSample": []
+        },
+        "endpointCount": 36,
+        "endpoints": "36 rows #e04db2172138",
+        "errorGroupCounts": [
+          72,
+          36
+        ],
+        "errors": "108 rows #6e11ca132bcf",
+        "familyCounts": [
+          0,
+          0,
+          2744,
+          563,
+          1106,
+          587
+        ],
+        "fineMinutes": 30,
+        "fineStats": "144 rows #9e523646554d",
+        "hourlyStats": "72 rows #509ff8ea46f5",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "referrerCount": 7,
+        "referrers": "7 rows #de12adfcdf11",
+        "requests": [],
+        "siteCount": 2,
+        "sites": "2 rows #8ab1ee9ba024",
+        "statusCounts": [
+          {
+            "count": 2237,
+            "status": 200
+          },
+          {
+            "count": 507,
+            "status": 201
+          },
+          {
+            "count": 563,
+            "status": 304
+          },
+          {
+            "count": 559,
+            "status": 400
+          },
+          {
+            "count": 547,
+            "status": 404
+          },
+          {
+            "count": 587,
+            "status": 500
+          }
+        ],
+        "summary": "449 characters #342a9df5f0f8",
+        "userAgentCount": 4,
+        "userAgents": "4 rows #8f2635b4f57a"
+      }
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "fileNames": [
+        "api-out.log"
+      ],
+      "fileSize": 961340,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #a1a5552abfaa",
+        "cron": "3 rows #d497b19acbbb",
+        "cronSummary": {
+          "dones": 770,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 770
+        },
+        "dailyStats": "3 rows #252b05df59f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #78f840ae7755",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 2053,
+          "matched": 6215,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 4229
+        },
+        "unmatchedCount": 4229,
+        "unmatchedSample": "40 rows #03b542b62926"
+      }
+    }
+  },
+  "an import after a cancelled one": {
+    "messages": [
+      null,
+      "Parsed 6,215 requests, 2,000 MongoDB lines (1,653 slow), and 5,000 Nginx requests"
+    ],
+    "mongo": {
+      "again": {
+        "collscans": 555,
+        "count": 1653,
+        "cpuMs": 81,
+        "disk": 0,
+        "docs": 73978700,
+        "failed": 0,
+        "firstAt": 1767570000000,
+        "keysRead": 49991200,
+        "lastAt": 1767830000000,
+        "maxMs": 3099,
+        "minMs": 104,
+        "p50Ms": 1610,
+        "p95Ms": 2944,
+        "p99Ms": 3074,
+        "planningMs": 0,
+        "readKb": 783181,
+        "readMs": 7591,
+        "replanned": 0,
+        "responseBytes": 8324500,
+        "returned": 33060,
+        "slowPlans": 0,
+        "sorts": 1653,
+        "totalMs": 2658850
+      },
+      "fileNames": [
+        "mongod.log"
+      ],
+      "fileSize": 1317070,
+      "hasData": true,
+      "report": {
+        "clientCount": 6,
+        "clients": "6 rows #93b635f99ceb",
+        "collections": "6 rows #1aad0013692b",
+        "connections": "3087 characters #ba0ba6fac756",
+        "daily": "3 rows #4c443129613e",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "drivers": [
+          {
+            "app": "",
+            "connections": 104,
+            "name": "nodejs",
+            "os": "",
+            "platform": "",
+            "version": "6.1.0"
+          }
+        ],
+        "durationBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          70,
+          147,
+          270,
+          828,
+          338,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "events": [],
+        "hourly": "72 rows #2298846e9b3a",
+        "indexes": "12 rows #2c03851a8842",
+        "issues": "329 characters #b3480061cacf",
+        "operations": "300 rows #01328d050ea8",
+        "options": "208 characters #fe6b2653df94",
+        "shapes": "26 rows #63a2cc172d9c",
+        "span": {
+          "from": 1767570000000,
+          "to": 1767830000000
+        },
+        "suggestions": "24 rows #b0637bab2d5b",
+        "summary": "353 characters #b4674353eb2a",
+        "totalLines": 2000,
+        "users": "2 rows #4b820639d229"
+      }
+    },
+    "nginx": {
+      "again": {
+        "bodyBytes": 220987000,
+        "count": 5000,
+        "errorCount": 1693,
+        "requestBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          386,
+          735,
+          1365,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "requestTime": {
+          "avgMs": 549.62,
+          "count": 2502,
+          "maxMs": 999,
+          "minMs": 100,
+          "p50Ms": 539.27,
+          "p90Ms": 907.08,
+          "p95Ms": 963.17,
+          "p99Ms": 982.63,
+          "totalMs": 1375140
+        },
+        "serverErrorCount": 587,
+        "uniqueClients": 250,
+        "upstreamBins": [],
+        "upstreamTime": {
+          "avgMs": null,
+          "count": 0,
+          "maxMs": null,
+          "minMs": null,
+          "p50Ms": null,
+          "p90Ms": null,
+          "p95Ms": null,
+          "p99Ms": null,
+          "totalMs": 0
+        }
+      },
+      "fileNames": [
+        "access.log"
+      ],
+      "fileSize": 1043110,
+      "hasData": true,
+      "report": {
+        "clientCount": 250,
+        "clients": "100 rows #7755414b97d5",
+        "dailyStats": "3 rows #8098e1b4871d",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "diagnostics": {
+          "invalidTimingCount": 0,
+          "matchedLines": 5000,
+          "totalLines": 5000,
+          "unmatchedCount": 0,
+          "unmatchedSample": []
+        },
+        "endpointCount": 36,
+        "endpoints": "36 rows #e04db2172138",
+        "errorGroupCounts": [
+          72,
+          36
+        ],
+        "errors": "108 rows #6e11ca132bcf",
+        "familyCounts": [
+          0,
+          0,
+          2744,
+          563,
+          1106,
+          587
+        ],
+        "fineMinutes": 30,
+        "fineStats": "144 rows #9e523646554d",
+        "hourlyStats": "72 rows #509ff8ea46f5",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "referrerCount": 7,
+        "referrers": "7 rows #de12adfcdf11",
+        "requests": [],
+        "siteCount": 2,
+        "sites": "2 rows #8ab1ee9ba024",
+        "statusCounts": [
+          {
+            "count": 2237,
+            "status": 200
+          },
+          {
+            "count": 507,
+            "status": 201
+          },
+          {
+            "count": 563,
+            "status": 304
+          },
+          {
+            "count": 559,
+            "status": 400
+          },
+          {
+            "count": 547,
+            "status": 404
+          },
+          {
+            "count": 587,
+            "status": 500
+          }
+        ],
+        "summary": "449 characters #342a9df5f0f8",
+        "userAgentCount": 4,
+        "userAgents": "4 rows #8f2635b4f57a"
+      }
+    },
+    "pm2": {
+      "again": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "fileNames": [
+        "api-out.log"
+      ],
+      "fileSize": 961340,
+      "hasData": true,
+      "report": {
+        "api": "54 rows #a1a5552abfaa",
+        "cron": "3 rows #d497b19acbbb",
+        "cronSummary": {
+          "dones": 770,
+          "fails": 0,
+          "jobs": 3,
+          "slowestRun": 3997,
+          "starts": 770
+        },
+        "dailyStats": "3 rows #252b05df59f5",
+        "dates": [
+          "2026-01-05",
+          "2026-01-06",
+          "2026-01-07"
+        ],
+        "hourlyStats": "24 rows #78f840ae7755",
+        "methods": [
+          "GET",
+          "POST",
+          "PUT"
+        ],
+        "summary": {
+          "avg": 601.048,
+          "errors": 2053,
+          "matched": 6215,
+          "max": 1199.78,
+          "p95Ms": 1130.3,
+          "slow": 0,
+          "unmatched": 4229
+        },
+        "unmatchedCount": 4229,
         "unmatchedSample": "40 rows #03b542b62926"
       }
     }

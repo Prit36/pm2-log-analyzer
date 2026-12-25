@@ -8,7 +8,7 @@ use super::{Context, Groups, Ranks};
 use crate::fingerprint::MongoOp;
 use crate::parse::ActionKind;
 use crate::store::{Activity, Engine, NONE};
-use json_core::Json;
+use json_core::{Json, from_json};
 use simd_core::HashMap;
 use std::cmp::{Ordering, Reverse};
 
@@ -448,16 +448,23 @@ fn write_driver(json: &mut Json, driver: u32) {
     json.key("driver").value(position);
 }
 
-/// Which part of a user's log to show.
-pub struct LogQuery<'a> {
+/// Which part of a user's log to show: `MongoLogQuery` in `src/mongo/types.ts`.
+pub struct LogQuery {
     /// The user; empty for the queries of connections whose login is not in the log.
-    pub name: &'a str,
+    name: String,
     /// `query`, `login`, `denied`, `change` or `all`.
-    pub kind: &'a str,
-    pub oldest_first: bool,
-    pub offset: usize,
-    pub limit: usize,
+    kind: String,
+    oldest_first: bool,
+    offset: usize,
+    limit: usize,
 }
+from_json!(LogQuery {
+    name,
+    kind,
+    oldest_first,
+    offset,
+    limit
+});
 
 /// One entry of a user's log: a single thing they did, or several of the same at once.
 struct Burst {
@@ -485,10 +492,10 @@ enum What {
 }
 
 /// What one user did in time order, as JSON; `null` for a user the log does not have.
-pub fn log(engine: &Engine, filters: &Filters, query: &LogQuery) -> String {
+pub fn user_log(engine: &Engine, filters: &Filters, query: &LogQuery) -> String {
     let context = Context::new(engine);
     let selection = Selection::new(&context, filters);
-    let user = match query.name {
+    let user = match &*query.name {
         "" => NONE,
         name => match engine.users.find(name) {
             Some(user) => user,

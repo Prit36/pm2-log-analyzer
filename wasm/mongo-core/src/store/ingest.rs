@@ -1,8 +1,6 @@
-//! Shard ingest: byte windows, carry handling, and line acceptance.
+//! From bytes to queries, connections and events.
 
-use super::{
-    Activity, Driver, Engine, EventGroup, INGEST_CAP, MAX_EVENT_GROUPS, NONE, Row, ShapeEntry,
-};
+use super::{Activity, Driver, Engine, EventGroup, MAX_EVENT_GROUPS, NONE, Row, ShapeEntry};
 
 use simd_core::{find_byte, hash_bytes};
 
@@ -16,55 +14,21 @@ use crate::parse::{
 const HOUR_MS: i64 = 3_600_000;
 
 impl Engine {
-    pub fn ingest_ptr(&mut self, len: u32) -> u32 {
-        let n = (len as usize).min(INGEST_CAP);
-        if self.ingest.len() < n {
-            self.ingest.resize(n, 0);
+    /// Parses the next bytes of a log, which may end anywhere.
+    pub fn feed(&mut self, bytes: &[u8]) {
+        let (cut, start) = self.cut_line.complete(bytes);
+        if let Some(line) = cut {
+            self.accept_cut_line(&line);
         }
-        self.ingest.as_mut_ptr() as u32
+        let end = self.consume_lines(bytes, start);
+        self.cut_line.keep(&bytes[end..]);
     }
 
-    pub fn feed(&mut self, len: u32, abs_off: u64) -> u32 {
-        let len = (len as usize).min(self.ingest.len());
-        if self.carry.is_empty() {
-            self.feed_direct(len)
-        } else {
-            self.feed_with_carry(len, abs_off)
+    /// Ends a log, whose last line may lack a newline.
+    pub fn end_log(&mut self) {
+        if let Some(line) = self.cut_line.end() {
+            self.accept_cut_line(&line);
         }
-    }
-
-    fn feed_direct(&mut self, len: usize) -> u32 {
-        let before = self.rows.len();
-        let ingest = std::mem::take(&mut self.ingest);
-        let view = &ingest[..len];
-        let cursor = self.consume_lines(view, 0);
-        if cursor < view.len() {
-            self.carry.extend_from_slice(&view[cursor..]);
-        }
-        self.ingest = ingest;
-        (self.rows.len() - before) as u32
-    }
-
-    fn feed_with_carry(&mut self, len: usize, _abs_off: u64) -> u32 {
-        let before = self.rows.len();
-        let ingest = std::mem::take(&mut self.ingest);
-        let view = &ingest[..len];
-        self.consume_lines_with_carry(view);
-        self.ingest = ingest;
-        (self.rows.len() - before) as u32
-    }
-
-    pub fn feed_slice(&mut self, slice: &[u8]) -> u32 {
-        let before = self.rows.len();
-        if self.carry.is_empty() {
-            let cursor = self.consume_lines(slice, 0);
-            if cursor < slice.len() {
-                self.carry.extend_from_slice(&slice[cursor..]);
-            }
-        } else {
-            self.consume_lines_with_carry(slice);
-        }
-        (self.rows.len() - before) as u32
     }
 
     /// Parse complete lines from `from` on; returns the index of the trailing
@@ -85,30 +49,9 @@ impl Engine {
             .end_window(window, &self.rows, &self.shapes, &self.namespaces);
     }
 
-    /// Finish the carry's partial line, then parse the rest of the view.
-    fn consume_lines_with_carry(&mut self, view: &[u8]) {
-        let Some(pos) = find_byte(view, b'\n') else {
-            self.carry.extend_from_slice(view);
-            return;
-        };
-        self.carry.extend_from_slice(&view[..pos]);
-        self.accept_carry();
-        let cursor = self.consume_lines(view, pos + 1);
-        if cursor < view.len() {
-            self.carry.extend_from_slice(&view[cursor..]);
-        }
-    }
-
-    fn accept_carry(&mut self) {
-        let carry = std::mem::take(&mut self.carry);
-        self.accept_line(&carry, 0, carry.len());
-        self.end_window(&carry);
-    }
-
-    pub fn end_shard(&mut self) {
-        if !self.carry.is_empty() {
-            self.accept_carry();
-        }
+    fn accept_cut_line(&mut self, line: &[u8]) {
+        self.accept_line(line, 0, line.len());
+        self.end_window(line);
     }
 
     fn accept_line(&mut self, window: &[u8], start: usize, end: usize) {

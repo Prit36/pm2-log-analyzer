@@ -113,7 +113,8 @@ impl Wire for Engine {
 }
 
 impl Engine {
-    pub fn encode_shard(&mut self) -> Vec<u8> {
+    /// The engine in the format of `wire_core`.
+    pub fn encode(&mut self) -> Vec<u8> {
         self.samples.prune(&self.rows, &self.shapes);
         let lines: usize = self.samples.lines.values().map(|line| line.len() + 8).sum();
         // Wasm memory never shrinks, so the buffer should not have to grow.

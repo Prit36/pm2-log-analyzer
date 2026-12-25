@@ -1,11 +1,11 @@
 import { createMemo, createRoot, createSignal, For, Show } from "solid-js";
 import { Dynamic, type JSX } from "@solidjs/web";
 import { ArrowDown, ArrowUpDown } from "./icons";
-import type { AppMode } from "../../store/appModeStore";
+import type { LogKind } from "../../logs/kind";
 import { ariaBool } from "../../utils/aria";
 import { cn } from "../../utils/cn";
 import { EmptyNote } from "./primitives";
-import { MODE_THEME, rowPx } from "./theme";
+import { KIND_THEME, rowPx } from "./theme";
 import { VirtualList, type VirtualListApi } from "./VirtualList";
 
 export type Column<T> = {
@@ -79,14 +79,14 @@ const SELECTED = {
     "bg-emerald-50 shadow-[inset_3px_0_0_var(--color-emerald-600)] dark:bg-emerald-950/40 dark:shadow-[inset_3px_0_0_var(--color-emerald-400)]",
   nginx:
     "bg-violet-50 shadow-[inset_3px_0_0_var(--color-violet-600)] dark:bg-violet-950/40 dark:shadow-[inset_3px_0_0_var(--color-violet-400)]",
-} satisfies Record<AppMode, string>;
+} satisfies Record<LogKind, string>;
 
 /**
  * A virtualized table with sortable headers. Rows open with a click or Enter, and the arrow
  * keys move between them.
  */
 export function DataTable<T>(props: {
-  mode: AppMode;
+  kind: LogKind;
   label: string;
   rows: readonly T[];
   columns: Column<T>[];
@@ -149,7 +149,7 @@ export function DataTable<T>(props: {
                 <HeaderCell
                   column={column}
                   sort={props.sort}
-                  accent={MODE_THEME[props.mode].text}
+                  accent={KIND_THEME[props.kind].text}
                 />
               )}
             </For>
@@ -179,7 +179,7 @@ export function DataTable<T>(props: {
                     "grid h-full items-center gap-x-4 border-b border-slate-100 px-4 text-[13px] transition-[background-color] text-slate-700 tabular-nums focus-visible:outline-offset-[-2px] dark:border-slate-800/70 dark:text-slate-300",
                     props.onSelect && "cursor-pointer",
                     selected()
-                      ? SELECTED[props.mode]
+                      ? SELECTED[props.kind]
                       : "hover:bg-slate-50 dark:hover:bg-slate-800/40",
                   )}
                 >
@@ -252,7 +252,7 @@ function HeaderCell<T>(props: {
 }
 
 /** A value above a bar of its share, for the column a table is ranked by. */
-export function BarCell(props: { value: string; detail?: string; share: number; mode: AppMode }) {
+export function BarCell(props: { value: string; detail?: string; share: number; kind: LogKind }) {
   return (
     <span class="flex flex-col gap-1.5">
       <span class="flex items-baseline justify-between gap-2">
@@ -263,7 +263,7 @@ export function BarCell(props: { value: string; detail?: string; share: number; 
       </span>
       <span class="block h-1 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
         <span
-          class={cn("block h-full rounded-full", MODE_THEME[props.mode].bar)}
+          class={cn("block h-full rounded-full", KIND_THEME[props.kind].bar)}
           style={{
             width: props.share > 0 ? `${Math.max(1, Math.min(100, props.share * 100))}%` : "0",
           }}

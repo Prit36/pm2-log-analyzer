@@ -1,9 +1,11 @@
 /** What the contract tests import and look at, the same in the browser and on the desktop. */
 
+const LARGE = ["large/api-out.log", "large/mongod.log", "large/access.log"];
+
 /**
  * Each import is a list of steps, and each step the files dropped together. `append` adds them
  * to what is loaded; the other steps replace it. `beforeWarmUp` steps start before the parsers got
- * ready. `paste` puts the text of a file into
+ * ready, and `cancel` ones end as soon as their progress shows. `paste` puts the text of a file into
  * the box of a dashboard, and `clear` empties one.
  */
 export const IMPORTS = {
@@ -14,7 +16,7 @@ export const IMPORTS = {
   "all kinds at once": [{ files: ["api-out.log", "mongod.log", "access.log", "api-error.log"] }],
   "names that say nothing": [{ files: ["one.txt", "two.txt", "three.txt"] }],
   "log before the warm-up": [{ files: ["api-out.log"], beforeWarmUp: true }],
-  "large logs": [{ files: ["large/api-out.log", "large/mongod.log", "large/access.log"] }],
+  "large logs": [{ files: LARGE }],
   "gzip log": [{ files: ["api-out.log.1.gz"] }],
   "zip of all kinds": [{ files: ["logs.zip"] }],
   "zip in a zip": [{ files: ["nested.zip"] }],
@@ -57,6 +59,10 @@ export const IMPORTS = {
     { files: ["logs-2.zip"], append: true },
   ],
   "a second import replaces the first": [{ files: ["logs.zip"] }, { files: ["api-2-out.log"] }],
+  "a cancelled import": [{ files: ["logs.zip"] }, { files: LARGE, cancel: true }],
+  "a cancelled append": [{ files: ["logs.zip"] }, { files: LARGE, append: true, cancel: true }],
+  "a cancelled zip": [{ files: ["logs.zip"] }, { files: ["large.zip"], cancel: true }],
+  "an import after a cancelled one": [{ files: LARGE, cancel: true }, { files: ["logs.zip"] }],
 };
 
 /** Filters that differ from the defaults; each is looked at after the import of `VIEWED`. */

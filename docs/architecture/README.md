@@ -17,11 +17,37 @@ One analyzer for PM2, MongoDB and Nginx logs, with one user interface and two en
 | Reads files | `File` streams, or whole in workers | `desktop/src` reads or maps them |
 | Unpacks | `wasm/{zip,rar}-core` in workers | `archive-core`, `inflate-core` and `unrar-rs`, which those two wrap |
 | Parses | `wasm/{pm2,mongo,nginx}-core` in workers | the same crates natively, in threads |
-| Merges | the PM2 parts in TypeScript, the others in Rust | all in Rust |
-| Sends reports | `postMessage` | JSON over a loopback HTTP server |
+| Reports | the same crates, from the answers of all workers | the same crates, from all threads |
+| Sends reports | `postMessage` | the same bytes over a loopback HTTP server |
 
 Nothing leaves the computer, except the addresses that the Nginx dashboard looks up when the user
 opens its Clients view. There is no server, account or permission model.
+
+## The page
+
+An import goes down this path, and the report comes back up:
+
+```text
+components   what the user sees and clicks
+session      importFiles, cancelImport, applyFilters: what the user can do
+engine       LogEngine, the contract of both engines
+  browser      FileImport: finds the logs, decodes and parses them in workers
+  desktop      calls desktop/src/commands.rs
+store        what the page shows; components read it
+```
+
+[ADR 6](decisions/0006-layers.md) has all folders of `src` and what each may import.
+`pnpm check:architecture` holds the code to it.
+
+| To change | Start at |
+|---|---|
+| What a line means | `parse.rs` of the kind's core |
+| A number in a report | `report.rs` in `pm2-core`, `reagg.rs` in `mongo-core`, `aggregate.rs` in `nginx-core`; then `types.ts` in `src/{pm2,mongo,nginx}` |
+| A view of a dashboard | `views.ts` in `src/components/{mongo,nginx}` |
+| What a kind of log is called, or its place in the app | `dashboard.ts` in `src/components/{pm2,mongo,nginx}` |
+| Which file is which kind of log | `src/logs/kind.ts` and `desktop/src/kind.rs`, with `tests/unit/logKinds.json` |
+| An archive format | `wasm/archive-core`, then `src/logs/archives.ts` and `desktop/src/archive.rs` |
+| What the engines can do | `src/engine/engine.ts`, then both engines |
 
 ## Crates
 
@@ -45,19 +71,23 @@ There are no crates from outside, except the vendored `unrar-rs`.
 | State | Owner | Kept in |
 |---|---|---|
 | Lines of the loaded logs | the parser workers, or `AppState` on the desktop | memory |
-| Report, progress and view of a dashboard | `src/store/{analysis,mongo,nginx}Store.ts` | memory |
+| Which files are loaded, to tell copies apart | `BrowserEngine`, or `AppState` on the desktop | memory |
+| Report, files, view and drawer of a dashboard | `src/store/{pm2,mongo,nginx}Store.ts` | memory |
 | Filters of a dashboard | the same stores | `localStorage`: `{pm2,mongo,nginx}-analyzer-filters` |
-| Theme | `analysisStore` | `pm2-analyzer-filters`, which `index.html` reads before the app starts |
-| Shown dashboard, paste box | `appModeStore` | `app-analyzer-mode` |
-| Preferences | `preferencesStore` | `log-analyzer-preferences` |
+| Open dashboard, progress, message, paste box | `src/store/appStore.ts` | `app-analyzer-mode` has the dashboard |
+| Theme, and how numbers and dates look | `src/preferences/preferences.ts` | `log-analyzer-preferences` |
 | Locations of addresses | `src/nginx/ipLookup.ts` | memory |
+
+[ADR 7](decisions/0007-state-and-stale-answers.md) says who may change them.
 
 ## Contracts that must not change by accident
 
 - The reports of both targets: `pnpm test:contract` compares them with recorded ones, and with
   each other.
-- The `localStorage` keys above, with the shape `{ state, version: 0 }`.
+- The `localStorage` keys above, with the shape `{ state, version: 0 }`. `pm2-analyzer-filters` can
+  still hold the theme of an older version.
 - The desktop's page origin `http://tauri.localhost` and profile `com.pm2loganalyzer.desktop`: a
   change would lose the settings of everyone who updates.
-- The benchmark hooks: `__PM2_BENCH__`, `__MONGO_BENCH__`, `__NGINX_BENCH__`, `__ZIP_BENCH__`,
-  `__nativeUpload`, `pm2-native-bench` and the `[native] ui ready` line.
+
+`scripts/bench` reads `window.__BENCH__` and calls `window.__nativeUpload`, both in
+`src/session/bench.ts`. No one else does, so they can change together.

@@ -1,5 +1,4 @@
-import { formatNum } from "../utils/format";
-
+import { formatNum } from "../preferences/numbers";
 /** Command fields that only matter to the driver. */
 const PLUMBING = new Set(["lsid", "$clusterTime", "$db", "$readPreference", "txnNumber"]);
 const LINE_WIDTH = 64;
@@ -57,7 +56,7 @@ function print(value: unknown, indent: number, prefix: number, limit: number): s
   return `${open}\n${parts.map((part) => pad + part).join(",\n")}\n${" ".repeat(indent)}${close}`;
 }
 
-export type LoggedCommand = {
+type LoggedCommand = {
   command: string;
   /** With long lists of values cut short. */
   short: string;

@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use crate::aggregate::SAMPLES;
 use crate::time::{SLOT_MINUTES, SLOTS_PER_DAY, date_key};
 use crate::{Engine, Row, Stamp, Timing};
 use simd_core::{find_any, find_byte, graphic_end, rfind_byte};
@@ -450,9 +451,7 @@ fn compact_key(ms: f32) -> i16 {
     if ms == 0.0 {
         return i16::MIN + 1;
     }
-    request_core::latency_key(ms).map_or(i16::MIN, |key| {
-        key.clamp(i16::MIN as i32 + 2, i16::MAX as i32) as i16
-    })
+    request_core::latency_key(ms).unwrap_or(i16::MIN)
 }
 
 impl Engine {
@@ -464,7 +463,7 @@ impl Engine {
         self.diagnostics.total_lines += 1;
         let Some(parsed) = parse(line) else {
             self.diagnostics.unmatched_count += 1;
-            if self.diagnostics.unmatched_sample.len() < 40 {
+            if self.diagnostics.unmatched_sample.len() < SAMPLES {
                 let sample = String::from_utf8_lossy(&line[..line.len().min(500)]).into_owned();
                 self.diagnostics.unmatched_sample.push(sample);
             }
