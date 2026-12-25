@@ -190,7 +190,6 @@ let shardPool: Worker[] = [];
 let wasmModule: WebAssembly.Module | null = null;
 /** This thread's own instance, which merges the shard partials. */
 let pm2: Pm2Core;
-let shardsReady = false;
 /** Whether an import used the whole pool, whose workers keep the Wasm memory it grew. */
 let poolGrown = false;
 /** Settles once the latest pool start has. */
@@ -287,27 +286,29 @@ async function startShardPool(n: number): Promise<PoolStart> {
     wasmCompileMs = performance.now() - t0;
   }
   // A small log runs on part of an unused pool; after a large import, a new worker frees memory.
-  if (shardsReady && (shardPool.length === n || (shardPool.length > n && !poolGrown))) {
-    return { wasmCompileMs, shardPoolInitMs: 0 };
+  if (shardPool.length > n && poolGrown) {
+    for (const w of shardPool) w.terminate();
+    shardPool = [];
+    poolGrown = false;
   }
+  if (shardPool.length >= n) return { wasmCompileMs, shardPoolInitMs: 0 };
 
+  // The workers there are stay, because one of them may be parsing a small log.
   const t1 = performance.now();
-  for (const w of shardPool) w.terminate();
-  shardPool = [];
-  shardsReady = false;
-  poolGrown = false;
-
-  const workers: Worker[] = [];
-  for (let i = 0; i < n; i++) workers.push(new ShardWorkerCtor());
-  await Promise.all(
-    workers.map(async (w) => {
-      const ready = waitReady(w);
-      w.postMessage({ type: "INIT", module: wasmModule! } satisfies ShardRequest);
-      await ready;
-    }),
-  );
-  shardPool = workers;
-  shardsReady = true;
+  const added = Array.from({ length: n - shardPool.length }, () => new ShardWorkerCtor());
+  try {
+    await Promise.all(
+      added.map(async (w) => {
+        const ready = waitReady(w);
+        w.postMessage({ type: "INIT", module: wasmModule! } satisfies ShardRequest);
+        await ready;
+      }),
+    );
+  } catch (error) {
+    for (const w of added) w.terminate();
+    throw error;
+  }
+  shardPool.push(...added);
   shardPoolInitMs = performance.now() - t1;
   return { wasmCompileMs, shardPoolInitMs };
 }
