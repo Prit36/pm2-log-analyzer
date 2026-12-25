@@ -3,6 +3,14 @@
 Newest first. Every entry is one or more commits, checked with what is now
 `pnpm check`, and names what was found on the way.
 
+## 15. Recovering from a parser failure
+
+- A worker crash now drops that parser's loaded contents and clears its dashboard immediately.
+  Pending filter answers are invalidated. Other dashboards stay loaded.
+- The browser contract suite simulates a failure, appends a new file, restores the original and
+  checks the counts. It also loads old settings and checks them again after a reload.
+- TypeScript and 49 browser scenarios passed.
+
 ## 14. Stable endpoint order
 
 - Used the same partition and sort key on both targets for PM2 report rows. Lookup tables keep

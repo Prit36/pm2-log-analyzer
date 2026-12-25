@@ -2,11 +2,6 @@
 
 Ordered by value. Finished ones are in [progress.md](progress.md).
 
-## Known faults
-
-- [ ] Browser: after a parser worker crashed, its dashboard still names the logs that were lost,
-      also next to logs that are added later. No such crash is known: workers catch what they call.
-
 ## Two places for one thing
 
 The first three are in TypeScript for the browser and in Rust for the desktop. The contract tests

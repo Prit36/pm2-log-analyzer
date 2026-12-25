@@ -84,6 +84,8 @@ export function notify(event: unknown): void {
 export class WorkerThread<T, Event = never> {
   readonly call: Remote<T>;
   onEvent: (event: Event) => void = () => {};
+  /** Called once if this thread crashes. Ending it deliberately is silent. */
+  onFailure?: () => void;
   readonly #worker: Worker;
   readonly #waiting = new Map<number, PromiseWithResolvers<unknown>>();
   #lastId = 0;
@@ -103,7 +105,13 @@ export class WorkerThread<T, Event = never> {
       if ("error" in data) call?.reject(new Error(data.error));
       else call?.resolve(data.value);
     };
-    worker.onerror = (event) => this.#fail(event.message || "A worker could not be started");
+    const crash = (message: string) => {
+      if (this.#failure) return;
+      this.#fail(message);
+      this.onFailure?.();
+    };
+    worker.onerror = (event) => crash(event.message || "A worker could not be started");
+    worker.onmessageerror = () => crash("A worker reply could not be read");
     this.call = remote((name, args) => {
       if (this.#failure) return Promise.reject(this.#failure);
       const id = ++this.#lastId;

@@ -38,6 +38,8 @@ export type ImportOptions = {
   /** What a file is taken for that no rule knows. The desktop app takes it for a PM2 log. */
   unknownKind: LogKind;
   onProgress: (percent: number) => void;
+  /** The engine lost logs it had already reported, including any earlier appends. */
+  onLogsLost: (kind: LogKind) => void;
   /**
    * The logs of a kind are loaded. This can come after `cancel`, if they were by then, but not
    * after the logs of a newer import. `files` are those of this import; pasted text has none.

@@ -58,6 +58,7 @@ async function run(
       append,
       filters,
       unknownKind: appStore.getState().mode,
+      onLogsLost: logsLost,
       onProgress: (percent) => {
         if (number === lastImport) setImportPercent(percent);
       },
@@ -78,6 +79,11 @@ async function run(
     recordImport({}, 0);
     showToast(errorMessage(error));
   }
+}
+
+function logsLost(kind: LogKind) {
+  forgetLogs(kind);
+  showToast("The parser stopped. Reload the affected logs to continue.");
 }
 
 function finish(loaded: LoadedLogs, { unread, alreadyIn, wallMs }: ImportSummary) {

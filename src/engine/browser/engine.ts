@@ -119,11 +119,16 @@ export class BrowserEngine implements LogEngine {
     const loaded = LOG_KINDS.flatMap((kind) =>
       contentsOf(kind).map((content): [LogKind, LogContent] => [kind, content]),
     );
-    const { append } = options;
+    const { append, onLogsLost } = options;
     const clears = { ...this.#clears };
     const onLoaded = (kind: LogKind, contents: LogContent[]) => {
       if (clears[kind] !== this.#clears[kind]) return;
-      this.#loaded.set(parserOf(kind), append ? [...contentsOf(kind), ...contents] : contents);
+      const parser = parserOf(kind);
+      this.#loaded.set(parser, append ? [...contentsOf(kind), ...contents] : contents);
+      parser.onFailure = () => {
+        // A clear may already have forgotten this parser's logs.
+        if (this.#loaded.delete(parser)) onLogsLost(kind);
+      };
     };
     return (this.#running = new FileImport(options, append ? loaded : [], replaced, onLoaded));
   }

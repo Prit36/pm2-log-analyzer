@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "vite";
 import { launch } from "../../scripts/bench/browser.mjs";
 import { connectDesktop, DESKTOP_URL } from "./desktop.mjs";
+import { checkRecovery } from "./recovery.mjs";
 import { finish, options } from "./golden.mjs";
 import { IMPORTS, VIEWED, VIEWS } from "./scenarios.mjs";
 import { unzipEntries } from "./unzip.mjs";
@@ -71,6 +72,7 @@ async function run(step) {
 
 const reports = {};
 try {
+  if (!desktop && files.length === 0) await checkRecovery(page, open, run, drive);
   for (const [name, parts] of Object.entries(steps(IMPORTS))) {
     console.error(name);
     // Idle work is what warms the parsers up; `loadBeforeWarmUp` does that later.
