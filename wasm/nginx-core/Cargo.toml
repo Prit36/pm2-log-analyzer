@@ -13,3 +13,6 @@ js-core = { path = "../js-core" }
 json-core = { path = "../json-core" }
 pm2-core = { path = "../pm2-core", default-features = false }
 simd-core = { path = "../simd-core" }
+
+[lints]
+workspace = true

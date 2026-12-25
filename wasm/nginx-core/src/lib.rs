@@ -8,7 +8,6 @@ mod time;
 mod wire;
 
 pub use aggregate::{Filters, Partial, Report, merge_partials};
-pub use parse::is_access_line;
 
 use simd_core::{HashMap, find_byte, hash_bytes, index_bytes, same_bytes};
 use std::borrow::Cow;

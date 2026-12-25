@@ -3,6 +3,17 @@
 Newest first. Every entry is one or more commits, checked with `pnpm lint`, `pnpm build`, the crate
 tests and `pnpm test:contract`, and names what was found on the way.
 
+## 4. One desktop import
+
+- [ADR 4](decisions/0004-one-desktop-import.md): one way to import instead of three, and one module
+  for each kind of log. `desktop/src` has 2,000 lines less.
+- Contract tests of damaged and ignored files on both targets.
+- Found and fixed: one damaged access log made the import of all other logs in a ZIP file fail.
+- Found and fixed: a cancel at the very end of an Nginx import could leave logs loaded that the page
+  did not know of.
+- An append to PM2 logs puts the report together once instead of twice.
+- `pnpm lint` runs Clippy and denies its warnings.
+
 ## 3. One set of rules for the kind of a log
 
 - [ADR 3](decisions/0003-log-kinds.md): two implementations with shared cases instead of four.

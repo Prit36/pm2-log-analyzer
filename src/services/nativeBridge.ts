@@ -3,7 +3,12 @@ import { invoke, listenProgress, onPathsDropped } from "./desktop";
 import { isDesktop } from "../utils/platform";
 import { formatNum, unreadMessage } from "../utils/format";
 import { LATENCY_BIN_COUNT } from "../utils/latencyBins";
-import type { AggregatedResult, EndpointDetail, EndpointTimeline } from "../parser/types";
+import type {
+  AggregatedResult,
+  EndpointDetail,
+  EndpointTimeline,
+  ParseOptions,
+} from "../parser/types";
 import { analysisStore, workerParseOptions } from "../store/analysisStore";
 import { mongoStore } from "../store/mongoStore";
 import { appModeStore } from "../store/appModeStore";
@@ -11,6 +16,7 @@ import {
   mongoResult as finishMongoReport,
   type MongoDetail,
   type MongoDetailKind,
+  type MongoFilters,
   type MongoAggregationResult,
   type MongoLogLine,
   type MongoLogQuery,
@@ -18,7 +24,8 @@ import {
   type MongoUserLog,
 } from "../mongo/types";
 import { nginxStore } from "../store/nginxStore";
-import type { NginxQuery, NginxResult } from "../nginx/types";
+import type { NginxFilters, NginxQuery, NginxResult } from "../nginx/types";
+import type { LogKind } from "../logs/kind";
 
 /**
  * Large results travel through the Rust loopback payload server instead of the
@@ -26,53 +33,27 @@ import type { NginxQuery, NginxResult } from "../nginx/types";
  */
 type NativePayload = {
   url: string;
-  bytes: number;
 };
 
-type Pm2NativeResult = {
-  payload?: NativePayload;
-  hit_count: number;
-  unmatched_count: number;
-  methods_mask: number;
-  shard_count: number;
-  parse_wall_ms: number;
+/** `Request` in `desktop/src/import.rs`. */
+type ImportRequest = {
+  paths: string[];
+  /** Keep what is loaded. */
+  append: boolean;
+  pm2: ParseOptions;
+  mongo: MongoFilters;
+  nginx: NginxFilters;
 };
 
-type Pm2ReaggNativeResult = {
-  payload?: NativePayload;
-  reagg_wall_ms: number;
-};
-
-type MongoNativeResult = {
-  payload?: NativePayload;
-  parse_wall_ms: number;
-  slow_query_count: number;
-  total_lines: number;
-};
-
-type NginxNativeResult = {
-  payload?: NativePayload;
-  parse_wall_ms: number;
-  hit_count: number;
-  shard_count: number;
-};
-
-type NativeFileInfo = {
-  name: string;
-  path: string;
-  size: number;
-  category: "pm2" | "mongo" | "nginx" | "skip" | "unknown";
-};
-
-type NativeIngestResult = {
-  pm2: Pm2NativeResult | null;
-  mongo: MongoNativeResult | null;
-  nginx: NginxNativeResult | null;
-  files: NativeFileInfo[];
-  /** Names of the files that could not be read, or only in part. */
+/** `Report` in `desktop/src/import.rs`. */
+type ImportReport = {
+  pm2: NativePayload | null;
+  mongo: NativePayload | null;
+  nginx: NativePayload | null;
+  files: { name: string; size: number; kind: LogKind }[];
+  /** Names of the files that could not be read. */
   unread: string[];
-  total_bytes: number;
-  parse_wall_ms: number;
+  wallMs: number;
 };
 
 /**
@@ -94,8 +75,10 @@ function restoreApiKeys(result: AggregatedResult): AggregatedResult {
   return result;
 }
 
-/** Fetch and parse one loopback payload; `null` when the result carried none. */
-async function readPayload<T>(ref: NativePayload | null | undefined): Promise<T | null> {
+/** Fetch and parse one loopback payload. */
+async function readPayload<T>(ref: NativePayload): Promise<T>;
+async function readPayload<T>(ref: NativePayload | null): Promise<T | null>;
+async function readPayload<T>(ref: NativePayload | null): Promise<T | null> {
   if (!ref) return null;
   const response = await fetch(ref.url);
   if (!response.ok) throw new Error(`payload fetch failed: HTTP ${response.status}`);
@@ -172,15 +155,15 @@ export async function parseNginxTextNative(text: string): Promise<void> {
   setNginxProgress({ stage: "parsing", processed: 0, total: 100, percent: 0 });
   const unlisten = listenProgress((progress) => {
     if (seq !== nginxRequestSeq) return;
-    setNginxProgress({ ...progress, stage: "parsing" });
+    setNginxProgress({ stage: "parsing", ...progress });
   });
   try {
-    const response = await invoke<NginxNativeResult>("ingest_nginx_text", {
+    const report = await invoke<ImportReport>("ingest_nginx_text", {
       text,
       options: nginxStore.getState().filters,
     });
     if (seq !== nginxRequestSeq) return;
-    const result = await readPayload<NginxResult>(response.payload);
+    const result = await readPayload<NginxResult>(report.nginx);
     if (seq !== nginxRequestSeq) return;
     nativeNginxActive = true;
     setNginxResult(result);
@@ -196,7 +179,7 @@ export async function parseNginxTextNative(text: string): Promise<void> {
       source: "native-paste",
       fileName: "Pasted Nginx logs",
       fileBytes: new TextEncoder().encode(text).byteLength,
-      parseWallMs: response.parse_wall_ms,
+      parseWallMs: report.wallMs,
       requestCount: result?.summary.count ?? 0,
       endpointCount: result?.endpointCount ?? 0,
       reaggTimes: [],
@@ -217,13 +200,13 @@ export async function parseNginxTextNative(text: string): Promise<void> {
 export async function reaggregateNginxNative(): Promise<void> {
   const seq = ++nginxRequestSeq;
   try {
-    const result = await invoke<Pm2ReaggNativeResult>("reaggregate_nginx", {
+    const ref = await invoke<NativePayload>("reaggregate_nginx", {
       options: nginxStore.getState().filters,
     });
     if (seq !== nginxRequestSeq) return;
-    const payload = await readPayload<NginxResult>(result.payload);
+    const result = await readPayload<NginxResult>(ref);
     if (seq !== nginxRequestSeq) return;
-    setNginxResult(payload);
+    setNginxResult(result);
   } catch (err) {
     if (seq !== nginxRequestSeq) return;
     setNginxError(err instanceof Error ? err.message : String(err));
@@ -233,9 +216,9 @@ export async function reaggregateNginxNative(): Promise<void> {
 
 export async function queryNginxNative(options: NginxQuery): Promise<NginxResult | null> {
   const seq = nginxRequestSeq;
-  const result = await invoke<Pm2ReaggNativeResult>("reaggregate_nginx", { options });
-  const payload = await readPayload<NginxResult>(result.payload);
-  return seq === nginxRequestSeq ? payload : null;
+  const ref = await invoke<NativePayload>("reaggregate_nginx", { options });
+  const result = await readPayload<NginxResult>(ref);
+  return seq === nginxRequestSeq ? result : null;
 }
 
 export async function clearNginxNative(): Promise<void> {
@@ -277,10 +260,10 @@ export async function reaggregatePm2Native(): Promise<void> {
   const seq = ++pm2RequestSeq;
 
   try {
-    const res = await invoke<Pm2ReaggNativeResult>("reaggregate_pm2", { options });
-    const payload = await readPayload<AggregatedResult>(res.payload);
+    const ref = await invoke<NativePayload>("reaggregate_pm2", { options });
+    const result = await readPayload<AggregatedResult>(ref);
     if (seq !== pm2RequestSeq) return;
-    setResult(payload ? restoreApiKeys(payload) : null);
+    setResult(restoreApiKeys(result));
   } catch (err) {
     if (seq !== pm2RequestSeq) return;
     const message = err instanceof Error ? err.message : String(err);
@@ -298,10 +281,8 @@ export function endpointTimelineNative(method: string, path: string): Promise<En
 /** Everything the native shard engines store about one endpoint. */
 export async function endpointDetailNative(method: string, path: string): Promise<EndpointDetail> {
   const options = workerParseOptions(analysisStore.getState().filters);
-  const ref = await invoke<NativePayload | null>("pm2_endpoint_detail", { options, method, path });
-  const detail = await readPayload<EndpointDetail>(ref);
-  if (!detail) throw new Error("Endpoint detail unavailable");
-  return detail;
+  const ref = await invoke<NativePayload>("pm2_endpoint_detail", { options, method, path });
+  return readPayload<EndpointDetail>(ref);
 }
 
 /** The bench fields read from a MongoDB result. */
@@ -315,23 +296,14 @@ export function mongoBenchCounts(result: MongoAggregationResult | null) {
   };
 }
 
-interface MongoReaggNativeResult {
-  payload?: NativePayload;
-  reagg_wall_ms?: number;
-}
-
 export async function reaggregateMongoNative(): Promise<void> {
   const { setResult, setError, filters } = mongoStore.getState();
   const seq = ++mongoRequestSeq;
 
   try {
-    const res = await invoke<MongoReaggNativeResult>("reaggregate_mongo", {
-      options: filters,
-    });
+    const ref = await invoke<NativePayload>("reaggregate_mongo", { options: filters });
     if (seq !== mongoRequestSeq) return;
-
-    const report = await readPayload<MongoReport>(res.payload);
-    setResult(report && finishMongoReport(report));
+    setResult(finishMongoReport(await readPayload<MongoReport>(ref)));
   } catch (err) {
     if (seq !== mongoRequestSeq) return;
     const message = err instanceof Error ? err.message : String(err);
@@ -377,7 +349,6 @@ export async function handleNativePathsUpload(
   const pm2Options = workerParseOptions(
     uploadMode === "append" ? filters : { ...filters, dateFilter: "all" },
   );
-  const mongoOptions = mongoStore.getState().filters;
 
   const {
     setParsing: setPm2Parsing,
@@ -416,39 +387,27 @@ export async function handleNativePathsUpload(
   setNginxProgress({ stage: "reading", processed: 0, total: 100, percent: 0 });
 
   const unlisten = listenProgress((progress) => {
-    const stage: "complete" | "reading" | "parsing" =
-      progress.stage === "complete"
-        ? "complete"
-        : progress.stage === "reading"
-          ? "reading"
-          : "parsing";
-    const payload = {
-      stage,
-      processed: progress.processed,
-      total: progress.total,
-      percent: progress.percent,
-    };
-    setPm2Progress(payload);
-    setMongoProgress(payload);
-    if (nginxSeq === nginxRequestSeq) setNginxProgress(payload);
+    const parsing = { stage: "parsing", ...progress } as const;
+    setPm2Progress(parsing);
+    setMongoProgress(parsing);
+    if (nginxSeq === nginxRequestSeq) setNginxProgress(parsing);
   });
   try {
     const t0 = performance.now();
-    const res = await invoke<NativeIngestResult>("ingest_native_files", {
+    const request: ImportRequest = {
       paths,
-      pm2Options,
-      mongoOptions,
-      nginxOptions: nginxStore.getState().filters,
-      uploadMode,
-    });
+      append: uploadMode === "append",
+      pm2: pm2Options,
+      mongo: mongoStore.getState().filters,
+      nginx: nginxStore.getState().filters,
+    };
+    const res = await invoke<ImportReport>("import_files", { request });
     const invokeMs = performance.now() - t0;
 
     const t1 = performance.now();
     let pm2Matched = 0;
-    let pm2WallMs = 0;
     let mongoTotalLines = 0;
     let mongoSlowQueries = 0;
-    let mongoWallMs = 0;
 
     const pm2Files: File[] = [];
     const mongoFiles: File[] = [];
@@ -457,24 +416,24 @@ export async function handleNativePathsUpload(
     for (const f of res.files) {
       const fileObj = new File([], f.name);
       Object.defineProperty(fileObj, "size", { value: f.size, writable: false });
-      if (f.category === "mongo") {
+      if (f.kind === "mongo") {
         mongoFiles.push(fileObj);
-      } else if (f.category === "nginx") {
+      } else if (f.kind === "nginx") {
         nginxFiles.push(fileObj);
-      } else if (f.category === "pm2") {
+      } else {
         pm2Files.push(fileObj);
       }
     }
 
     // Both payloads travel over the loopback server, so fetch them together.
     const [pm2Result, mongoReport, nginxResult] = await Promise.all([
-      readPayload<AggregatedResult>(res.pm2?.payload),
-      readPayload<MongoReport>(res.mongo?.payload),
-      readPayload<NginxResult>(res.nginx?.payload),
+      readPayload<AggregatedResult>(res.pm2),
+      readPayload<MongoReport>(res.mongo),
+      readPayload<NginxResult>(res.nginx),
     ]);
 
     if (nginxSeq === nginxRequestSeq) {
-      if (res.nginx && nginxResult) {
+      if (nginxResult) {
         nativeNginxActive = true;
         setNginxResult(nginxResult);
         if (uploadMode === "append") appendNginxFiles(nginxFiles);
@@ -485,7 +444,7 @@ export async function handleNativePathsUpload(
           source: "native",
           fileName: nginxFiles.map((file) => file.name).join(", "),
           fileBytes: nginxFiles.reduce((sum, file) => sum + file.size, 0),
-          parseWallMs: res.nginx.parse_wall_ms,
+          parseWallMs: res.wallMs,
           requestCount: nginxResult.summary.count,
           endpointCount: nginxResult.endpointCount,
           reaggTimes: [],
@@ -494,11 +453,10 @@ export async function handleNativePathsUpload(
       setNginxParsing(false);
     }
 
-    if (res.pm2 && pm2Result) {
+    if (pm2Result) {
       nativePm2Active = true;
       const result = restoreApiKeys(pm2Result);
       pm2Matched = result.summary.matched;
-      pm2WallMs = res.pm2.parse_wall_ms;
       if (pm2Seq === pm2RequestSeq) {
         if (uploadMode === "replace") setDateFilter("all");
         setPm2Result(result);
@@ -511,12 +469,11 @@ export async function handleNativePathsUpload(
       setPm2Parsing(false);
     }
 
-    if (res.mongo && mongoReport) {
+    if (mongoReport) {
       nativeMongoActive = true;
       const parsed = finishMongoReport(mongoReport);
-      mongoTotalLines = res.mongo.total_lines;
-      mongoSlowQueries = res.mongo.slow_query_count;
-      mongoWallMs = res.mongo.parse_wall_ms;
+      mongoTotalLines = parsed.totalLines;
+      mongoSlowQueries = parsed.summary.count;
       if (mongoSeq === mongoRequestSeq) {
         setMongoResult(parsed);
         if (uploadMode === "append") appendMongoFiles(mongoFiles);
@@ -533,9 +490,8 @@ export async function handleNativePathsUpload(
         };
       }
       Object.assign(w.__MONGO_BENCH__, {
-        parseWallMs: mongoWallMs,
+        parseWallMs: res.wallMs,
         ...mongoBenchCounts(parsed),
-        slowQueryCount: mongoSlowQueries,
       });
       setMongoProgress({ stage: "complete", processed: 100, total: 100, percent: 100 });
       setMongoParsing(false);
@@ -572,10 +528,10 @@ export async function handleNativePathsUpload(
           : '[data-testid="kpi-row"]',
     );
     const readyMs = performance.now() - startedAt;
-    const nativeMs = res.parse_wall_ms;
-    if (res.nginx && nginxResult && nginxSeq === nginxRequestSeq) {
+    const nativeMs = res.wallMs;
+    if (nginxResult && nginxSeq === nginxRequestSeq) {
       showNginxToast(
-        `UI ready in ${sec(readyMs)} · ${formatNum(nginxResult.summary.count)} Nginx requests (native ${sec(res.nginx.parse_wall_ms)})`,
+        `UI ready in ${sec(readyMs)} · ${formatNum(nginxResult.summary.count)} Nginx requests (native ${sec(nativeMs)})`,
       );
     }
 
@@ -589,11 +545,11 @@ export async function handleNativePathsUpload(
       showMongoToast(msg);
     } else if (res.mongo) {
       showMongoToast(
-        `UI ready in ${sec(readyMs)} · ${formatNum(mongoTotalLines)} lines (${formatNum(mongoSlowQueries)} slow, native ${sec(mongoWallMs)})`,
+        `UI ready in ${sec(readyMs)} · ${formatNum(mongoTotalLines)} lines (${formatNum(mongoSlowQueries)} slow, native ${sec(nativeMs)})`,
       );
     } else if (res.pm2) {
       showPm2Toast(
-        `UI ready in ${sec(readyMs)} · ${formatNum(pm2Matched)} requests (native ${sec(pm2WallMs)})`,
+        `UI ready in ${sec(readyMs)} · ${formatNum(pm2Matched)} requests (native ${sec(nativeMs)})`,
       );
     }
     if (res.unread.length > 0) {

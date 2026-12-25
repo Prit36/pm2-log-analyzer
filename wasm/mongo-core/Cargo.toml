@@ -15,3 +15,6 @@ simd-core = { path = "../simd-core" }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 pool-core = { path = "../pool-core" }
+
+[lints]
+workspace = true

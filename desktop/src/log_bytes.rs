@@ -6,34 +6,13 @@
 use std::fs::File;
 use std::ops::Range;
 use std::os::windows::fs::FileExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use simd_core::find_byte;
-
-use crate::file_map::FileMap;
 
 /// Bytes read at once. Windows keeps files in views of this size, so a read inside one of them
 /// is the fastest.
 const WINDOW: usize = 256 * 1024;
-
-/// A mapped log file.
-pub struct RawLog {
-    map: FileMap,
-    path: PathBuf,
-}
-
-impl RawLog {
-    pub fn new(map: FileMap, path: impl Into<PathBuf>) -> Self {
-        Self {
-            map,
-            path: path.into(),
-        }
-    }
-
-    pub fn bytes(&self) -> LogBytes<'_> {
-        LogBytes::of_file(&self.map, &self.path)
-    }
-}
 
 /// One whole log, in memory or in the file its map belongs to.
 #[derive(Clone, Copy)]
@@ -61,20 +40,34 @@ impl<'a> LogBytes<'a> {
         self.data.len()
     }
 
-    /// Cut the log near the ends of `plan` into ranges of whole lines.
-    pub fn line_ranges(&self, plan: impl IntoIterator<Item = (usize, usize)>) -> Vec<Range<usize>> {
+    /// Cut the log into ranges of whole lines, each of about `size` bytes.
+    pub fn parts(&self, size: usize) -> Vec<Range<usize>> {
+        let mut parts = Vec::new();
         let mut start = 0;
-        plan.into_iter()
-            .filter_map(|(_, end)| {
-                // The byte before `end` tells whether a line starts exactly there.
-                let from = end.saturating_sub(1).max(start);
-                let end = find_byte(&self.data[from..], b'\n')
-                    .map_or(self.data.len(), |at| from + at + 1);
-                let range = start..end;
-                start = end;
-                (!range.is_empty()).then_some(range)
-            })
-            .collect()
+        for end in (size..).step_by(size) {
+            if start >= self.data.len() {
+                break;
+            }
+            // The byte before `end` tells whether a line starts exactly there.
+            let from = (end - 1).max(start);
+            let rest = self.data.get(from..).unwrap_or_default();
+            let end = find_byte(rest, b'\n').map_or(self.data.len(), |at| from + at + 1);
+            parts.push(start..end);
+            start = end;
+        }
+        parts
+    }
+
+    /// `parts` for one engine each: small logs are not worth several.
+    pub fn shards(&self) -> Vec<Range<usize>> {
+        const SMALL: usize = 8 * 1024 * 1024;
+        const SHARD: usize = 16 * 1024 * 1024;
+        const MOST: usize = 16;
+        let count = match self.len() {
+            ..=SMALL => 1,
+            len => len.div_ceil(SHARD).min(pool_core::threads().min(MOST)),
+        };
+        self.parts(self.len().div_ceil(count).max(1))
     }
 
     /// Pass the bytes of `range` to `feed` in order, in pieces of any size.

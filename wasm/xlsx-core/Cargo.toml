@@ -12,3 +12,6 @@ crate-type = ["cdylib", "rlib"]
 js-core = { path = "../js-core" }
 json-core = { path = "../json-core" }
 simd-core = { path = "../simd-core" }
+
+[lints]
+workspace = true

@@ -52,6 +52,13 @@ export function writeFixtures() {
   write("nested.zip", zip({ "inner.zip": zip(logs), "api-out.log.1.gz": gzipSync(half(pm2)) }));
   write("large.zip", zip({ "api-out.log": large(pm2), "mongod.log": large(mongo) }));
   write("damaged.zip", damage(zip({ "api-out.log": pm2, "mongod.log": mongo }), mongo));
+  write(
+    "damaged-access.zip",
+    damage(zip({ "api-2-out.log": half(pm2), "access.log": nginx }), nginx),
+  );
+  write("damaged-only.zip", damage(zip({ "api-out.log": pm2 }), pm2));
+  write("cut.zip", zip(logs).subarray(0, 20_000));
+  write("cut.log.gz", gzipSync(pm2).subarray(0, 20_000));
   write("logs.tar", tar(logs));
   write("logs.tar.gz", gzipSync(tar(logs)));
   cpSync(SAMPLES, join(folder, "samples"), { recursive: true });

@@ -1,7 +1,7 @@
 //! Loopback payload delivery for large result JSON.
 //!
 //! Command replies are JSON strings that the window's thread copies and delivers,
-//! which suits small messages only. Commands return a small [`crate::PayloadRef`]
+//! which suits small messages only. Commands return a small [`PayloadRef`]
 //! instead of a multi-megabyte result; the webview fetches the bytes from here.
 //!
 //! The listener is bound to an ephemeral 127.0.0.1 port, which every local process and
@@ -12,8 +12,10 @@ use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use json_core::to_json;
 
 use crate::shell::ORIGIN;
 
@@ -22,6 +24,25 @@ use crate::shell::ORIGIN;
 const KEEP_PAYLOADS: usize = 4;
 const MAX_REQUEST_BYTES: usize = 2048;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Where the page fetches a result from: `NativePayload` in `src/services/nativeBridge.ts`.
+pub struct PayloadRef {
+    url: String,
+}
+
+to_json!(PayloadRef { url });
+
+/// Started when the app starts, or by the first payload of a program without a window.
+static SERVER: OnceLock<Arc<PayloadServer>> = OnceLock::new();
+
+pub fn start() -> &'static PayloadServer {
+    SERVER.get_or_init(PayloadServer::start)
+}
+
+/// Keep a result until the page fetched it.
+pub fn publish(json: String) -> PayloadRef {
+    start().publish(json.into_bytes())
+}
 
 pub struct PayloadServer {
     /// `http://127.0.0.1:<port>`
@@ -34,7 +55,7 @@ pub struct PayloadServer {
 
 impl PayloadServer {
     /// Bind the loopback listener and start serving in the background.
-    pub fn start() -> Arc<Self> {
+    fn start() -> Arc<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind payload listener");
         let port = listener
             .local_addr()
@@ -54,17 +75,15 @@ impl PayloadServer {
         server
     }
 
-    /// Retain one payload and return the reference the webview fetches it with.
-    pub fn publish(&self, bytes: Vec<u8>) -> (u64, String, usize) {
+    fn publish(&self, bytes: Vec<u8>) -> PayloadRef {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let url = format!("{}{}{id}", self.host, self.prefix);
-        let length = bytes.len();
         let mut payloads = self.payloads.lock().unwrap();
         payloads.push_back((id, Arc::new(bytes)));
         while payloads.len() > KEEP_PAYLOADS {
             payloads.pop_front();
         }
-        (id, url, length)
+        PayloadRef { url }
     }
 
     /// Each connection carries one request and gets its own thread, so an idle one

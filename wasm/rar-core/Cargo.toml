@@ -12,3 +12,6 @@ crate-type = ["cdylib", "rlib"]
 js-core = { path = "../js-core" }
 json-core = { path = "../json-core" }
 unrar-rs = { path = "../vendor/unrar-rs" }
+
+[lints]
+workspace = true

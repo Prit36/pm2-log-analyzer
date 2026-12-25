@@ -10,9 +10,9 @@ use std::time::SystemTime;
 
 use simd_core::crc32;
 
-use crate::classifier::LogCategory;
-use crate::extended_archive::{self, ArchiveSource};
+use crate::archive;
 use crate::file_map::FileMap;
+use crate::kind::LogKind;
 
 /// A file as it was when it was imported.
 #[derive(Debug, Clone)]
@@ -66,9 +66,9 @@ impl ArchiveFile {
             let Some(mmap) = self.file.map() else {
                 return crcs;
             };
-            let source = ArchiveSource::Mmap(mmap);
+            let source = archive::Source::Mmap(mmap);
             // Entries read before an error keep their checksums.
-            let _ = extended_archive::for_each_stream_nested_first(
+            let _ = archive::for_each_entry(
                 &self.name,
                 source,
                 pool_core::threads(),
@@ -186,37 +186,36 @@ impl LogContent {
 }
 
 /// Content that is loaded already, and the engine that holds it.
-pub type LoadedContent = (LogCategory, Arc<LogContent>);
+pub type LoadedContent = (LogKind, Arc<LogContent>);
+
+/// The content of a source, and the engine that holds it if it is loaded.
+type Claim = (Option<LogKind>, Arc<LogContent>);
 
 /// Every source of one import, so that each log is counted once. A checksum is only
 /// computed when two sizes match: ZIP, GZIP, RAR and 7z already store one.
 #[derive(Default)]
 pub struct ContentClaims {
-    by_size: Mutex<HashMap<u64, Vec<(Option<LogCategory>, Arc<LogContent>)>>>,
+    by_size: Mutex<HashMap<u64, Vec<Claim>>>,
     /// Views that already show a rejected log.
-    shown: Mutex<HashSet<LogCategory>>,
+    shown: Mutex<HashSet<LogKind>>,
     rejected: AtomicBool,
 }
 
 impl ContentClaims {
     pub fn new(loaded: &[LoadedContent]) -> Self {
         let claims = Self::default();
-        for (category, content) in loaded {
-            claims.register(Some(*category), content);
+        for (kind, content) in loaded {
+            claims.register(Some(*kind), content);
         }
         claims
     }
 
     /// Adds `content` and returns the earlier ones that could have the same bytes.
-    fn register(
-        &self,
-        category: Option<LogCategory>,
-        content: &Arc<LogContent>,
-    ) -> Vec<(Option<LogCategory>, Arc<LogContent>)> {
+    fn register(&self, kind: Option<LogKind>, content: &Arc<LogContent>) -> Vec<Claim> {
         let mut by_size = self.by_size.lock().unwrap();
         let same_size = by_size.entry(content.size).or_default();
         let earlier = same_size.clone();
-        same_size.push((category, content.clone()));
+        same_size.push((kind, content.clone()));
         earlier
     }
 
@@ -265,11 +264,11 @@ impl ContentClaims {
         let copy = earlier
             .iter()
             .find(|(_, other)| compare(other) && other.crc32() == Some(crc32));
-        let Some((category, _)) = copy else {
+        let Some((kind, _)) = copy else {
             return true;
         };
         self.rejected.store(true, Ordering::Relaxed);
-        self.shown.lock().unwrap().extend(*category);
+        self.shown.lock().unwrap().extend(*kind);
         false
     }
 
@@ -277,7 +276,7 @@ impl ContentClaims {
         self.rejected.load(Ordering::Relaxed)
     }
 
-    pub fn into_shown(self) -> HashSet<LogCategory> {
+    pub fn into_shown(self) -> HashSet<LogKind> {
         self.shown.into_inner().unwrap()
     }
 }

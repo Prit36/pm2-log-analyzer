@@ -5,7 +5,7 @@ use super::{
     UNMATCHED_SAMPLE_LIMIT, encode_cron_vec, encode_unmatched_vec,
 };
 use crate::normalize::NormalizeMode;
-use crate::parse::{LineKind, Method, parse_line_bytes};
+use crate::parse::{LineKind, parse_line_bytes};
 use simd_core::{find_byte, positions};
 
 impl Engine {
@@ -293,41 +293,22 @@ impl Engine {
                 status,
                 duration_ms,
                 stamp,
-            } => self.accept_http_line(
-                buf,
-                method,
-                path_start,
-                path_end,
-                status,
-                duration_ms,
-                stamp,
-            ),
+            } => {
+                let path_id = self.intern_path(&buf[path_start..path_end]);
+                let stamp = stamp.and_then(|at| buf[at..].first_chunk());
+                let (hour, date_id) = self.intern_stamp(stamp);
+                self.entries.push(super::PackedEntry::new(
+                    path_id,
+                    duration_ms,
+                    status,
+                    method as u8,
+                    hour,
+                    date_id,
+                ));
+                self.methods_mask |= 1u8 << (method as u8);
+            }
             LineKind::Unmatched => self.accept_unmatched_line(buf, line_start, line_end),
         }
-    }
-
-    #[inline(always)]
-    fn accept_http_line(
-        &mut self,
-        buf: &[u8],
-        method: Method,
-        path_start: usize,
-        path_end: usize,
-        status: u16,
-        duration_ms: f32,
-        stamp: Option<usize>,
-    ) {
-        let path_id = self.intern_path(&buf[path_start..path_end]);
-        let (hour, date_id) = self.intern_stamp(stamp.and_then(|at| buf[at..].first_chunk()));
-        self.entries.push(super::PackedEntry::new(
-            path_id,
-            duration_ms,
-            status,
-            method as u8,
-            hour,
-            date_id,
-        ));
-        self.methods_mask |= 1u8 << (method as u8);
     }
 
     /// The hour and date id of a timestamp. Nearly every line repeats the hour before it.

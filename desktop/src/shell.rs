@@ -12,7 +12,7 @@ use inflate_core::{inflate, Inflater};
 use json_core::{camel_case, Json, Object, ToJson};
 
 use crate::win32::{self, *};
-use crate::AppState;
+use crate::{import, mongo, nginx, pm2, AppState};
 
 // `ASSETS`: (path, unpacked size, deflated bytes) of every file in `dist`.
 include!(concat!(env!("OUT_DIR"), "/assets.rs"));
@@ -101,32 +101,29 @@ macro_rules! commands {
 }
 
 fn dispatch(app: AppHandle, request: Request) {
-    use crate::*;
     commands! { app, request;
-        "parse_pm2_files" => parse_pm2_files { paths: Vec<String>, options: Pm2ParseOptions }
-        "reaggregate_pm2" => reaggregate_pm2 { options: Pm2ParseOptions }
-        "pm2_endpoint_timeline" => pm2_endpoint_timeline { options: Pm2ParseOptions, method: String, path: String }
-        "pm2_endpoint_detail" => pm2_endpoint_detail { options: Pm2ParseOptions, method: String, path: String }
-        "parse_mongo_files" => parse_mongo_files { paths: Vec<String>, options: MongoFilterOptions }
-        "reaggregate_mongo" => reaggregate_mongo { options: MongoFilterOptions }
-        "mongo_detail" => mongo_detail { options: MongoFilterOptions, kind: String, key: String }
-        "mongo_log_line" => mongo_log_line { kind: String, index: u32 }
-        "mongo_user_log" => mongo_user_log { options: MongoFilterOptions, query: MongoLogQuery }
-        "ingest_native_files" => ingest_native_files {
-            paths: Vec<String>,
-            pm2_options: Pm2ParseOptions,
-            mongo_options: MongoFilterOptions,
-            nginx_options: Option<nginx_core::Filters>,
-            upload_mode: Option<String>
-        }
-        "clear_engine" => clear_engine {}
-        "reaggregate_nginx" => nginx::reaggregate_nginx { options: nginx_core::Filters }
-        "ingest_nginx_text" => nginx::ingest_nginx_text { text: String, options: nginx_core::Filters }
-        "clear_nginx" => nginx::clear_nginx {}
-        "cancel_nginx" => nginx::cancel_nginx {}
-        "nginx_engine_active" => nginx::nginx_engine_active {}
+        "import_files" => import::run { request: import::Request }
+        "reaggregate_pm2" => pm2::reaggregate { options: pm2::Filters }
+        "pm2_endpoint_timeline" => pm2::endpoint_timeline { options: pm2::Filters, method: String, path: String }
+        "pm2_endpoint_detail" => pm2::endpoint_detail { options: pm2::Filters, method: String, path: String }
+        "reaggregate_mongo" => mongo::reaggregate { options: mongo::Filters }
+        "mongo_detail" => mongo::detail { options: mongo::Filters, kind: String, key: String }
+        "mongo_log_line" => mongo::log_line { kind: String, index: u32 }
+        "mongo_user_log" => mongo::user_log { options: mongo::Filters, query: mongo::LogQuery }
+        "clear_engine" => clear_pm2_and_mongo {}
+        "reaggregate_nginx" => nginx::reaggregate { options: nginx_core::Filters }
+        "ingest_nginx_text" => nginx::import_text { text: String, options: nginx_core::Filters }
+        "clear_nginx" => nginx::clear {}
+        "cancel_nginx" => nginx::cancel {}
+        "nginx_engine_active" => nginx::is_active {}
         "pick_paths" => pick_paths { directory: bool, extensions: Vec<String> }
     }
+}
+
+fn clear_pm2_and_mongo(app: AppHandle) -> Result<(), String> {
+    pm2::clear(&app.state().pm2);
+    mongo::clear(&app.state().mongo);
+    Ok(())
 }
 
 /// Native open dialog for one folder or several files; `None` when the user cancels.

@@ -2,7 +2,7 @@
   "pm2 log": {
     "files": [
       {
-        "category": "pm2",
+        "kind": "pm2",
         "name": "api-out.log",
         "size": 961340
       }
@@ -48,7 +48,7 @@
   "mongo log": {
     "files": [
       {
-        "category": "mongo",
+        "kind": "mongo",
         "name": "mongod.log",
         "size": 1317070
       }
@@ -200,7 +200,7 @@
   "nginx log": {
     "files": [
       {
-        "category": "nginx",
+        "kind": "nginx",
         "name": "access.log",
         "size": 1043110
       }
@@ -333,7 +333,7 @@
   "log of an unknown type": {
     "files": [
       {
-        "category": "pm2",
+        "kind": "pm2",
         "name": "notes.txt",
         "size": 33
       }
@@ -374,17 +374,17 @@
   "all kinds at once": {
     "files": [
       {
-        "category": "pm2",
+        "kind": "pm2",
         "name": "api-out.log",
         "size": 961340
       },
       {
-        "category": "mongo",
+        "kind": "mongo",
         "name": "mongod.log",
         "size": 1317070
       },
       {
-        "category": "nginx",
+        "kind": "nginx",
         "name": "access.log",
         "size": 1043110
       }
@@ -689,17 +689,17 @@
   "names that say nothing": {
     "files": [
       {
-        "category": "pm2",
+        "kind": "pm2",
         "name": "one.txt",
         "size": 961340
       },
       {
-        "category": "mongo",
+        "kind": "mongo",
         "name": "two.txt",
         "size": 1317070
       },
       {
-        "category": "nginx",
+        "kind": "nginx",
         "name": "three.txt",
         "size": 1043110
       }
@@ -1004,7 +1004,7 @@
   "log before the warm-up": {
     "files": [
       {
-        "category": "pm2",
+        "kind": "pm2",
         "name": "api-out.log",
         "size": 961340
       }
@@ -1050,17 +1050,17 @@
   "large logs": {
     "files": [
       {
-        "category": "pm2",
+        "kind": "pm2",
         "name": "api-out.log",
         "size": 38453600
       },
       {
-        "category": "mongo",
+        "kind": "mongo",
         "name": "mongod.log",
         "size": 52682800
       },
       {
-        "category": "nginx",
+        "kind": "nginx",
         "name": "access.log",
         "size": 41724200
       }
@@ -1365,7 +1365,7 @@
   "gzip log": {
     "files": [
       {
-        "category": "pm2",
+        "kind": "pm2",
         "name": "api-out.log.1",
         "size": 961340
       }
@@ -1411,17 +1411,17 @@
   "zip of all kinds": {
     "files": [
       {
-        "category": "pm2",
+        "kind": "pm2",
         "name": "api-out.log",
         "size": 961340
       },
       {
-        "category": "mongo",
+        "kind": "mongo",
         "name": "mongod.log",
         "size": 1317070
       },
       {
-        "category": "nginx",
+        "kind": "nginx",
         "name": "access.log",
         "size": 1043110
       }
@@ -1752,7 +1752,7 @@
     "unread": []
   },
   "zip in a zip": {
-    "files": "4 rows #114910f5f552",
+    "files": "4 rows #e59652181c18",
     "mongo": {
       "clientCount": 6,
       "clients": "6 rows #93b635f99ceb",
@@ -2053,12 +2053,12 @@
   "zip with large logs": {
     "files": [
       {
-        "category": "pm2",
+        "kind": "pm2",
         "name": "api-out.log",
         "size": 38453600
       },
       {
-        "category": "mongo",
+        "kind": "mongo",
         "name": "mongod.log",
         "size": 52682800
       }
@@ -2243,7 +2243,7 @@
   "zip with a damaged log": {
     "files": [
       {
-        "category": "pm2",
+        "kind": "pm2",
         "name": "api-out.log",
         "size": 961340
       }
@@ -2288,20 +2288,501 @@
       "mongod.log"
     ]
   },
-  "tar": {
+  "zip with a damaged access log": {
     "files": [
       {
-        "category": "pm2",
-        "name": "api-out.log",
-        "size": 961340
+        "kind": "pm2",
+        "name": "api-2-out.log",
+        "size": 480695
+      }
+    ],
+    "mongo": null,
+    "nginx": null,
+    "pm2": {
+      "api": "54 rows #8944ce90589b",
+      "cron": "3 rows #105c52de490a",
+      "cronSummary": {
+        "dones": 407,
+        "fails": 0,
+        "jobs": 3,
+        "slowestRun": 3983,
+        "starts": 407
       },
+      "dailyStats": "2 rows #672bf29a245c",
+      "dates": [
+        "2026-01-05",
+        "2026-01-06"
+      ],
+      "hourlyStats": "24 rows #dbfbb5df0cae",
+      "methods": [
+        "GET",
+        "POST",
+        "PUT"
+      ],
+      "summary": {
+        "avg": 593.732,
+        "errors": 1030,
+        "matched": 3088,
+        "max": 1198.69,
+        "p95Ms": 1153.13,
+        "slow": 0,
+        "unmatched": 2100
+      },
+      "unmatchedCount": 2100,
+      "unmatchedSample": "40 rows #03b542b62926"
+    },
+    "unread": [
+      "access.log"
+    ]
+  },
+  "zip with only a damaged log": {
+    "error": "Could not read \\damaged-only.zip/api-out.log: the entry is damaged"
+  },
+  "a log beside a damaged access log": {
+    "files": [
       {
-        "category": "mongo",
+        "kind": "mongo",
         "name": "mongod.log",
         "size": 1317070
       },
       {
-        "category": "nginx",
+        "kind": "pm2",
+        "name": "api-2-out.log",
+        "size": 480695
+      }
+    ],
+    "mongo": {
+      "clientCount": 6,
+      "clients": "6 rows #93b635f99ceb",
+      "collections": "6 rows #1aad0013692b",
+      "connections": {
+        "closed": 0,
+        "failedLogins": 0,
+        "hourly": "58 rows #39a9ac7cbd0d",
+        "logins": 128,
+        "opened": 115,
+        "peak": 89
+      },
+      "daily": "3 rows #4c443129613e",
+      "drivers": [
+        {
+          "app": "",
+          "connections": 104,
+          "name": "nodejs",
+          "os": "",
+          "platform": "",
+          "version": "6.1.0"
+        }
+      ],
+      "durationBins": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        70,
+        147,
+        270,
+        828,
+        338,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "events": [],
+      "hourly": "72 rows #2298846e9b3a",
+      "indexes": "12 rows #2c03851a8842",
+      "issues": {
+        "all": {
+          "count": 1653,
+          "totalMs": 2658850
+        },
+        "collscan": {
+          "count": 555,
+          "totalMs": 889982
+        },
+        "disk": {
+          "count": 0,
+          "totalMs": 0
+        },
+        "failed": {
+          "count": 0,
+          "totalMs": 0
+        },
+        "planning": {
+          "count": 0,
+          "totalMs": 0
+        },
+        "regex": {
+          "count": 0,
+          "totalMs": 0
+        },
+        "replanned": {
+          "count": 0,
+          "totalMs": 0
+        },
+        "scan": {
+          "count": 1612,
+          "totalMs": 2589410
+        },
+        "sort": {
+          "count": 1653,
+          "totalMs": 2658850
+        }
+      },
+      "operations": "300 rows #01328d050ea8",
+      "options": {
+        "collections": [
+          "shop.invoices",
+          "shop.orders",
+          "shop.products",
+          "shop.reports",
+          "shop.sessions",
+          "shop.users"
+        ],
+        "days": [
+          1767570000000,
+          1767660000000,
+          1767740000000
+        ],
+        "operations": [
+          "find",
+          "aggregate"
+        ],
+        "users": [
+          "app"
+        ]
+      },
+      "shapes": "26 rows #63a2cc172d9c",
+      "span": {
+        "from": 1767570000000,
+        "to": 1767830000000
+      },
+      "suggestions": "24 rows #b0637bab2d5b",
+      "summary": {
+        "collscans": 555,
+        "count": 1653,
+        "cpuMs": 81,
+        "disk": 0,
+        "docs": 73978700,
+        "failed": 0,
+        "firstAt": 1767570000000,
+        "keysRead": 49991200,
+        "lastAt": 1767830000000,
+        "maxMs": 3099,
+        "minMs": 104,
+        "p50Ms": 1610,
+        "p95Ms": 2944,
+        "p99Ms": 3074,
+        "planningMs": 0,
+        "readKb": 783181,
+        "readMs": 7591,
+        "replanned": 0,
+        "responseBytes": 8324500,
+        "returned": 33060,
+        "slowPlans": 0,
+        "sorts": 1653,
+        "totalMs": 2658850
+      },
+      "totalLines": 2000,
+      "users": "2 rows #4b820639d229"
+    },
+    "nginx": null,
+    "pm2": {
+      "api": "54 rows #8944ce90589b",
+      "cron": "3 rows #105c52de490a",
+      "cronSummary": {
+        "dones": 407,
+        "fails": 0,
+        "jobs": 3,
+        "slowestRun": 3983,
+        "starts": 407
+      },
+      "dailyStats": "2 rows #672bf29a245c",
+      "dates": [
+        "2026-01-05",
+        "2026-01-06"
+      ],
+      "hourlyStats": "24 rows #dbfbb5df0cae",
+      "methods": [
+        "GET",
+        "POST",
+        "PUT"
+      ],
+      "summary": {
+        "avg": 593.732,
+        "errors": 1030,
+        "matched": 3088,
+        "max": 1198.69,
+        "p95Ms": 1153.13,
+        "slow": 0,
+        "unmatched": 2100
+      },
+      "unmatchedCount": 2100,
+      "unmatchedSample": "40 rows #03b542b62926"
+    },
+    "unread": [
+      "access.log"
+    ]
+  },
+  "cut zip": {
+    "error": "Could not read \\cut.zip: End of Central Directory record not found"
+  },
+  "a log beside a cut zip": {
+    "files": [
+      {
+        "kind": "pm2",
+        "name": "api-out.log",
+        "size": 961340
+      }
+    ],
+    "mongo": null,
+    "nginx": null,
+    "pm2": {
+      "api": "54 rows #412d58dc06ca",
+      "cron": "3 rows #d497b19acbbb",
+      "cronSummary": {
+        "dones": 770,
+        "fails": 0,
+        "jobs": 3,
+        "slowestRun": 3997,
+        "starts": 770
+      },
+      "dailyStats": "3 rows #252b05df59f5",
+      "dates": [
+        "2026-01-05",
+        "2026-01-06",
+        "2026-01-07"
+      ],
+      "hourlyStats": "24 rows #78f840ae7755",
+      "methods": [
+        "GET",
+        "POST",
+        "PUT"
+      ],
+      "summary": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "unmatchedCount": 4229,
+      "unmatchedSample": "40 rows #03b542b62926"
+    },
+    "unread": [
+      "cut.zip"
+    ]
+  },
+  "cut gzip": {
+    "error": "Could not read \\cut.log.gz: Gzip data is damaged or cut off"
+  },
+  "a log beside a cut gzip": {
+    "files": [
+      {
+        "kind": "pm2",
+        "name": "api-out.log",
+        "size": 961340
+      }
+    ],
+    "mongo": null,
+    "nginx": null,
+    "pm2": {
+      "api": "54 rows #412d58dc06ca",
+      "cron": "3 rows #d497b19acbbb",
+      "cronSummary": {
+        "dones": 770,
+        "fails": 0,
+        "jobs": 3,
+        "slowestRun": 3997,
+        "starts": 770
+      },
+      "dailyStats": "3 rows #252b05df59f5",
+      "dates": [
+        "2026-01-05",
+        "2026-01-06",
+        "2026-01-07"
+      ],
+      "hourlyStats": "24 rows #78f840ae7755",
+      "methods": [
+        "GET",
+        "POST",
+        "PUT"
+      ],
+      "summary": {
+        "avg": 601.048,
+        "errors": 2053,
+        "matched": 6215,
+        "max": 1199.78,
+        "p95Ms": 1130.3,
+        "slow": 0,
+        "unmatched": 4229
+      },
+      "unmatchedCount": 4229,
+      "unmatchedSample": "40 rows #03b542b62926"
+    },
+    "unread": [
+      "cut.log.gz"
+    ]
+  },
+  "an access log beside a cut gzip": {
+    "files": [
+      {
+        "kind": "nginx",
+        "name": "access.log",
+        "size": 1043110
+      }
+    ],
+    "mongo": null,
+    "nginx": {
+      "clientCount": 250,
+      "clients": "100 rows #7755414b97d5",
+      "dailyStats": "3 rows #8098e1b4871d",
+      "dates": [
+        "2026-01-05",
+        "2026-01-06",
+        "2026-01-07"
+      ],
+      "diagnostics": {
+        "invalidTimingCount": 0,
+        "matchedLines": 5000,
+        "totalLines": 5000,
+        "unmatchedCount": 0,
+        "unmatchedSample": []
+      },
+      "endpointCount": 36,
+      "endpoints": "36 rows #e04db2172138",
+      "errorGroupCounts": [
+        72,
+        36
+      ],
+      "errors": "108 rows #6e11ca132bcf",
+      "familyCounts": [
+        0,
+        0,
+        2744,
+        563,
+        1106,
+        587
+      ],
+      "fineMinutes": 30,
+      "fineStats": "144 rows #9e523646554d",
+      "hourlyStats": "72 rows #509ff8ea46f5",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "referrerCount": 7,
+      "referrers": "7 rows #de12adfcdf11",
+      "requests": [],
+      "siteCount": 2,
+      "sites": "2 rows #8ab1ee9ba024",
+      "statusCounts": [
+        {
+          "count": 2237,
+          "status": 200
+        },
+        {
+          "count": 507,
+          "status": 201
+        },
+        {
+          "count": 563,
+          "status": 304
+        },
+        {
+          "count": 559,
+          "status": 400
+        },
+        {
+          "count": 547,
+          "status": 404
+        },
+        {
+          "count": 587,
+          "status": 500
+        }
+      ],
+      "summary": {
+        "bodyBytes": 220987000,
+        "count": 5000,
+        "errorCount": 1693,
+        "requestBins": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          386,
+          735,
+          1365,
+          16,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "requestTime": {
+          "avgMs": 549.62,
+          "count": 2502,
+          "maxMs": 999,
+          "minMs": 100,
+          "p50Ms": 539.27,
+          "p90Ms": 907.08,
+          "p95Ms": 963.17,
+          "p99Ms": 982.63,
+          "totalMs": 1375140
+        },
+        "serverErrorCount": 587,
+        "uniqueClients": 250,
+        "upstreamBins": [],
+        "upstreamTime": {
+          "avgMs": null,
+          "count": 0,
+          "maxMs": null,
+          "minMs": null,
+          "p50Ms": null,
+          "p90Ms": null,
+          "p95Ms": null,
+          "p99Ms": null,
+          "totalMs": 0
+        }
+      },
+      "userAgentCount": 4,
+      "userAgents": "4 rows #8f2635b4f57a"
+    },
+    "pm2": null,
+    "unread": [
+      "cut.log.gz"
+    ]
+  },
+  "only a log that is ignored": {
+    "error": "No valid log files found"
+  },
+  "tar": {
+    "files": [
+      {
+        "kind": "pm2",
+        "name": "api-out.log",
+        "size": 961340
+      },
+      {
+        "kind": "mongo",
+        "name": "mongod.log",
+        "size": 1317070
+      },
+      {
+        "kind": "nginx",
         "name": "access.log",
         "size": 1043110
       }
@@ -2606,17 +3087,17 @@
   "gzip tar": {
     "files": [
       {
-        "category": "pm2",
+        "kind": "pm2",
         "name": "api-out.log",
         "size": 961340
       },
       {
-        "category": "mongo",
+        "kind": "mongo",
         "name": "mongod.log",
         "size": 1317070
       },
       {
-        "category": "nginx",
+        "kind": "nginx",
         "name": "access.log",
         "size": 1043110
       }
@@ -2919,7 +3400,7 @@
     "unread": []
   },
   "bzip2 tar": {
-    "files": "2 rows #0bfbf0b91799",
+    "files": "2 rows #02560bd587b2",
     "mongo": null,
     "nginx": null,
     "pm2": {
@@ -2951,7 +3432,7 @@
     "unread": []
   },
   "xz tar": {
-    "files": "2 rows #0bfbf0b91799",
+    "files": "2 rows #02560bd587b2",
     "mongo": null,
     "nginx": null,
     "pm2": {
@@ -2985,12 +3466,12 @@
   "7z": {
     "files": [
       {
-        "category": "pm2",
+        "kind": "pm2",
         "name": "api-out.log",
         "size": 22713
       },
       {
-        "category": "pm2",
+        "kind": "pm2",
         "name": "b-out.log",
         "size": 5000
       }
@@ -3028,7 +3509,7 @@
   "the same log twice": {
     "files": [
       {
-        "category": "pm2",
+        "kind": "pm2",
         "name": "api-out.log",
         "size": 961340
       }
@@ -3074,12 +3555,12 @@
   "more logs appended": {
     "files": [
       {
-        "category": "pm2",
+        "kind": "pm2",
         "name": "api-2-out.log",
         "size": 480695
       },
       {
-        "category": "mongo",
+        "kind": "mongo",
         "name": "mongod-2.log",
         "size": 658946
       }
@@ -3303,7 +3784,7 @@
   "a second import replaces the first": {
     "files": [
       {
-        "category": "pm2",
+        "kind": "pm2",
         "name": "api-2-out.log",
         "size": 480695
       }

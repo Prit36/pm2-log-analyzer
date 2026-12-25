@@ -15,3 +15,6 @@ wasm-bindings = ["dep:js-core"]
 [dependencies]
 js-core = { path = "../js-core", optional = true }
 simd-core = { path = "../simd-core" }
+
+[lints]
+workspace = true

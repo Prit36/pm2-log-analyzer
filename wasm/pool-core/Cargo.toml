@@ -6,3 +6,6 @@ description = "Threads for parallel work that may contain more parallel work"
 
 [lib]
 path = "src/lib.rs"
+
+[lints]
+workspace = true

@@ -6,9 +6,9 @@ use json_core::to_json;
 use pm2_core::CronEv;
 use simd_core::HashMap;
 
-use crate::Pm2ParseOptions;
+use super::Filters;
 
-pub(crate) struct CronRow {
+pub struct CronRow {
     name: String,
     runs: usize,
     starts: u32,
@@ -28,7 +28,7 @@ to_json!(CronRow {
     name, runs, starts, fails, avg_ms, p50_ms, p90_ms, p95_ms, p99_ms, max_ms, min_ms,
 } optional { last_run_ts, last_duration_ms });
 
-pub(crate) struct CronSummary {
+pub struct CronSummary {
     starts: u32,
     dones: u32,
     fails: u32,
@@ -53,16 +53,20 @@ struct CronBucket {
     last_duration_ms: Option<f64>,
 }
 
-pub(crate) fn aggregate_cron(events: &[CronEv], options: &Pm2ParseOptions) -> Vec<CronRow> {
-    let filter = CronFilter::new(options);
+pub fn aggregate_cron(events: &[CronEv], filters: &Filters) -> Vec<CronRow> {
+    let query = filters.cron_query.trim().to_ascii_lowercase();
     let mut buckets: HashMap<Vec<u8>, CronBucket> = HashMap::default();
     let mut start_map: HashMap<Vec<u8>, Option<Vec<u8>>> = HashMap::default();
 
     for event in events {
-        if !filter.accepts(event) {
+        let has_query = |name: &[u8]| {
+            let name = String::from_utf8_lossy(name).to_ascii_lowercase();
+            name.contains(&query)
+        };
+        if !query.is_empty() && !has_query(&event.name) {
             continue;
         }
-        if !is_in_date_window(event, &filter.date_filter) {
+        if !is_in_date_window(event, filters.date()) {
             // A run that ends on the filtered day may have started before midnight.
             if event.event == 0 {
                 start_map.insert(event.name.clone(), event.ts.clone());
@@ -79,52 +83,16 @@ pub(crate) fn aggregate_cron(events: &[CronEv], options: &Pm2ParseOptions) -> Ve
             start_map.insert(event.name.clone(), event.ts.clone());
             continue;
         }
-        let duration = resolve_cron_duration(event, &start_map, filter.min_ms);
+        let duration = resolve_cron_duration(event, &start_map, filters.cron_min_ms);
         start_map.remove(&event.name);
         bucket.record_finish(duration, event);
     }
 
     buckets
         .into_values()
-        .filter(|bucket| filter.accepts_row(bucket))
+        .filter(|bucket| !filters.cron_show_failed_only || bucket.fails > 0)
         .map(CronRow::from_bucket)
         .collect()
-}
-
-/// The filter knobs of one cron aggregation.
-struct CronFilter {
-    query: String,
-    min_ms: f32,
-    show_failed_only: bool,
-    date_filter: String,
-}
-
-impl CronFilter {
-    fn new(options: &Pm2ParseOptions) -> Self {
-        Self {
-            query: options
-                .cron_query
-                .as_deref()
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase(),
-            min_ms: options.cron_min_ms.unwrap_or(0.0),
-            show_failed_only: options.cron_show_failed_only.unwrap_or(false),
-            date_filter: options.date_filter.clone().unwrap_or_default(),
-        }
-    }
-
-    /// Whether the event is inside the name query.
-    fn accepts(&self, event: &CronEv) -> bool {
-        self.query.is_empty()
-            || String::from_utf8_lossy(&event.name)
-                .to_ascii_lowercase()
-                .contains(&self.query)
-    }
-
-    fn accepts_row(&self, bucket: &CronBucket) -> bool {
-        !self.show_failed_only || bucket.fails > 0
-    }
 }
 
 /// Whether the event carries a timestamp inside `date_filter` (or has none).
@@ -193,7 +161,7 @@ impl CronRow {
 }
 
 /// Nearest-rank percentile on an ascending array (parity with `src/parser/percentiles.ts`).
-pub(crate) fn percentile(sorted: &[f64], quantile: f64) -> f64 {
+fn percentile(sorted: &[f64], quantile: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
     }
@@ -223,7 +191,7 @@ fn resolve_cron_duration(
 }
 
 /// `YYYY-MM-DD[T ]HH:MM:SS` -> seconds since the civil epoch (wall clock, no timezone).
-pub(crate) fn parse_ts_seconds(timestamp: &[u8]) -> Option<i64> {
+fn parse_ts_seconds(timestamp: &[u8]) -> Option<i64> {
     if timestamp.len() < 19 {
         return None;
     }
@@ -248,7 +216,7 @@ pub(crate) fn parse_ts_seconds(timestamp: &[u8]) -> Option<i64> {
 }
 
 /// Days since 1970-01-01 (Howard Hinnant's civil algorithm).
-pub(crate) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let adjusted_year = if month <= 2 { year - 1 } else { year };
     let era = if adjusted_year >= 0 {
         adjusted_year
@@ -261,11 +229,7 @@ pub(crate) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + day_of_era - 719_468
 }
 
-pub(crate) fn build_cron_summary(
-    events: &[CronEv],
-    date_filter: &str,
-    rows: &[CronRow],
-) -> CronSummary {
+pub fn build_cron_summary(events: &[CronEv], date_filter: &str, rows: &[CronRow]) -> CronSummary {
     let mut starts = 0u32;
     let mut dones = 0u32;
     let mut fails = 0u32;

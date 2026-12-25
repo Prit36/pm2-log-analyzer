@@ -6,7 +6,7 @@ browser. `mongo1.log` had a kind only in the browser's main thread, and colored 
 Rust.
 
 Now `src/logs/kind.ts` decides in the browser, for the page and all workers, and
-`desktop/src/classifier.rs` on the desktop. `tests/unit/logKinds.json` holds both to the same
+`desktop/src/kind.rs` on the desktop. `tests/unit/logKinds.json` holds both to the same
 cases. A single copy would need Wasm on the page's main thread before the first file can be looked
 at.
 

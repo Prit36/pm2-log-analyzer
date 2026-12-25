@@ -309,7 +309,7 @@ mod tests {
 
     #[test]
     fn matches_the_64_bit_definition() {
-        let bytes: Vec<u8> = (0..999u32).map(|i| (i * i >> 3) as u8).collect();
+        let bytes: Vec<u8> = (0..999u32).map(|i| ((i * i) >> 3) as u8).collect();
         assert_eq!(crc64(b"123456789", 0), 0x995D_C9BB_DF19_39FA);
         for length in 0..bytes.len() {
             let whole = !bytes[..length].iter().fold(!0u64, |register, &byte| {

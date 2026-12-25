@@ -50,18 +50,15 @@ function start() {
 async function load(app, { files: names, append }, filters = {}) {
   const result = await app.run({
     paths: names.map((name) => folder(name)),
-    uploadMode: append ? "append" : "replace",
-    pm2Options: { ...PM2_FILTERS, ...filters.pm2 },
-    mongoOptions: { ...DEFAULT_MONGO_FILTERS, ...filters.mongo },
-    nginxOptions: { ...DEFAULT_NGINX_FILTERS, ...filters.nginx },
+    append: append ?? false,
+    pm2: { ...PM2_FILTERS, ...filters.pm2 },
+    mongo: { ...DEFAULT_MONGO_FILTERS, ...filters.mongo },
+    nginx: { ...DEFAULT_NGINX_FILTERS, ...filters.nginx },
   });
   if (result.error !== undefined) return { error: result.error.replaceAll(folder(""), "") };
-  const report = {
-    files: result.files.map(({ path: _path, ...file }) => file),
-    unread: result.unread,
-  };
+  const report = { files: result.files, unread: result.unread };
   for (const mode of ["pm2", "mongo", "nginx"]) {
-    const url = result[mode]?.payload?.url;
+    const url = result[mode]?.url;
     report[mode] = url ? await (await fetch(url)).json() : null;
   }
   return report;

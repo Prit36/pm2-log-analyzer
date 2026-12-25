@@ -1,4 +1,4 @@
-//! Native PM2 finalization: shard engines -> ready-to-render [`AggregatedResult`] JSON.
+//! The PM2 report: `AggregatedResult` in `src/parser/types.ts`, as JSON.
 //!
 //! Everything the UI needs (api rows with percentiles, summary, hourly/daily buckets,
 //! cron aggregation, dates, unmatched sample) is computed here. JS only parses this
@@ -8,8 +8,8 @@ use json_core::to_json;
 use pm2_core::{CronEv, DailyAcc, EndpointHist, HourlyAcc, Pm2Engine};
 use simd_core::{HashMap, HashSet};
 
-use crate::cron::{aggregate_cron, build_cron_summary, CronRow, CronSummary};
-use crate::{mode_code, status_code, Pm2ParseOptions};
+use super::cron::{aggregate_cron, build_cron_summary, CronRow, CronSummary};
+use super::Filters;
 
 const METHODS: [&str; 6] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"];
 const UNMATCHED_SAMPLE_CAP: usize = 40;
@@ -167,42 +167,20 @@ impl MergedEndpoint {
     }
 }
 
-/// Finalize the stored shard engines into the exact [`AggregatedResult`] JSON the UI renders.
-pub fn finalize_pm2(shards: &mut [Pm2Engine], options: &Pm2ParseOptions) -> Result<String, String> {
-    let mode = mode_code(options.normalize_mode.as_deref());
-    let status = status_code(options.status_family.as_deref());
-    let min_ms = options.min_ms.unwrap_or(0.0);
-    let date_filter = options.date_filter.clone().unwrap_or_default();
-
-    let partials = pool_core::map(shards.iter_mut(), |e| {
-        e.reaggregate_decoded(mode, status, min_ms, date_filter.as_bytes(), true)
-    });
-
-    finalize_pm2_with_partials(shards, options, partials)
-}
-
-/// Finalize using precomputed shard partials (skips redundant re-aggregation pass).
-pub fn finalize_pm2_with_partials(
-    shards: &mut [Pm2Engine],
-    options: &Pm2ParseOptions,
+/// The report on `shards`, whose totals within the filters are `partials`.
+pub fn report(
+    shards: &[Pm2Engine],
     partials: Vec<pm2_core::DecodedPartial>,
-) -> Result<String, String> {
-    let t0 = std::time::Instant::now();
-    let date_filter = options.date_filter.clone().unwrap_or_default();
+    filters: &Filters,
+) -> String {
     let MergedPartials {
         summary,
         partitioned,
     } = merge_partials(partials);
-    let t_part = t0.elapsed().as_millis();
-
-    let t1 = std::time::Instant::now();
     let (api, diagnostics) = pool_core::join(
         || merge_api_endpoints(partitioned),
-        || collect_shard_diagnostics(shards, &date_filter, options),
+        || collect_shard_diagnostics(shards, filters),
     );
-    let t_join = t1.elapsed().as_millis();
-
-    let t2 = std::time::Instant::now();
     let result = AggregatedResult {
         cron: diagnostics.cron,
         summary,
@@ -218,11 +196,7 @@ pub fn finalize_pm2_with_partials(
             .collect(),
         daily_stats: diagnostics.daily,
     };
-
-    let json = with_api_rows(&api, &json_core::to_string(&result));
-    let t_json = t2.elapsed().as_millis();
-    eprintln!("[finalize-pm2] partition: {t_part}ms, join: {t_join}ms, json: {t_json}ms");
-    Ok(json)
+    with_api_rows(&api, &json_core::to_string(&result))
 }
 
 /// The result JSON object `rest` with the buckets' rows as its `api` array.
@@ -466,11 +440,8 @@ struct ShardDiagnostics {
 }
 
 /// Roll the shard columns up into the hourly, daily, cron, and diagnostic sections.
-fn collect_shard_diagnostics(
-    shards: &[Pm2Engine],
-    date_filter: &str,
-    options: &Pm2ParseOptions,
-) -> ShardDiagnostics {
+fn collect_shard_diagnostics(shards: &[Pm2Engine], filters: &Filters) -> ShardDiagnostics {
+    let date_filter = filters.date();
     let (hourly, daily) = merge_hours(shards);
     let hourly_stats = finalize_hourly(&hourly);
     let daily_stats: Vec<DaySummary> = daily.iter().map(finalize_day).collect();
@@ -485,7 +456,7 @@ fn collect_shard_diagnostics(
     };
 
     let cron_events = collect_cron_events(shards);
-    let cron = aggregate_cron(&cron_events, options);
+    let cron = aggregate_cron(&cron_events, filters);
     let cron_summary = build_cron_summary(&cron_events, date_filter, &cron);
 
     ShardDiagnostics {
@@ -540,17 +511,17 @@ to_json!(EndpointTimeline {
 /// (date, hour) order, so only one day, one hour and the 24-hour profile are open at once.
 pub fn endpoint_timeline(
     shards: &mut [Pm2Engine],
-    options: &Pm2ParseOptions,
+    filters: &Filters,
     method: &str,
     path: &str,
 ) -> Result<EndpointTimeline, String> {
-    let (method, mode, status, min_ms, date_filter) = endpoint_query(options, method)?;
+    let method = method_index(method)?;
     let parts = pool_core::map(shards.iter_mut(), |e| {
         e.endpoint_timeline_buckets(
-            mode,
-            status,
-            min_ms,
-            date_filter.as_bytes(),
+            filters.mode(),
+            filters.status(),
+            filters.min_ms,
+            filters.date().as_bytes(),
             method,
             path.as_bytes(),
         )
@@ -558,22 +529,12 @@ pub fn endpoint_timeline(
     Ok(merge_timeline(&parts))
 }
 
-/// The method index and filter codes the engines take for one endpoint query.
-fn endpoint_query(
-    options: &Pm2ParseOptions,
-    method: &str,
-) -> Result<(u8, u8, u8, f32, String), String> {
-    let method = METHODS
-        .iter()
-        .position(|&m| m == method)
-        .ok_or_else(|| format!("unknown method {method}"))? as u8;
-    Ok((
-        method,
-        mode_code(options.normalize_mode.as_deref()),
-        status_code(options.status_family.as_deref()),
-        options.min_ms.unwrap_or(0.0),
-        options.date_filter.clone().unwrap_or_default(),
-    ))
+/// The number the engines have for a method.
+fn method_index(method: &str) -> Result<u8, String> {
+    let index = METHODS.iter().position(|&known| known == method);
+    index
+        .map(|index| index as u8)
+        .ok_or_else(|| format!("unknown method {method}"))
 }
 
 /// One endpoint's requests by status code and exact path: `EndpointDetail` in
@@ -636,17 +597,17 @@ to_json!(EndpointPaths {
 /// [`pm2_core::Engine::endpoint_detail`] on every shard, merged into [`EndpointDetail`] JSON.
 pub fn endpoint_detail(
     shards: &mut [Pm2Engine],
-    options: &Pm2ParseOptions,
+    filters: &Filters,
     method: &str,
     path: &str,
 ) -> Result<String, String> {
-    let (method, mode, status, min_ms, date_filter) = endpoint_query(options, method)?;
+    let method = method_index(method)?;
     let mut parts = pool_core::map(shards.iter_mut(), |e| {
         e.endpoint_detail_parts(
-            mode,
-            status,
-            min_ms,
-            date_filter.as_bytes(),
+            filters.mode(),
+            filters.status(),
+            filters.min_ms,
+            filters.date().as_bytes(),
             method,
             path.as_bytes(),
         )

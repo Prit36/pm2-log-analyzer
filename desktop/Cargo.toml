@@ -23,3 +23,6 @@ json-core = { path = "../wasm/json-core" }
 pool-core = { path = "../wasm/pool-core" }
 simd-core = { path = "../wasm/simd-core" }
 unrar-rs = { path = "../wasm/vendor/unrar-rs" }
+
+[lints]
+workspace = true

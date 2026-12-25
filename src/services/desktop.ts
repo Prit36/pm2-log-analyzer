@@ -18,8 +18,8 @@ export interface DesktopHost {
   addEventListener: (type: "message", listener: (event: MessageEvent<HostMessage>) => void) => void;
 }
 
+/** `ProgressEvent` in `desktop/src/import.rs`. */
 export type NativeProgressPayload = {
-  stage: string;
   processed: number;
   total: number;
   percent: number;

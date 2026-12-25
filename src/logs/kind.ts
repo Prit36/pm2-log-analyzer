@@ -1,5 +1,5 @@
 /**
- * Which kind of log a file is. The desktop app decides the same in `desktop/src/classifier.rs`;
+ * Which kind of log a file is. The desktop app decides the same in `desktop/src/kind.rs`;
  * `tests/unit/logKinds.json` holds both to one set of cases.
  */
 

@@ -4,9 +4,11 @@ Ordered by value. Move finished ones to [progress.md](progress.md).
 
 ## Rust
 
-- [ ] `desktop/src/lib.rs` (2,500 lines) holds three import pipelines. Delete the one nothing calls,
-      split the rest by task, and join the two that are left if imports stay as fast.
 - [ ] PM2, Mongo, Nginx and Xlsx cores have no tests of their own.
+
+- [ ] The PM2 report is put together twice, in `desktop/src/pm2/report.rs` and in `src/parser/`. The
+      contract tests hold them together; `pm2-core` could do it for both.
+- [ ] The filters of a MongoDB report are passed as 9 to 13 single arguments.
 
 ## Frontend
 

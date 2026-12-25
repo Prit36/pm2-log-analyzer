@@ -15,7 +15,7 @@ One analyzer for PM2, MongoDB and Nginx logs, with one user interface and two en
 |---|---|---|
 | Interface | `src/` (SolidJS) | the same `src/`, in WebView2 |
 | Reads files | `File` streams, or whole in workers | `desktop/src` reads or maps them |
-| Unpacks | `wasm/{zip,rar,archive}-core` in workers | the same crates natively, plus zlib-rs-free own inflate |
+| Unpacks | `wasm/{zip,rar}-core` in workers | `archive-core`, `inflate-core` and `unrar-rs`, which those two wrap |
 | Parses | `wasm/{pm2,mongo,nginx}-core` in workers | the same crates natively, in threads |
 | Merges | the PM2 parts in TypeScript, the others in Rust | all in Rust |
 | Sends reports | `postMessage` | JSON over a loopback HTTP server |
@@ -25,21 +25,20 @@ opens its Clients view. There is no server, account or permission model.
 
 ## Crates
 
-```
-desktop (app)
- ├── pm2-core ── simd-core, pool-core (native)
- ├── mongo-core ── simd-core, json-core, pool-core (native)
- ├── nginx-core ── pm2-core, simd-core, json-core, js-core (wasm), pool-core (native)
- ├── archive-core ── inflate-core
- ├── rar-core, zip-core ── inflate-core, js-core (wasm)
- └── xlsx-core ── (own deflate)
-```
+Each may use those below it.
 
-- `simd-core` scans bytes, `json-core` reads and writes JSON, `js-core` is the bridge to
-  JavaScript, `pool-core` runs threads natively. None knows about logs.
-- `pm2-core`, `mongo-core`, `nginx-core` each own one log format: parsing, storage, filtering.
-- `inflate-core`, `archive-core`, `zip-core`, `rar-core`, `xlsx-core` own file formats.
-- There are no crates from outside, except the vendored `wasm/vendor/unrar-rs`.
+| Crates | What they own |
+|---|---|
+| `desktop` (`app`) | the window, files, and what is loaded; one module for each kind of log, and `import` |
+| `nginx-core` | access logs: parsing, storage, filters, reports. Takes the latency histogram and the path rules from `pm2-core` |
+| `pm2-core`, `mongo-core` | the same for PM2 and MongoDB logs |
+| `zip-core`, `rar-core`, `xlsx-core` | the archive decoders and the Excel writer as the browser's workers call them |
+| `vendor/unrar-rs` | RAR, for both targets |
+| `archive-core` | 7z, XZ, Bzip2, LZMA, PPMd and TAR |
+| `inflate-core` | Deflate and GZIP |
+| `json-core`, `js-core`, `simd-core`, `pool-core` | JSON, calls from and to JavaScript, byte search and checksums, threads on the desktop. None knows about logs |
+
+There are no crates from outside, except the vendored `unrar-rs`.
 
 ## Who owns which state
 

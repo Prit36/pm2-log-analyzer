@@ -97,13 +97,13 @@ fn quoted<'a>(line: &'a [u8], cursor: &mut usize) -> Option<Cow<'a, [u8]>> {
                 let mut offset = 0;
                 while offset < raw.len() {
                     if raw[offset] == b'\\' && offset + 1 < raw.len() {
-                        if raw[offset + 1] == b'x' && offset + 3 < raw.len() {
-                            if let (Some(a), Some(b)) = (hex(raw[offset + 2]), hex(raw[offset + 3]))
-                            {
-                                decoded.push(a * 16 + b);
-                                offset += 4;
-                                continue;
-                            }
+                        if raw[offset + 1] == b'x'
+                            && offset + 3 < raw.len()
+                            && let (Some(a), Some(b)) = (hex(raw[offset + 2]), hex(raw[offset + 3]))
+                        {
+                            decoded.push(a * 16 + b);
+                            offset += 4;
+                            continue;
                         }
                         offset += 1;
                     }
@@ -444,11 +444,6 @@ fn timings(line: &[u8], mut cursor: usize) -> Timings {
         upstream_ms,
         invalid,
     }
-}
-
-/// Structural format detection used before the generic HTTP/PM2 classifier.
-pub fn is_access_line(line: &[u8]) -> bool {
-    parse(line).is_some()
 }
 
 fn compact_key(ms: f32) -> i16 {
