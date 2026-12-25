@@ -2,8 +2,7 @@
 
 use super::decoded::DecodedEndpoint;
 use super::{Engine, INVALID_RELHIST_KEY, PackedEntry};
-use crate::normalize::NormalizeMode;
-use crate::relhist::{EndpointHist, relhist_key};
+use request_core::{EndpointHist, NormalizeMode, latency_key};
 use simd_core::hash_bytes;
 
 /// Per-endpoint accumulators for one filtered aggregation pass: one cache line each.
@@ -25,7 +24,7 @@ impl EndpointAcc {
         Self {
             key,
             next,
-            sketch: EndpointHist::new(),
+            sketch: EndpointHist::default(),
             count: 0,
             sum: 0.0,
             min: f32::INFINITY,
@@ -311,7 +310,7 @@ fn decoded_endpoint(
 /// Compact an entry's duration bucket key onto `i16`, keeping `i16::MIN` invalid.
 #[inline]
 pub(super) fn compact_hist_key(duration: f32) -> i16 {
-    relhist_key(duration)
+    latency_key(duration)
         .map(|key| key.clamp((i16::MIN + 1) as i32, i16::MAX as i32) as i16)
         .unwrap_or(INVALID_RELHIST_KEY)
 }

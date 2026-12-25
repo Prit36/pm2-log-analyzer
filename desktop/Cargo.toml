@@ -21,6 +21,7 @@ archive-core = { path = "../wasm/archive-core" }
 inflate-core = { path = "../wasm/inflate-core" }
 json-core = { path = "../wasm/json-core" }
 pool-core = { path = "../wasm/pool-core" }
+request-core = { path = "../wasm/request-core" }
 simd-core = { path = "../wasm/simd-core" }
 unrar-rs = { path = "../wasm/vendor/unrar-rs" }
 

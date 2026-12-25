@@ -6,7 +6,8 @@ mod report;
 use std::sync::{Arc, Mutex};
 
 use json_core::from_json;
-use pm2_core::{DecodedPartial, NormalizeMode, Pm2Engine};
+use pm2_core::{DecodedPartial, Pm2Engine};
+use request_core::NormalizeMode;
 
 use crate::commands::App;
 use crate::import::{LogContent, Progress};

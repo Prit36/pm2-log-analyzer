@@ -11,10 +11,10 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 js-core = { path = "../js-core" }
 json-core = { path = "../json-core" }
-simd-core = { path = "../simd-core" }
-
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
 pool-core = { path = "../pool-core" }
+request-core = { path = "../request-core" }
+simd-core = { path = "../simd-core" }
+wire-core = { path = "../wire-core" }
 
 [lints]
 workspace = true

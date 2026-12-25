@@ -5,7 +5,8 @@
 //! JSON and hands it to the store.
 
 use json_core::to_json;
-use pm2_core::{CronEv, DailyAcc, EndpointHist, HourlyAcc, Pm2Engine};
+use pm2_core::{CronEv, DailyAcc, HourlyAcc, Pm2Engine};
+use request_core::{EndpointHist, RelHist};
 use simd_core::{HashMap, HashSet};
 
 use super::cron::{aggregate_cron, build_cron_summary, CronRow, CronSummary};
@@ -229,7 +230,7 @@ struct PartialTotals {
     max: f32,
     errors: u32,
     slow: u32,
-    sketch: pm2_core::RelHist,
+    sketch: RelHist,
     has_summary: bool,
 }
 
@@ -242,7 +243,7 @@ impl PartialTotals {
             max: 0.0,
             errors: 0,
             slow: 0,
-            sketch: pm2_core::RelHist::new(),
+            sketch: RelHist::default(),
             has_summary: false,
         }
     }

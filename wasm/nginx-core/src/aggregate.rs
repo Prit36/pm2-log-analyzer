@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 
 use json_core::{from_json, to_json};
-use pm2_core::{LATENCY_BIN_EDGES_MS, LATENCY_BINS, NormalizeMode, normalize_into};
+use request_core::{LATENCY_BINS, NormalizeMode, bucket_ms, latency_bin, normalize_into};
 use simd_core::{HashMap, HashSet, hash_bytes};
 
 use crate::time::{SLOT_MINUTES, SLOTS_PER_DAY, SLOTS_PER_HOUR, date_label, parse_date, slot_ms};
@@ -142,7 +142,7 @@ pub struct Summary {
     pub unique_clients: usize,
     pub request_time: Latency,
     pub upstream_time: Latency,
-    /// Timed requests per latency bin (`pm2_core::LATENCY_BIN_EDGES_MS`); empty if untimed.
+    /// Timed requests per latency bin (`request_core::LATENCY_BIN_EDGES_MS`); empty if untimed.
     pub request_bins: Vec<u64>,
     pub upstream_bins: Vec<u64>,
 }
@@ -530,10 +530,10 @@ impl TimingAcc {
         let mut rank = 0u64;
         let mut next = 0;
         for (key, count) in buckets {
-            let value = if key == i16::MIN + 1 {
+            let value = if key == ZERO_KEY {
                 0.0
             } else {
-                bucket_value(key).clamp(f64::from(self.min), f64::from(self.max))
+                bucket_ms(i32::from(key)).clamp(f64::from(self.min), f64::from(self.max))
             };
             rank += count;
             while next < targets.len() && rank as f64 > targets[next] {
@@ -554,9 +554,9 @@ impl TimingAcc {
             let value = if key == ZERO_KEY {
                 0.0
             } else {
-                bucket_value(key)
+                bucket_ms(i32::from(key))
             };
-            bins[LATENCY_BIN_EDGES_MS.partition_point(|&edge| edge <= value)] += count;
+            bins[latency_bin(value)] += count;
         }
         bins
     }
@@ -595,16 +595,6 @@ impl TimingAcc {
 
 fn round(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
-}
-
-fn bucket_value(key: i16) -> f64 {
-    static VALUES: std::sync::OnceLock<[f64; 512]> = std::sync::OnceLock::new();
-    if (0..512).contains(&key) {
-        VALUES.get_or_init(|| std::array::from_fn(|k| (1.01f64 / 0.99).powf(k as f64 - 0.5)))
-            [key as usize]
-    } else {
-        (1.01f64 / 0.99).powf(f64::from(key) - 0.5)
-    }
 }
 
 #[derive(Default)]

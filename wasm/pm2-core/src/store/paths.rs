@@ -1,7 +1,7 @@
 //! Path, date, and normalize-mode interning.
 
 use super::{Engine, PATH_CACHE_SLOTS, PathSlot};
-use crate::normalize::{NormalizeMode, normalize_into};
+use request_core::{NormalizeMode, normalize_into};
 use simd_core::HashSet;
 
 impl Engine {

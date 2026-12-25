@@ -6,7 +6,7 @@ use crate::parse::Address;
 impl Engine {
     /// Decodes a serialized shard and merges it into `self`.
     pub fn merge_shard_bytes(&mut self, data: &[u8]) -> Result<(), &'static str> {
-        self.merge(Self::decode_shard(data)?);
+        self.merge(wire_core::decode(data)?);
         Ok(())
     }
 

@@ -3,6 +3,18 @@
 Newest first. Every entry is one or more commits, checked with `pnpm lint`, `pnpm build`, the crate
 tests and `pnpm test:contract`, and names what was found on the way.
 
+## 6. What the cores share
+
+- `request-core` has the path rules and the latency buckets, quantiles and bins. They were part of
+  `pm2-core`, on which `nginx-core` had to depend behind a feature flag; `mongo-core` had a copy of
+  the bins, `nginx-core` one of the bucket values.
+- `wire-core` writes and reads what the browser's workers send each other. Two hand-written
+  formats became lists of fields.
+- `pool-core` runs on Wasm too, one thing after the other, so cores need no second version of code
+  that uses threads.
+- Tests for the latency buckets, which had none.
+- Found and fixed: a MongoDB part that could not be read was left out without a word.
+
 ## 5. The desktop always uses Rust
 
 - Pasted text goes to Rust like files do, so the page no longer asks which engine holds the loaded

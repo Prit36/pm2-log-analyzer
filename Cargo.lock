@@ -13,6 +13,7 @@ dependencies = [
  "nginx-core",
  "pm2-core",
  "pool-core",
+ "request-core",
  "simd-core",
  "unrar-rs",
 ]
@@ -50,7 +51,9 @@ dependencies = [
  "js-core",
  "json-core",
  "pool-core",
+ "request-core",
  "simd-core",
+ "wire-core",
 ]
 
 [[package]]
@@ -59,8 +62,9 @@ version = "0.1.0"
 dependencies = [
  "js-core",
  "json-core",
- "pm2-core",
+ "request-core",
  "simd-core",
+ "wire-core",
 ]
 
 [[package]]
@@ -68,6 +72,7 @@ name = "pm2-core"
 version = "0.1.0"
 dependencies = [
  "js-core",
+ "request-core",
  "simd-core",
 ]
 
@@ -85,6 +90,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "request-core"
+version = "0.1.0"
+dependencies = [
+ "simd-core",
+]
+
+[[package]]
 name = "simd-core"
 version = "0.1.0"
 
@@ -94,6 +106,13 @@ version = "0.11.0"
 dependencies = [
  "archive-core",
  "pool-core",
+ "simd-core",
+]
+
+[[package]]
+name = "wire-core"
+version = "0.1.0"
+dependencies = [
  "simd-core",
 ]
 

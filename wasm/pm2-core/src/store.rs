@@ -19,9 +19,8 @@ mod paths;
 mod timeline;
 mod wire;
 
-use crate::normalize::NormalizeMode;
-use crate::relhist::RelHist;
 use aggregate::{SettledEndpoints, SummaryRecord, compact_hist_key};
+use request_core::{NormalizeMode, RelHist};
 use simd_core::{HashSet, hash_bytes};
 use std::hash::{Hash, Hasher};
 use wire::PartialWire;
@@ -168,7 +167,7 @@ impl HourlyAcc {
             error_count: 0,
             sum: 0.0,
             max: 0.0,
-            sketch: RelHist::new(),
+            sketch: RelHist::default(),
         }
     }
 
@@ -241,7 +240,7 @@ impl DailyAcc {
             slow_count: 0,
             sum: 0.0,
             max: 0.0,
-            sketch: RelHist::new(),
+            sketch: RelHist::default(),
             hourly: std::array::from_fn(|_| HourlyAcc::new()),
         }
     }

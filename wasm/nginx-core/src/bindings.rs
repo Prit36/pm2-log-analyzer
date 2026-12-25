@@ -30,7 +30,7 @@ js_core::export! {
         }
         pub fn partial(&mut self, filters_json: &str) -> Result<Vec<u8>, String> {
             let filters: Filters = json_core::parse(filters_json)?;
-            Ok(self.inner.aggregate(&filters).encode())
+            Ok(wire_core::encode(&self.inner.aggregate(&filters)))
         }
     }
 }
@@ -47,7 +47,7 @@ js_core::export! {
             }
         }
         pub fn add_partial(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
-            self.inner.merge(Partial::decode(bytes)?);
+            self.inner.merge(wire_core::decode(bytes)?);
             Ok(())
         }
         pub fn finish(&mut self, filters_json: &str) -> Result<String, String> {

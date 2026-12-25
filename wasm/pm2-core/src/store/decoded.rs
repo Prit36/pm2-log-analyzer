@@ -1,7 +1,7 @@
 //! Decoded PM2 partials: Rust-side accumulators for the native finalize path.
 
 use super::wire::{PARTIAL_MAGIC, WIRE_VERSION, WireReader};
-use crate::relhist::{EndpointHist, RelHist};
+use request_core::{EndpointHist, RelHist};
 use simd_core::{HashMap, hash_bytes};
 use std::collections::hash_map::Entry;
 
@@ -203,7 +203,7 @@ impl MergedDecoded {
             errors: 0,
             slow: 0,
             has_summary: false,
-            sketch: RelHist::new(),
+            sketch: RelHist::default(),
             maps: [(total_endpoints / 2).max(4096), 1024, 512, 256, 256, 256]
                 .map(|capacity| HashMap::with_capacity_and_hasher(capacity, Default::default())),
         }

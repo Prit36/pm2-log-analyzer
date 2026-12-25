@@ -450,7 +450,7 @@ fn compact_key(ms: f32) -> i16 {
     if ms == 0.0 {
         return i16::MIN + 1;
     }
-    pm2_core::relhist_key(ms).map_or(i16::MIN, |key| {
+    request_core::latency_key(ms).map_or(i16::MIN, |key| {
         key.clamp(i16::MIN as i32 + 2, i16::MAX as i32) as i16
     })
 }

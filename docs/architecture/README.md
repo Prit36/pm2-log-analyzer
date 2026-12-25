@@ -30,13 +30,13 @@ Each may use those below it.
 | Crates | What they own |
 |---|---|
 | `desktop` (`app`) | the window, files, and what is loaded; one module for each kind of log, and `import` |
-| `nginx-core` | access logs: parsing, storage, filters, reports. Takes the latency histogram and the path rules from `pm2-core` |
-| `pm2-core`, `mongo-core` | the same for PM2 and MongoDB logs |
+| `pm2-core`, `mongo-core`, `nginx-core` | one kind of log each: parsing, storage, filters, reports |
+| `request-core` | what the kinds share: which endpoint a path belongs to, and how durations count |
 | `zip-core`, `rar-core`, `xlsx-core` | the archive decoders and the Excel writer as the browser's workers call them |
 | `vendor/unrar-rs` | RAR, for both targets |
 | `archive-core` | 7z, XZ, Bzip2, LZMA, PPMd and TAR |
 | `inflate-core` | Deflate and GZIP |
-| `json-core`, `js-core`, `simd-core`, `pool-core` | JSON, calls from and to JavaScript, byte search and checksums, threads on the desktop. None knows about logs |
+| `json-core`, `wire-core`, `js-core`, `simd-core`, `pool-core` | JSON, values that one worker sends another, calls from and to JavaScript, byte search and checksums, threads (on Wasm the same calls run one after the other). None knows about logs |
 
 There are no crates from outside, except the vendored `unrar-rs`.
 

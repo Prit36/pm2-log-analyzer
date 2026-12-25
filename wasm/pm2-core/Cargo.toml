@@ -8,12 +8,9 @@ license = "MIT"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-[features]
-default = ["wasm-bindings"]
-wasm-bindings = ["dep:js-core"]
-
 [dependencies]
-js-core = { path = "../js-core", optional = true }
+js-core = { path = "../js-core" }
+request-core = { path = "../request-core" }
 simd-core = { path = "../simd-core" }
 
 [lints]

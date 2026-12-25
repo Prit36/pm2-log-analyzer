@@ -10,8 +10,7 @@ use simd_core::HashMap;
 
 use super::aggregate::{SummaryRecord, status_bounds};
 use super::{Engine, HOURS_PER_DATE, INVALID_RELHIST_KEY, PathSlot};
-use crate::normalize::NormalizeMode;
-use crate::relhist::{EndpointHist, RelHist};
+use request_core::{EndpointHist, NormalizeMode, RelHist};
 
 /// One endpoint's hits in one hour of one date.
 pub struct TimelineBucket {
@@ -38,7 +37,7 @@ impl TimelineBucket {
             sum: 0.0,
             max: 0.0,
             slot,
-            sketch: EndpointHist::new(),
+            sketch: EndpointHist::default(),
         }
     }
 
@@ -104,7 +103,7 @@ impl StatusStat {
             sum: 0.0,
             min: f32::INFINITY,
             max: 0.0,
-            sketch: EndpointHist::new(),
+            sketch: EndpointHist::default(),
         }
     }
 

@@ -1,0 +1,12 @@
+[package]
+name = "request-core"
+version = "0.1.0"
+edition = "2024"
+description = "What the logs of all servers have in common: endpoints and latencies"
+license = "MIT"
+
+[dependencies]
+simd-core = { path = "../simd-core" }
+
+[lints]
+workspace = true

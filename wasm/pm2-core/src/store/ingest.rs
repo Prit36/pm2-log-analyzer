@@ -4,8 +4,8 @@ use super::{
     Engine, HOUR_STAMP_LEN, INGEST_CAP, LINE_EXTEND, StreamCursor, UNDATED, UNMATCHED_SAMPLE_LEN,
     UNMATCHED_SAMPLE_LIMIT, encode_cron_vec, encode_unmatched_vec,
 };
-use crate::normalize::NormalizeMode;
 use crate::parse::{LineKind, parse_line_bytes};
+use request_core::NormalizeMode;
 use simd_core::{find_byte, positions};
 
 impl Engine {

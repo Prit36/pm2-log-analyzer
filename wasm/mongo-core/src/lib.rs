@@ -148,8 +148,8 @@ js_core::export! {
         }
 
         /// Merge shard byte array directly into this engine
-        pub fn merge_shard_bytes(&mut self, data: &[u8]) {
-            let _ = self.inner.merge_shard_bytes(data);
+        pub fn merge_shard_bytes(&mut self, data: &[u8]) -> Result<(), &'static str> {
+            self.inner.merge_shard_bytes(data)
         }
 
         /// Merge another MongoEngine into this one

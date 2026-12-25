@@ -11,8 +11,9 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 js-core = { path = "../js-core" }
 json-core = { path = "../json-core" }
-pm2-core = { path = "../pm2-core", default-features = false }
+request-core = { path = "../request-core" }
 simd-core = { path = "../simd-core" }
+wire-core = { path = "../wire-core" }
 
 [lints]
 workspace = true

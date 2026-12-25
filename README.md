@@ -583,11 +583,13 @@ Benchmark histories and stage breakdowns are appended to `scripts/bench/*_histor
 │   │   ├── win32.rs       # Windows and WebView2 calls
 │   │   └── lib.rs         # What is loaded, and the start of the app
 ├── wasm/
-│   ├── pm2-core/          # Rust crate: PM2 parsing, normalization, RelHist
+│   ├── pm2-core/          # Rust crate: PM2 parsing and aggregation
 │   ├── mongo-core/        # Rust crate: MongoDB JSON parsing, query fingerprinting
 │   ├── nginx-core/        # Rust crate: Nginx combined parsing and aggregation
+│   ├── request-core/      # Rust crate: endpoint paths and latency histograms, for all kinds of logs
 │   ├── simd-core/         # Rust crate: AVX2 / SSE2 / SIMD128 byte scanning, checksums, hash tables
 │   ├── json-core/         # Rust crate: JSON reading and writing, number formatting
+│   ├── wire-core/         # Rust crate: Rust values as bytes, from one Wasm worker to another
 │   ├── pool-core/         # Rust crate: thread pool of the desktop app
 │   ├── js-core/           # Rust crate: calls between the Wasm cores and JavaScript
 │   ├── inflate-core/      # Rust crate: deflate and Gzip decoding, also from the middle of a stream

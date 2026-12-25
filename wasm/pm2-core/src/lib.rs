@@ -1,10 +1,5 @@
 //! PM2 log analyzer Wasm core: parse bytes → columnar store → filter reagg.
 
-pub use normalize::{NormalizeMode, normalize_into};
-pub use relhist::{EndpointHist, RelHist};
-pub use relhist::{LATENCY_BIN_EDGES_MS, LATENCY_BINS, latency_bin_of_key, relhist_key};
-#[cfg(not(feature = "wasm-bindings"))]
-pub use store::merge_pm2_columns;
 pub use store::{
     CronEv, DailyAcc, DecodedEndpoint, DecodedPartial, DecodedSummary, EndpointDetail, Engine,
     HourCell, HourlyAcc, PathStat, StatusStat, TimelineBucket, decode_pm2_partial, encode_cron_vec,
@@ -12,12 +7,9 @@ pub use store::{
     encode_unmatched_vec, merge_decoded_partials, merge_pm2_partials, merge_two_decoded,
 };
 
-mod normalize;
 mod parse;
-mod relhist;
 mod store;
 
-#[cfg(feature = "wasm-bindings")]
 js_core::export! {
     /// Merges the PM2P partials of the shards into the columns of the browser's API table.
     pub fn merge_pm2_columns(
@@ -32,12 +24,10 @@ js_core::export! {
 }
 
 /// The engine of JavaScript and the desktop app.
-#[cfg(feature = "wasm-bindings")]
 pub struct Pm2Engine {
     inner: Engine,
 }
 
-#[cfg(feature = "wasm-bindings")]
 impl Pm2Engine {
     pub fn inner(&self) -> &Engine {
         &self.inner
@@ -137,7 +127,6 @@ impl Pm2Engine {
     }
 }
 
-#[cfg(feature = "wasm-bindings")]
 js_core::export! {
     impl Pm2Engine {
         pub fn new() -> Pm2Engine {
@@ -292,7 +281,6 @@ js_core::export! {
     }
 }
 
-#[cfg(feature = "wasm-bindings")]
 impl Default for Pm2Engine {
     fn default() -> Self {
         Self::new()

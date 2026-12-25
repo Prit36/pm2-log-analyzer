@@ -2,7 +2,7 @@
 
 use super::aggregate::Slots;
 use super::{CronEv, DailyAcc, DecodedSummary, HourlyAcc};
-use crate::relhist::{LATENCY_BINS, RelHist, latency_bin_of_key};
+use request_core::{LATENCY_BINS, RelHist, latency_bin_of_key};
 use simd_core::HashMap;
 use std::collections::hash_map::Entry;
 
@@ -266,7 +266,7 @@ impl MergedPartials {
             max: 0.0,
             errors: 0,
             slow: 0,
-            sketch: RelHist::new(),
+            sketch: RelHist::default(),
             endpoints: HashMap::with_capacity_and_hasher(512, Default::default()),
         }
     }

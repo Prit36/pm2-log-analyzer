@@ -12,24 +12,11 @@ use crate::fingerprint::{pattern_fields, plan_indexes};
 use crate::store::{Engine, Interner, NONE, Row};
 use filter::{IssueTotals, Selection};
 use json_core::Json;
+use pool_core::{map, threads};
 use tally::{Bucket, DurationBins, HOUR_MS, Ranked, Tally};
 
 pub use filter::Filters;
 pub use users::{LogQuery, log as user_log};
-
-/// `each` of the items, on many threads.
-#[cfg(not(target_family = "wasm"))]
-use pool_core::{map, threads};
-
-#[cfg(target_family = "wasm")]
-fn map<I: IntoIterator, R>(items: I, each: impl Fn(I::Item) -> R) -> Vec<R> {
-    items.into_iter().map(each).collect()
-}
-
-#[cfg(target_family = "wasm")]
-fn threads() -> usize {
-    1
-}
 
 /// Queries listed in a report's `operations`.
 const MAX_OPERATIONS: usize = 300;

@@ -276,7 +276,7 @@ impl Engine {
         self.carry.extend_from_slice(&bytes[start..]);
         // Group this window's new endpoints for the dashboard's default mode in one
         // batch, so the first aggregate after a parse only walks rows.
-        self.normalize_pending(pm2_core::NormalizeMode::CollapseIds);
+        self.normalize_pending(request_core::NormalizeMode::CollapseIds);
     }
 
     /// Reads the complete lines from `start` on; returns where the last partial one starts.
