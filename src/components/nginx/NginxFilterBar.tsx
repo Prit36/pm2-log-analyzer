@@ -1,10 +1,10 @@
 import { For, Show } from "solid-js";
-import { filterNginx, resetNginxFilters } from "../../hooks/useNginxParserWorker";
+import { applyFilters, resetFilters } from "../../session/reports";
 import { statusText } from "../../nginx/describe";
 import { countActiveNginxFilters } from "../../nginx/types";
-import type { NormalizeMode, StatusFamily } from "../../parser";
+import type { NormalizeMode, StatusFamily } from "../../logs/requests";
 import { nginxState, nginxStore, NGINX_VIEWS } from "../../store/nginxStore";
-import { formatDate } from "../../utils/format";
+import { formatDate } from "../../preferences/numbers";
 import {
   filterBarClass,
   FilterSelect,
@@ -14,10 +14,8 @@ import {
   ViewTabs,
 } from "../ui/filters";
 import { MinMsField, SearchInput, Segmented } from "../ui/primitives";
-import { MODE_THEME } from "../ui/theme";
+import { KIND_THEME } from "../ui/theme";
 import { NGINX_VIEW_INFO } from "./views";
-
-const { setActiveView } = nginxStore.getState();
 
 const GROUPINGS: { value: NormalizeMode; label: string }[] = [
   { value: "collapseIds", label: "Group by route" },
@@ -36,12 +34,12 @@ const FAMILIES: [StatusFamily, number][] = [
 export function NginxViewTabs() {
   return (
     <ViewTabs
-      mode="nginx"
+      kind="nginx"
       label="Nginx views"
       views={NGINX_VIEWS}
       info={NGINX_VIEW_INFO}
       active={nginxState.activeView}
-      onSelect={setActiveView}
+      onSelect={nginxStore.getState().setActiveView}
     />
   );
 }
@@ -59,24 +57,26 @@ export function NginxFilterBar() {
   };
 
   return (
-    <fieldset disabled={nginxState.isParsing} class={filterBarClass}>
+    <div class={filterBarClass}>
       <div class="flex flex-wrap items-center gap-2">
         <SearchInput
           label="Search paths or client IPs"
           testId="nginx-filter-search"
           value={filters().query}
-          onInput={(query) => filterNginx({ query })}
-          ring={MODE_THEME.nginx.ring}
+          onInput={(query) => applyFilters("nginx", { query })}
+          ring={KIND_THEME.nginx.ring}
           shortcut
           class="min-w-56 flex-1 max-sm:w-full max-sm:flex-none"
         />
         <Show when={methods().length > 1 || filters().methods.length > 0}>
           <FilterSelect
-            mode="nginx"
+            kind="nginx"
             label="Method"
             idle="all"
             value={filters().methods[0] ?? "all"}
-            onChange={(method) => filterNginx({ methods: method === "all" ? [] : [method] })}
+            onChange={(method) =>
+              applyFilters("nginx", { methods: method === "all" ? [] : [method] })
+            }
             options={[
               { value: "all", label: "All methods" },
               ...methods().map((method) => ({ value: method, label: method })),
@@ -85,12 +85,12 @@ export function NginxFilterBar() {
         </Show>
         <Show when={dates().length > 1 || filters().dateFilter !== "all"}>
           <FilterSelect
-            mode="nginx"
+            kind="nginx"
             label="Date"
             testId="nginx-filter-date"
             idle="all"
             value={filters().dateFilter}
-            onChange={(dateFilter) => filterNginx({ dateFilter })}
+            onChange={(dateFilter) => applyFilters("nginx", { dateFilter })}
             options={[
               { value: "all", label: "All days" },
               ...dates().map((date) => ({ value: date, label: formatDate(date) })),
@@ -98,13 +98,13 @@ export function NginxFilterBar() {
           />
         </Show>
         <FilterSelect
-          mode="nginx"
+          kind="nginx"
           label="Path grouping"
           idle="collapseIds"
           value={filters().normalizeMode}
           onChange={(picked) => {
             const mode = GROUPINGS.find(({ value }) => value === picked);
-            if (mode) filterNginx({ normalizeMode: mode.value });
+            if (mode) applyFilters("nginx", { normalizeMode: mode.value });
           }}
           options={GROUPINGS}
         />
@@ -112,13 +112,13 @@ export function NginxFilterBar() {
           <Segmented
             label="Timing"
             testId="nginx-filter-metric"
-            activeClass={MODE_THEME.nginx.segActive}
+            activeClass={KIND_THEME.nginx.segActive}
             value={filters().metric}
             options={[
               { value: "request", label: "Request time" },
               { value: "upstream", label: "Upstream time" },
             ]}
-            onChange={(metric) => filterNginx({ metric })}
+            onChange={(metric) => applyFilters("nginx", { metric })}
           />
         </Show>
         <Show when={timings().any}>
@@ -127,7 +127,7 @@ export function NginxFilterBar() {
             testId="nginx-filter-min-ms"
             class="focus-within:border-violet-500 focus-within:ring-violet-500/20"
             value={filters().minMs}
-            onChange={(minMs) => filterNginx({ minMs })}
+            onChange={(minMs) => applyFilters("nginx", { minMs })}
           />
         </Show>
       </div>
@@ -139,11 +139,11 @@ export function NginxFilterBar() {
           class="flex flex-wrap gap-1"
         >
           <ToggleChip
-            mode="nginx"
+            kind="nginx"
             label="All status"
             count={familyCounts().reduce((sum, count) => sum + count, 0)}
             active={filters().statusFamily === "all" && filters().statusCode === 0}
-            onClick={() => filterNginx({ statusFamily: "all", statusCode: 0 })}
+            onClick={() => applyFilters("nginx", { statusFamily: "all", statusCode: 0 })}
           />
           <For each={FAMILIES}>
             {([family, index]) => {
@@ -152,12 +152,15 @@ export function NginxFilterBar() {
               return (
                 <Show when={count() > 0 || active()}>
                   <ToggleChip
-                    mode="nginx"
+                    kind="nginx"
                     label={family}
                     count={count()}
                     active={active()}
                     onClick={() =>
-                      filterNginx({ statusFamily: active() ? "all" : family, statusCode: 0 })
+                      applyFilters("nginx", {
+                        statusFamily: active() ? "all" : family,
+                        statusCode: 0,
+                      })
                     }
                   />
                 </Show>
@@ -169,7 +172,7 @@ export function NginxFilterBar() {
           {(status) => (
             <PickedChip
               label={`${status()} ${statusText(status())}`}
-              onRemove={() => filterNginx({ statusCode: 0 })}
+              onRemove={() => applyFilters("nginx", { statusCode: 0 })}
             />
           )}
         </Show>
@@ -178,17 +181,17 @@ export function NginxFilterBar() {
             <PickedChip
               label={focus.label}
               onRemove={() =>
-                filterNginx({ focus: filters().focus.filter((other) => other !== focus) })
+                applyFilters("nginx", { focus: filters().focus.filter((other) => other !== focus) })
               }
             />
           )}
         </For>
         <ResetButton
           active={countActiveNginxFilters(filters())}
-          onClick={resetNginxFilters}
+          onClick={() => resetFilters("nginx")}
           testId="nginx-reset-filters"
         />
       </div>
-    </fieldset>
+    </div>
   );
 }

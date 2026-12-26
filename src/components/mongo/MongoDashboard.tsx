@@ -1,6 +1,5 @@
 import { Match, Show, Switch } from "solid-js";
 import { mongoState } from "../../store/mongoStore";
-import { PageHeader } from "../shell/PageHeader";
 import { EventsView } from "./MongoEvents";
 import { MongoFilterBar, MongoViewTabs } from "./MongoFilterBar";
 import { MongoInspector } from "./MongoInspector";
@@ -13,13 +12,11 @@ import {
   QueriesView,
   UsersView,
 } from "./MongoViews";
-import { MONGO_VIEW_INFO } from "./views";
 
 export default function MongoDashboard() {
   const view = () => mongoState.activeView;
   return (
-    <div class="rise-children mx-auto flex w-full max-w-[1600px] flex-col gap-3 px-3 pb-8 lg:px-6">
-      <PageHeader mode="mongo" title={MONGO_VIEW_INFO[view()].label} />
+    <>
       <MongoViewTabs />
       {/* Server events are not queries, so the query totals and filters do not apply to them. */}
       <Show when={view() !== "events"}>
@@ -50,6 +47,6 @@ export default function MongoDashboard() {
         </Match>
       </Switch>
       <MongoInspector />
-    </div>
+    </>
   );
 }

@@ -1,0 +1,224 @@
+[
+  {
+    "name": "error-logs.ZIP",
+    "head": [],
+    "listed": true,
+    "kind": "archive"
+  },
+  {
+    "name": "error-logs.rar",
+    "head": [],
+    "listed": true,
+    "kind": "archive"
+  },
+  {
+    "name": "error-logs.7z",
+    "head": [],
+    "listed": true,
+    "kind": "archive"
+  },
+  {
+    "name": "error-logs.tar",
+    "head": [],
+    "listed": true,
+    "kind": "archive"
+  },
+  {
+    "name": "error-logs.tgz",
+    "head": [],
+    "listed": true,
+    "kind": "archive"
+  },
+  {
+    "name": "error-logs.tar.gz",
+    "head": [],
+    "listed": true,
+    "kind": "archive"
+  },
+  {
+    "name": "error-logs.tbz",
+    "head": [],
+    "listed": true,
+    "kind": "archive"
+  },
+  {
+    "name": "error-logs.tbz2",
+    "head": [],
+    "listed": true,
+    "kind": "archive"
+  },
+  {
+    "name": "error-logs.tar.BZ2",
+    "head": [],
+    "listed": true,
+    "kind": "archive"
+  },
+  {
+    "name": "error-logs.tar.xz",
+    "head": [],
+    "listed": true,
+    "kind": "archive"
+  },
+  {
+    "name": "error-logs.txz",
+    "head": [],
+    "listed": true,
+    "kind": "archive"
+  },
+  {
+    "name": "data.txt",
+    "head": [80, 75, 3, 4],
+    "listed": true,
+    "kind": "archive"
+  },
+  {
+    "name": "data.txt",
+    "head": [31, 139],
+    "listed": true,
+    "kind": "archive"
+  },
+  {
+    "name": "data.txt",
+    "head": [82, 97, 114, 33, 26, 7],
+    "listed": true,
+    "kind": "archive"
+  },
+  {
+    "name": "data.txt",
+    "head": [55, 122, 188, 175, 39, 28],
+    "listed": true,
+    "kind": "archive"
+  },
+  {
+    "name": "data.txt",
+    "head": [66, 90, 104],
+    "listed": true,
+    "kind": "archive"
+  },
+  {
+    "name": "data.txt",
+    "head": [253, 55, 122, 88, 90, 0],
+    "listed": true,
+    "kind": "archive"
+  },
+  {
+    "name": "api-out.log",
+    "head": [82, 97, 114, 33],
+    "listed": true,
+    "kind": "log"
+  },
+  {
+    "name": "api-error.log",
+    "head": [],
+    "listed": true,
+    "kind": "ignored"
+  },
+  {
+    "name": "api-error.log.1.gz",
+    "head": [],
+    "listed": true,
+    "kind": "ignored"
+  },
+  {
+    "name": ".hidden.zip",
+    "head": [],
+    "listed": true,
+    "kind": "ignored"
+  },
+  {
+    "name": "__MACOSX-data.tar",
+    "head": [],
+    "listed": true,
+    "kind": "ignored"
+  },
+  {
+    "name": "data.log",
+    "head": [],
+    "listed": true,
+    "kind": "unknown"
+  },
+  {
+    "name": "data.LoG9",
+    "head": [],
+    "listed": true,
+    "kind": "unknown"
+  },
+  {
+    "name": "data.log10",
+    "head": [],
+    "listed": true,
+    "kind": "unknown"
+  },
+  {
+    "name": "data.log.453",
+    "head": [],
+    "listed": true,
+    "kind": "unknown"
+  },
+  {
+    "name": "data.json",
+    "head": [],
+    "listed": true,
+    "kind": "unknown"
+  },
+  {
+    "name": "data.txt",
+    "head": [],
+    "listed": true,
+    "kind": "unknown"
+  },
+  {
+    "name": "data.out",
+    "head": [],
+    "listed": true,
+    "kind": "unknown"
+  },
+  {
+    "name": "data.err",
+    "head": [],
+    "listed": true,
+    "kind": "unknown"
+  },
+  {
+    "name": "data.1",
+    "head": [],
+    "listed": true,
+    "kind": "unknown"
+  },
+  {
+    "name": "data.png",
+    "head": [],
+    "listed": false,
+    "kind": "unknown"
+  },
+  {
+    "name": "data.logXYZ",
+    "head": [],
+    "listed": false,
+    "kind": "unknown"
+  },
+  {
+    "name": "data.log.2a",
+    "head": [],
+    "listed": false,
+    "kind": "unknown"
+  },
+  {
+    "name": "data.1log",
+    "head": [],
+    "listed": false,
+    "kind": "unknown"
+  },
+  {
+    "name": "data.log-1",
+    "head": [],
+    "listed": false,
+    "kind": "unknown"
+  },
+  {
+    "name": "data.xlsx",
+    "head": [],
+    "listed": false,
+    "kind": "unknown"
+  }
+]

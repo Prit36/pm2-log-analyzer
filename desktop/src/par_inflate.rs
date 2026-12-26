@@ -19,7 +19,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Condvar, Mutex};
 
-use inflate_core::{Decoded, Decoder, Start, Symbols, WINDOW, decode, speculate};
+use inflate_core::{decode, speculate, Decoded, Decoder, Start, Symbols, WINDOW};
 use simd_core::{crc32, crc32_combine, rfind_byte};
 
 /// Compressed bytes per chunk: small enough for a chunk's output to stay in its core's cache.
@@ -159,7 +159,9 @@ impl Ready {
             return after_newline(known).unwrap_or(known).into();
         }
         let mut line = Vec::with_capacity(self.long_line.iter().map(|piece| piece.len()).sum());
-        self.long_line.iter().for_each(|piece| line.extend_from_slice(piece));
+        self.long_line
+            .iter()
+            .for_each(|piece| line.extend_from_slice(piece));
         line.into()
     }
 }
@@ -204,7 +206,10 @@ impl<O: Output> Job<'_, O> {
                 state.working += 1;
             }
             // The chunk this worker decoded last is still in its cache.
-            let ready = state.ready.remove(&latest).or_else(|| state.ready.pop_first().map(|(_, ready)| ready));
+            let ready = state
+                .ready
+                .remove(&latest)
+                .or_else(|| state.ready.pop_first().map(|(_, ready)| ready));
             if let Some(ready) = ready {
                 drop(state);
                 let crc = self.finish(&mut own, &mut symbols, &ready);
@@ -229,10 +234,20 @@ impl<O: Output> Job<'_, O> {
                     decoded = self.decode_ahead(index, &mut decoder, &mut buffers);
                     state = self.state.lock().unwrap();
                 }
-                state.speculated.insert(index, Speculated { guessed, decoded, buffers });
+                state.speculated.insert(
+                    index,
+                    Speculated {
+                        guessed,
+                        decoded,
+                        buffers,
+                    },
+                );
                 latest = index;
                 if let Some(mut link) = state.link.take() {
-                    while let Some(next) = { let linked = state.linked; state.speculated.remove(&linked) } {
+                    while let Some(next) = {
+                        let linked = state.linked;
+                        state.speculated.remove(&linked)
+                    } {
                         let linked = state.linked;
                         if next.guessed
                             && next.decoded.is_none()
@@ -247,7 +262,9 @@ impl<O: Output> Job<'_, O> {
                             break;
                         }
                         drop(state);
-                        let Some((ready, after)) = self.extend(linked, link, next, &mut decoder, &mut symbols) else {
+                        let Some((ready, after)) =
+                            self.extend(linked, link, next, &mut decoder, &mut symbols)
+                        else {
                             self.fail();
                             return None;
                         };
@@ -281,13 +298,29 @@ impl<O: Output> Job<'_, O> {
     }
 
     /// Decode a chunk without knowing what comes before it.
-    fn decode_ahead(&self, index: usize, decoder: &mut Decoder, buffers: &mut Buffers) -> Option<(usize, Decoded)> {
+    fn decode_ahead(
+        &self,
+        index: usize,
+        decoder: &mut Decoder,
+        buffers: &mut Buffers,
+    ) -> Option<(usize, Decoded)> {
         let Buffers { wide, narrow } = buffers;
         let stop = self.stop(index);
         let from = index * self.chunk_bytes * 8;
         let limit = (self.hint * 8).max(1 << 20).min(self.expected + WINDOW);
         let to = stop.min(self.data.len() * 8);
-        speculate(decoder, self.data, from, to, stop, wide, narrow, self.hint, limit, &self.abort)
+        speculate(
+            decoder,
+            self.data,
+            from,
+            to,
+            stop,
+            wide,
+            narrow,
+            self.hint,
+            limit,
+            &self.abort,
+        )
     }
 
     /// Link the chunk at `index` to the one before it.
@@ -299,26 +332,57 @@ impl<O: Output> Job<'_, O> {
         decoder: &mut Decoder,
         symbols: &mut Symbols,
     ) -> Option<(Ready, Link)> {
-        let Speculated { decoded, mut buffers, .. } = chunk;
+        let Speculated {
+            decoded,
+            mut buffers,
+            ..
+        } = chunk;
         let stop = self.stop(index);
-        let Link { end, last, offset, window, long_line } = link;
+        let Link {
+            end,
+            last,
+            offset,
+            window,
+            long_line,
+        } = link;
         let decoded = match decoded {
             // The stream or a block from an earlier chunk reaches past this one.
             _ if last || end >= stop => {
                 buffers.wide.clear();
                 buffers.narrow.clear();
-                Decoded { end, last, narrow_from: 0 }
+                Decoded {
+                    end,
+                    last,
+                    narrow_from: 0,
+                }
             }
             Some((start, decoded)) if start == end => decoded,
             // It began at something that only looked like a block.
             _ => {
-                let start = if index == 0 { Start::First } else { Start::Known(&window) };
+                let start = if index == 0 {
+                    Start::First
+                } else {
+                    Start::Known(&window)
+                };
                 let Buffers { wide, narrow } = &mut buffers;
                 let limit = self.expected + WINDOW;
-                decode(decoder, self.data, end, stop, start, wide, narrow, self.hint, limit, &self.abort).ok()?
+                decode(
+                    decoder,
+                    self.data,
+                    end,
+                    stop,
+                    start,
+                    wide,
+                    narrow,
+                    self.hint,
+                    limit,
+                    &self.abort,
+                )
+                .ok()?
             }
         };
-        let len = buffers.wide.len().saturating_sub(WINDOW) + buffers.narrow.len() - decoded.narrow_from;
+        let len =
+            buffers.wide.len().saturating_sub(WINDOW) + buffers.narrow.len() - decoded.narrow_from;
         let mut ready = Ready {
             index,
             offset,
@@ -331,7 +395,13 @@ impl<O: Output> Job<'_, O> {
             inside_line: false,
         };
         if len == 0 {
-            let after = Link { end: decoded.end, last: decoded.last, offset, window: ready.window.clone(), long_line: ready.long_line.clone() };
+            let after = Link {
+                end: decoded.end,
+                last: decoded.last,
+                offset,
+                window: ready.window.clone(),
+                long_line: ready.long_line.clone(),
+            };
             return Some((ready, after));
         }
         if offset + len > self.expected {
@@ -370,7 +440,13 @@ impl<O: Output> Job<'_, O> {
                 return None;
             }
         }
-        let after = Link { end: decoded.end, last: decoded.last, offset: offset + len, window: Arc::new(after), long_line };
+        let after = Link {
+            end: decoded.end,
+            last: decoded.last,
+            offset: offset + len,
+            window: Arc::new(after),
+            long_line,
+        };
         Some((ready, after))
     }
 
@@ -379,7 +455,11 @@ impl<O: Output> Job<'_, O> {
         let mut crc = 0;
         // The stream's last chunk ends the line even when it is empty.
         let ends_line = O::LINES && (ready.last || ready.len > 0 && !ready.inside_line);
-        let unfinished = if ends_line { ready.unfinished() } else { Cow::default() };
+        let unfinished = if ends_line {
+            ready.unfinished()
+        } else {
+            Cow::default()
+        };
         let chunk = Chunk {
             index: ready.index,
             offset: ready.offset,
@@ -399,7 +479,12 @@ impl<O: Output> Job<'_, O> {
 /// Inflate the raw deflate stream `data` into `output`, in chunks of `chunk_bytes`
 /// compressed bytes. Returns the output's workers and the CRC-32, or `None` when the
 /// stream does not decode to exactly `expected` bytes ending at the end of `data`.
-fn inflate<O: Output>(data: &[u8], expected: usize, chunk_bytes: usize, output: &O) -> Option<(Vec<O::Worker>, u32)> {
+fn inflate<O: Output>(
+    data: &[u8],
+    expected: usize,
+    chunk_bytes: usize,
+    output: &O,
+) -> Option<(Vec<O::Worker>, u32)> {
     let count = data.len().div_ceil(chunk_bytes);
     // Barely compressed data is mostly stored blocks, which there is nothing to
     // search for; very high ratios mean long runs that land in one chunk.
@@ -421,7 +506,13 @@ fn inflate<O: Output>(data: &[u8], expected: usize, chunk_bytes: usize, output: 
             serial: 0,
             speculated: BTreeMap::new(),
             ready: BTreeMap::new(),
-            link: Some(Link { end: 0, last: false, offset: 0, window: Arc::new([0; WINDOW]), long_line: LongLine::new() }),
+            link: Some(Link {
+                end: 0,
+                last: false,
+                offset: 0,
+                window: Arc::new([0; WINDOW]),
+                long_line: LongLine::new(),
+            }),
             free: Vec::new(),
             working: 0,
             sleeping: 0,
@@ -446,7 +537,10 @@ fn inflate<O: Output>(data: &[u8], expected: usize, chunk_bytes: usize, output: 
     if !link.last || link.offset != expected || link.end.div_ceil(8) != data.len() {
         return None;
     }
-    let crc = state.crcs.into_values().fold(0, |crc, (part, len)| crc32_combine(crc, part, len));
+    let crc = state
+        .crcs
+        .into_values()
+        .fold(0, |crc, (part, len)| crc32_combine(crc, part, len));
     Some((workers.into_inner().unwrap(), crc))
 }
 
@@ -463,7 +557,12 @@ pub fn chunk_count(data: &[u8]) -> usize {
 /// Inflate a large raw deflate stream on all threads straight into `output`. The
 /// workers are only returned if the stream is exactly `expected` bytes and matches `crc`;
 /// callers drop what `output` holds and decode sequentially otherwise.
-pub fn inflate_into<O: Output>(data: &[u8], expected: usize, crc: u32, output: &O) -> Option<Vec<O::Worker>> {
+pub fn inflate_into<O: Output>(
+    data: &[u8],
+    expected: usize,
+    crc: u32,
+    output: &O,
+) -> Option<Vec<O::Worker>> {
     if !is_large(data.len()) {
         return None;
     }
@@ -501,6 +600,14 @@ pub fn inflate_verified(data: &[u8], expected: usize, crc: u32) -> Option<Vec<u8
         return None;
     }
     let mut out = vec![0u8; expected];
-    inflate_into(data, expected, crc, &Whole { out: out.as_mut_ptr(), len: expected })?;
+    inflate_into(
+        data,
+        expected,
+        crc,
+        &Whole {
+            out: out.as_mut_ptr(),
+            len: expected,
+        },
+    )?;
     Some(out)
 }

@@ -1,4 +1,7 @@
-//! Retained compact Nginx access-log columns shared by Wasm and native ingestion.
+//! Nginx access logs: parsing them into compact columns, and reporting on their requests.
+//!
+//! Several [`Engine`]s can share the lines of the logs in any way. The report puts together what
+//! each of them aggregates.
 
 mod aggregate;
 #[cfg(target_arch = "wasm32")]
@@ -7,10 +10,9 @@ mod parse;
 mod time;
 mod wire;
 
-pub use aggregate::{Filters, Partial, Report, merge_partials};
-pub use parse::is_access_line;
+pub use aggregate::{Filters, Partial, Report, report};
 
-use simd_core::{HashMap, find_byte, hash_bytes, index_bytes, same_bytes};
+use simd_core::{CutLine, HashMap, hash_bytes, index_bytes, same_bytes};
 use std::borrow::Cow;
 
 /// Raw-byte values in one arena. Values are canonicalized to UTF-8 text only when
@@ -168,6 +170,18 @@ struct Timing {
     upstream_key: i16,
 }
 
+impl Timing {
+    const MISSING: i16 = i16::MIN;
+    const ZERO: i16 = i16::MIN + 1;
+
+    fn key(ms: f32) -> i16 {
+        if ms == 0.0 {
+            return Self::ZERO;
+        }
+        request_core::latency_key(ms).unwrap_or(Self::MISSING)
+    }
+}
+
 /// Fixed-capacity row chunks never reallocate, so retained memory tracks the row
 /// count instead of a doubling `Vec` (Wasm linear memory never shrinks).
 const CHUNK_ROWS: usize = 1 << 16;
@@ -226,58 +240,23 @@ pub struct Engine {
     time_ids: HashMap<u32, u32>,
     last_stamp: Option<Stamp>,
     normalized: [Option<Normalized>; 2],
-    ingest: Vec<u8>,
-    carry: Vec<u8>,
+    cut_line: CutLine,
     marks: Vec<usize>,
     diagnostics: aggregate::Diagnostics,
 }
 
 impl Engine {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn clear(&mut self) {
-        *self = Self::new();
-    }
-
-    pub fn hit_count(&self) -> usize {
-        self.row_count
-    }
-
-    pub fn ingest_ptr(&mut self, len: u32) -> u32 {
-        self.ingest.resize(len as usize, 0);
-        self.ingest.as_mut_ptr() as u32
-    }
-
-    pub fn feed(&mut self, len: u32) {
-        // Moving the window temporarily allows parsing to mutate the retained columns
-        // without aliasing a slice of self. The allocation stays owned and reusable.
-        let window = std::mem::take(&mut self.ingest);
-        self.feed_slice(&window[..len as usize]);
-        self.ingest = window;
-    }
-
-    pub fn feed_slice(&mut self, bytes: &[u8]) {
-        let mut start = 0;
-        if !self.carry.is_empty() {
-            if let Some(end) = find_byte(bytes, b'\n') {
-                let mut line = std::mem::take(&mut self.carry);
-                line.extend_from_slice(&bytes[..end]);
-                self.accept_line(&line);
-                line.clear();
-                self.carry = line;
-                start = end + 1;
-            } else {
-                self.carry.extend_from_slice(bytes);
-                return;
-            }
+    /// Parses the next bytes of a log, which may end anywhere.
+    pub fn feed(&mut self, bytes: &[u8]) {
+        let (cut, start) = self.cut_line.complete(bytes);
+        if let Some(line) = cut {
+            self.accept_line(&line);
         }
-        start = self.accept_lines(bytes, start);
-        self.carry.extend_from_slice(&bytes[start..]);
+        let rest = self.accept_lines(bytes, start);
+        self.cut_line.keep(&bytes[rest..]);
         // Group this window's new endpoints for the dashboard's default mode in one
         // batch, so the first aggregate after a parse only walks rows.
-        self.normalize_pending(pm2_core::NormalizeMode::CollapseIds);
+        self.normalize_pending(request_core::NormalizeMode::CollapseIds);
     }
 
     /// Reads the complete lines from `start` on; returns where the last partial one starts.
@@ -313,16 +292,16 @@ impl Engine {
         start
     }
 
-    /// The samples of unread lines, which the caller may keep in log order.
-    pub fn unread_samples(&mut self) -> &mut Vec<String> {
-        &mut self.diagnostics.unmatched_sample
-    }
-
-    pub fn end_source(&mut self) {
-        if !self.carry.is_empty() {
-            let line = std::mem::take(&mut self.carry);
+    /// Ends a log, whose last line may lack a newline.
+    pub fn end_log(&mut self) {
+        if let Some(line) = self.cut_line.end() {
             self.accept_line(&line);
         }
+    }
+
+    /// Samples of the lines that could not be read since the last call, for [`report`].
+    pub fn take_unread(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.diagnostics.unmatched_sample)
     }
 
     /// `tail` stands for `referrer` and `agent`, which are only read when it is new.

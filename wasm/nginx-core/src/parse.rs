@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use crate::aggregate::SAMPLES;
 use crate::time::{SLOT_MINUTES, SLOTS_PER_DAY, date_key};
 use crate::{Engine, Row, Stamp, Timing};
 use simd_core::{find_any, find_byte, graphic_end, rfind_byte};
@@ -97,13 +98,13 @@ fn quoted<'a>(line: &'a [u8], cursor: &mut usize) -> Option<Cow<'a, [u8]>> {
                 let mut offset = 0;
                 while offset < raw.len() {
                     if raw[offset] == b'\\' && offset + 1 < raw.len() {
-                        if raw[offset + 1] == b'x' && offset + 3 < raw.len() {
-                            if let (Some(a), Some(b)) = (hex(raw[offset + 2]), hex(raw[offset + 3]))
-                            {
-                                decoded.push(a * 16 + b);
-                                offset += 4;
-                                continue;
-                            }
+                        if raw[offset + 1] == b'x'
+                            && offset + 3 < raw.len()
+                            && let (Some(a), Some(b)) = (hex(raw[offset + 2]), hex(raw[offset + 3]))
+                        {
+                            decoded.push(a * 16 + b);
+                            offset += 4;
+                            continue;
                         }
                         offset += 1;
                     }
@@ -446,20 +447,6 @@ fn timings(line: &[u8], mut cursor: usize) -> Timings {
     }
 }
 
-/// Structural format detection used before the generic HTTP/PM2 classifier.
-pub fn is_access_line(line: &[u8]) -> bool {
-    parse(line).is_some()
-}
-
-fn compact_key(ms: f32) -> i16 {
-    if ms == 0.0 {
-        return i16::MIN + 1;
-    }
-    pm2_core::relhist_key(ms).map_or(i16::MIN, |key| {
-        key.clamp(i16::MIN as i32 + 2, i16::MAX as i32) as i16
-    })
-}
-
 impl Engine {
     pub(crate) fn accept_line(&mut self, line: &[u8]) {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
@@ -469,7 +456,7 @@ impl Engine {
         self.diagnostics.total_lines += 1;
         let Some(parsed) = parse(line) else {
             self.diagnostics.unmatched_count += 1;
-            if self.diagnostics.unmatched_sample.len() < 40 {
+            if self.diagnostics.unmatched_sample.len() < SAMPLES {
                 let sample = String::from_utf8_lossy(&line[..line.len().min(500)]).into_owned();
                 self.diagnostics.unmatched_sample.push(sample);
             }
@@ -550,14 +537,15 @@ impl Engine {
     fn accept_row(&mut self, row: Row, time: u32, bytes: u64, timings: Timings) {
         self.diagnostics.matched_lines += 1;
         self.diagnostics.invalid_timing_count += timings.invalid;
-        let request_key = compact_key(timings.request_ms);
-        let upstream_key = compact_key(timings.upstream_ms);
-        let timing = (request_key != i16::MIN || upstream_key != i16::MIN).then_some(Timing {
-            request_ms: timings.request_ms,
-            upstream_ms: timings.upstream_ms,
-            request_key,
-            upstream_key,
-        });
+        let request_key = Timing::key(timings.request_ms);
+        let upstream_key = Timing::key(timings.upstream_ms);
+        let timing =
+            (request_key != Timing::MISSING || upstream_key != Timing::MISSING).then_some(Timing {
+                request_ms: timings.request_ms,
+                upstream_ms: timings.upstream_ms,
+                request_key,
+                upstream_key,
+            });
         self.push_row(row, time, bytes, timing);
     }
 }

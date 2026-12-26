@@ -4,21 +4,15 @@ use super::filter::mostly_planning;
 use crate::parse::flag;
 use crate::store::Row;
 use json_core::Json;
-
-/// Upper bounds (ms, exclusive) of the duration histogram bins; a copy of
-/// `pm2_core::LATENCY_BIN_EDGES_MS` so every dashboard bins latency the same way
-/// (2.5 is 3 here: durations are whole milliseconds, so `< 3` equals `< 2.5`).
-const DURATION_BIN_EDGES_MS: [u32; 16] = [
-    1, 3, 5, 10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000, 100_000,
-];
+use request_core::{LATENCY_BINS, latency_bin};
 
 /// Queries per duration bin.
 #[derive(Default)]
-pub(super) struct DurationBins([u32; DURATION_BIN_EDGES_MS.len() + 1]);
+pub(super) struct DurationBins([u32; LATENCY_BINS]);
 
 impl DurationBins {
     pub fn add(&mut self, duration_ms: u32) {
-        self.0[DURATION_BIN_EDGES_MS.partition_point(|&edge| edge <= duration_ms)] += 1;
+        self.0[latency_bin(f64::from(duration_ms))] += 1;
     }
 
     pub fn merge(&mut self, other: &Self) {

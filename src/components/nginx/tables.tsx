@@ -1,6 +1,7 @@
 /** The rows behind each view's table, shared with the drawer that steps through them. */
+import { formatShare, formatBytes, formatDuration, formatNum } from "../../preferences/numbers";
+import { applyFilters } from "../../session/reports";
 import { createRoot, Show } from "solid-js";
-import { filterNginx } from "../../hooks/useNginxParserWorker";
 import {
   addCounts,
   agentLabel,
@@ -22,6 +23,7 @@ import {
   type NginxErrorGroup,
   type NginxFocusField,
   type NginxLatency,
+  type NginxSelection,
 } from "../../nginx/types";
 import {
   agentKindLabel,
@@ -29,16 +31,14 @@ import {
   type AgentKind,
   type ParsedAgent,
 } from "../../nginx/userAgent";
-import { nginxState, type NginxSelection } from "../../store/nginxStore";
-import { preferencesState } from "../../store/preferencesStore";
-import { formatMoment } from "../../utils/dateTime";
-import { formatBytes, formatDuration, formatNum } from "../../utils/format";
-import { share } from "../charts/kit";
+import { nginxState } from "../../store/nginxStore";
+import { preferencesState } from "../../preferences/preferences";
+import { formatMoment } from "../../preferences/dates";
 import { BarCell, createSortedRows, shared, type Column, type SortedRows } from "../ui/DataTable";
 import { EndpointLabel, StatusTag } from "./NginxTags";
 
 const EMPTY: never[] = [];
-export const strong = "font-medium text-slate-900 dark:text-slate-100";
+const strong = "font-medium text-slate-900 dark:text-slate-100";
 const faint = "text-slate-400 dark:text-slate-600";
 
 const result = () => nginxState.result;
@@ -68,7 +68,7 @@ function ErrorCell(props: { errors: number; count: number; tone?: string }) {
     <Show when={props.errors > 0} fallback={<span class={faint}>0</span>}>
       <span class="inline-flex items-baseline gap-1.5">
         <span class="text-[11px] text-slate-500 dark:text-slate-400">
-          {share(props.errors, props.count)}
+          {formatShare(props.errors, props.count)}
         </span>
         <span class={props.tone}>{formatNum(props.errors)}</span>
       </span>
@@ -79,7 +79,7 @@ function ErrorCell(props: { errors: number; count: number; tone?: string }) {
 const SERVER_ERROR = "font-medium text-rose-600 dark:text-rose-400";
 
 /** Requests, errors and bytes; the ids are what the parser can rank by. */
-export function countColumns<T extends NginxCounts>(
+function countColumns<T extends NginxCounts>(
   rows: () => readonly T[],
   widths: readonly [string, string, string] = ["150px", "96px", "88px"],
 ): Column<T>[] {
@@ -92,9 +92,9 @@ export function countColumns<T extends NginxCounts>(
       sort: (row) => row.count,
       render: (row) => (
         <BarCell
-          mode="nginx"
+          kind="nginx"
           value={formatNum(row.count)}
-          detail={share(row.count, total())}
+          detail={formatShare(row.count, total())}
           share={row.count / largest()}
         />
       ),
@@ -141,7 +141,7 @@ export const endpointSort: SortedRows<NginxEndpoint> = {
     const { filters } = nginxState;
     const first = sortKey === "path" ? "asc" : "desc";
     const flipped = filters.sortDir === "desc" ? "asc" : "desc";
-    filterNginx({ sortKey, sortDir: filters.sortKey === sortKey ? flipped : first });
+    applyFilters("nginx", { sortKey, sortDir: filters.sortKey === sortKey ? flipped : first });
   },
 };
 
@@ -243,7 +243,7 @@ export const errorColumns: Column<NginxErrorGroup>[] = [
     sort: (row) => row.count / Math.max(1, row.endpointCount),
     render: (row) => (
       <span title={`${formatNum(row.endpointCount)} requests to this endpoint`}>
-        {share(row.count, row.endpointCount)}
+        {formatShare(row.count, row.endpointCount)}
       </span>
     ),
   },
@@ -304,7 +304,8 @@ export function sourceSort<T extends SourceRow>(rows: () => readonly T[]): Sorte
     state: () => ({ id: nginxState.filters.sourceSort, dir: "desc" }),
     toggle: ({ id }) => {
       const picked = NGINX_SOURCE_SORTS.find((key) => key === id);
-      if (picked && picked !== nginxState.filters.sourceSort) filterNginx({ sourceSort: picked });
+      if (picked && picked !== nginxState.filters.sourceSort)
+        applyFilters("nginx", { sourceSort: picked });
     },
   };
 }
@@ -420,7 +421,7 @@ export function coverage(rows: readonly NginxCounts[], count: number): string {
   if (rows.length >= count) return formatNum(count);
   let covered = 0;
   for (const row of rows) covered += row.count;
-  return `top ${formatNum(rows.length)} of ${formatNum(count)} · ${share(covered, total())} of requests`;
+  return `top ${formatNum(rows.length)} of ${formatNum(count)} · ${formatShare(covered, total())} of requests`;
 }
 
 /**

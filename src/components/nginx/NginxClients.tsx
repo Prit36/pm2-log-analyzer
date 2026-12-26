@@ -1,12 +1,12 @@
-import { createMemo, Match, Show, Switch } from "solid-js";
+import { createEffect, createMemo, Match, Show, Switch } from "solid-js";
 import { House, Loader, RotateCcw } from "../ui/icons";
-import { ipInfoState, retryIpLookup } from "../../nginx/ipLookup";
+import { ipInfoState, resolveIps, retryIpLookup } from "../../nginx/ipLookup";
 import type { NginxResult } from "../../nginx/types";
-import { preferencesState } from "../../store/preferencesStore";
+import { nginxState } from "../../store/nginxStore";
+import { preferencesState, preferencesStore } from "../../preferences/preferences";
 import { cn } from "../../utils/cn";
-import { formatNum, plural } from "../../utils/format";
-import { openPreferences } from "../shell/Preferences";
-import { MODE_THEME } from "../ui/theme";
+import { formatNum, plural } from "../../preferences/numbers";
+import { KIND_THEME } from "../ui/theme";
 import { SourceName } from "./NginxTags";
 import { groupMeta, SOURCE_GRID, SOURCE_SIDE, SourceTable } from "./NginxViews";
 import flagSheet from "./flags.webp";
@@ -78,6 +78,11 @@ const columns = {
 export default function ClientsView(props: { result: NginxResult }) {
   const meta = (rows: readonly ClientRow[]) =>
     groupMeta(rows, props.result.clients, props.result.clientCount);
+  createEffect(
+    // The made-up log of the warm-up has no addresses to ask about.
+    () => (nginxState.hasData ? props.result.clients.map(({ value }) => value) : undefined),
+    (values) => void (values && resolveIps(values)),
+  );
   /** Without the lookup there is nothing to group by. */
   const located = () => preferencesState.ipLookup || clientRows.network().length > 0;
   return (
@@ -146,8 +151,8 @@ function LookupStatus(props: { result: NginxResult }) {
             Location lookup is off
             <button
               type="button"
-              onClick={openPreferences}
-              class={cn("font-medium hover:underline", MODE_THEME.nginx.text)}
+              onClick={() => preferencesStore.getState().setOpen(true)}
+              class={cn("font-medium hover:underline", KIND_THEME.nginx.text)}
             >
               Preferences
             </button>
@@ -162,7 +167,7 @@ function LookupStatus(props: { result: NginxResult }) {
                 onClick={retryIpLookup}
                 class={cn(
                   "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium hover:bg-slate-100 dark:hover:bg-slate-800",
-                  MODE_THEME.nginx.text,
+                  KIND_THEME.nginx.text,
                 )}
               >
                 <RotateCcw class="size-3" aria-hidden="true" />

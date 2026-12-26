@@ -1,4 +1,5 @@
 import type { JSX } from "@solidjs/web";
+import { methodTone, type TagTone } from "../../logs/tones";
 import { cn } from "../../utils/cn";
 
 const TONES = {
@@ -10,9 +11,7 @@ const TONES = {
   violet: "bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300",
   indigo: "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300",
   teal: "bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300",
-} as const;
-
-export type TagTone = keyof typeof TONES;
+} satisfies Record<TagTone, string>;
 
 /** The one small label used in tables and panels. */
 export function Tag(props: {
@@ -35,14 +34,6 @@ export function Tag(props: {
   );
 }
 
-const METHOD_TONES = new Map<string, TagTone>([
-  ["GET", "sky"],
-  ["POST", "emerald"],
-  ["PUT", "amber"],
-  ["PATCH", "amber"],
-  ["DELETE", "rose"],
-]);
-
 /** Shortened so the badge stays narrow; the tooltip has the full name. */
 const METHOD_LABELS = new Map([
   ["DELETE", "DEL"],
@@ -53,7 +44,7 @@ const METHOD_LABELS = new Map([
 export function MethodBadge(props: { method: string }) {
   return (
     <Tag
-      tone={METHOD_TONES.get(props.method) ?? "slate"}
+      tone={methodTone(props.method)}
       title={props.method}
       class="block w-9 truncate px-0 text-center font-mono-data text-[10.5px] font-semibold"
     >

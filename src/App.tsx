@@ -1,8 +1,6 @@
-import { createSignal, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { appModeState, type AppMode } from "./store/appModeStore";
-import { isDesktop } from "./utils/platform";
-import { Sidebar, StartBar } from "./components/shell/Sidebar";
+import { DashboardPage, warmUpDashboards } from "./components/shell/DashboardPage";
 import {
   anyLoaded,
   DropOverlay,
@@ -12,18 +10,21 @@ import {
   Toast,
 } from "./components/shell/Overlays";
 import { Preferences } from "./components/shell/Preferences";
-import { Pm2AppView } from "./components/Pm2AppView";
-import { MongoAppView } from "./components/mongo/MongoAppView";
-import { NginxAppView } from "./components/nginx/NginxAppView";
+import { Sidebar, StartBar } from "./components/shell/Sidebar";
+import { Welcome } from "./components/shell/Welcome";
 import { Presence } from "./components/ui/Presence";
-import { Welcome } from "./components/ui/Welcome";
+import { LOG_KINDS, type LogKind } from "./logs/kind";
+import { appState } from "./store/appStore";
+import { isDesktop } from "./utils/platform";
+
+warmUpDashboards();
 
 /**
- * Mounts a mode view the first time it is shown and then only hides it, so switching back is a
- * style change instead of rebuilding the dashboard (and its filters, tabs and selection stay).
+ * Mounts a dashboard the first time it is shown and then only hides it, so switching back is a
+ * style change instead of rebuilding it (and its filters, tabs and selection stay).
  */
-function KeepAlive(props: { mode: AppMode; children: JSX.Element }) {
-  const active = () => appModeState.mode === props.mode;
+function KeepAlive(props: { kind: LogKind; children: JSX.Element }) {
+  const active = () => appState.mode === props.kind;
   let seen = false;
   return (
     <Show when={(seen ||= active())}>
@@ -56,17 +57,15 @@ export function App() {
           <MobileBar onMenu={() => setNavOpen(true)} />
         </Show>
         <main id="main" class="min-h-0 flex-1 overflow-y-auto">
-          {/* One start page for every log type, so its tabs and colours can move between them. */}
-          <Show when={anyLoaded()} fallback={<Welcome mode={appModeState.mode} />}>
-            <KeepAlive mode="pm2">
-              <Pm2AppView />
-            </KeepAlive>
-            <KeepAlive mode="mongo">
-              <MongoAppView />
-            </KeepAlive>
-            <KeepAlive mode="nginx">
-              <NginxAppView />
-            </KeepAlive>
+          {/* One start page for every kind of log, so its tabs and colours can move between them. */}
+          <Show when={anyLoaded()} fallback={<Welcome kind={appState.mode} />}>
+            <For each={LOG_KINDS}>
+              {(kind) => (
+                <KeepAlive kind={kind}>
+                  <DashboardPage kind={kind} />
+                </KeepAlive>
+              )}
+            </For>
           </Show>
         </main>
       </div>
@@ -80,5 +79,3 @@ export function App() {
     </div>
   );
 }
-
-export default App;

@@ -1,6 +1,8 @@
+import { formatShare, formatBytes, formatNum } from "../../preferences/numbers";
+import { applyFilters } from "../../session/reports";
 import { createMemo, createSignal, For, isPending, Loading, Show } from "solid-js";
 import { ChevronRight, Filter } from "../ui/icons";
-import { fetchNginxDetail, filterNginx } from "../../hooks/useNginxParserWorker";
+import { fetchNginxDetail } from "../../session/details";
 import {
   clientErrors,
   endpointKey,
@@ -18,14 +20,13 @@ import type {
   NginxFocusField,
   NginxRequest,
   NginxResult,
+  NginxSelection,
 } from "../../nginx/types";
-import { nginxState, nginxStore, type NginxSelection } from "../../store/nginxStore";
+import { nginxState, nginxStore } from "../../store/nginxStore";
 import { cn } from "../../utils/cn";
-import { formatClock, formatDay, formatMoment } from "../../utils/dateTime";
-import { formatBytes, formatNum } from "../../utils/format";
-import { copyText } from "../ApiTable";
-import { LatencyHistogram } from "../charts/Histogram";
-import { ChartEmpty, chartColors, ChartTabs, share } from "../charts/kit";
+import { formatClock, formatDay, formatMoment } from "../../preferences/dates";
+import { copyText } from "../ui/copyText";
+import { ChartEmpty, ChartTabs } from "../charts/kit";
 import {
   BreakdownList,
   CopyButton,
@@ -39,14 +40,20 @@ import {
 } from "../ui/Inspector";
 import { Presence } from "../ui/Presence";
 import { MethodBadge } from "../ui/Tag";
-import { MODE_THEME } from "../ui/theme";
-import { metricName, NginxTimeline, StatusList, type TimelineMetric } from "./NginxCharts";
+import { KIND_THEME } from "../ui/theme";
+import {
+  metricName,
+  NginxHistogram,
+  NginxTimeline,
+  StatusList,
+  type TimelineMetric,
+} from "./NginxCharts";
 import { EndpointLabel, StatusTag } from "./NginxTags";
 import { chosenTime, grouped, isTimed, networkOf, placeName, siblings } from "./tables";
 
 const { select, drill, drawerBack } = nginxStore.getState();
 
-const bar = MODE_THEME.nginx.bar;
+const bar = KIND_THEME.nginx.bar;
 /** Rows listed per card. */
 const LISTED = 8;
 
@@ -204,7 +211,7 @@ function FilterButton(props: { selection: NginxSelection }) {
     // Two values of one field never occur together, so a new one takes the old one's place.
     const others = filters().focus.filter((other) => other.field !== focus?.field);
     const on = !active();
-    filterNginx({
+    applyFilters("nginx", {
       ...(focus && { focus: on ? [...others, focus] : others }),
       ...(status !== undefined && { statusCode: on ? status : 0, statusFamily: "all" }),
     });
@@ -233,8 +240,8 @@ function statsFor({ summary, endpointCount }: NginxResult, selection: NginxSelec
       label: "Requests",
       value: formatNum(summary.count),
       sub: group
-        ? `${share(summary.count, group.endpointCount)} of endpoint`
-        : `${share(summary.count, all?.summary.count ?? 0)} of all`,
+        ? `${formatShare(summary.count, group.endpointCount)} of endpoint`
+        : `${formatShare(summary.count, all?.summary.count ?? 0)} of all`,
     },
   ];
   if (status === undefined)
@@ -242,12 +249,12 @@ function statsFor({ summary, endpointCount }: NginxResult, selection: NginxSelec
       {
         label: "4xx",
         value: formatNum(clientErrors(summary)),
-        sub: share(clientErrors(summary), summary.count),
+        sub: formatShare(clientErrors(summary), summary.count),
       },
       {
         label: "5xx",
         value: formatNum(summary.serverErrorCount),
-        sub: share(summary.serverErrorCount, summary.count),
+        sub: formatShare(summary.serverErrorCount, summary.count),
         tone: summary.serverErrorCount > 0 ? "text-rose-600 dark:text-rose-400" : undefined,
       },
     );
@@ -406,33 +413,18 @@ const topMeta = (shown: number, count: number) =>
   shown < count ? `top ${formatNum(shown)} of ${formatNum(count)}` : formatNum(count);
 
 function LatencyCard(props: { summary: NginxResult["summary"] }) {
-  const c = chartColors;
   const time = () => chosenTime(props.summary);
   return (
     <InspectorCard
       title={metricName(nginxState.filters.metric)}
       meta={
         time().count < props.summary.count
-          ? `${share(time().count, props.summary.count)} of requests timed`
+          ? `${formatShare(time().count, props.summary.count)} of requests timed`
           : undefined
       }
     >
       <div class="px-2 pb-2">
-        <LatencyHistogram
-          bins={
-            nginxState.filters.metric === "request"
-              ? props.summary.requestBins
-              : props.summary.upstreamBins
-          }
-          color={c().accent.nginx}
-          unit="timed requests"
-          height={170}
-          markers={[
-            { label: "p50", ms: time().p50Ms },
-            { label: "p95", ms: time().p95Ms },
-            { label: "p99", ms: time().p99Ms },
-          ]}
-        />
+        <NginxHistogram summary={props.summary} height={170} />
       </div>
       <PercentileStrip
         items={[
@@ -466,7 +458,7 @@ function EndpointsCard(props: { detail: NginxResult; onOpen: OpenRow }) {
           key: endpointKey(row),
           label: <EndpointLabel method={row.method} path={row.path} />,
           share: row.count / Math.max(1, total()),
-          value: share(row.count, total()),
+          value: formatShare(row.count, total()),
           detail: formatNum(row.count),
         }))}
       />
@@ -497,7 +489,7 @@ function RankCard(props: {
             </span>
           ),
           share: row.count / Math.max(1, props.total),
-          value: share(row.count, props.total),
+          value: formatShare(row.count, props.total),
           detail: formatNum(row.count),
         }))}
       />
@@ -528,7 +520,7 @@ function AgentsCard(props: { detail: NginxResult; onOpen: OpenRow }) {
             key: row.name,
             label: <span class="truncate">{row.name}</span>,
             share: row.count / Math.max(1, total()),
-            value: share(row.count, total()),
+            value: formatShare(row.count, total()),
             detail: formatNum(row.count),
           }))}
       />
@@ -578,7 +570,7 @@ function RequestsCard(props: {
         <Show when={isTimed()}>
           <ChartTabs
             label="Order"
-            mode="nginx"
+            kind="nginx"
             value={props.order}
             onChange={props.onOrder}
             options={[

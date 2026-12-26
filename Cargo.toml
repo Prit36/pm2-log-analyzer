@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["desktop", "wasm/*-core", "wasm/vendor/unrar-rs"]
+
+# `pnpm lint` denies every warning of Clippy in our crates.
+[workspace.lints.clippy]
+# `[b'"', b'\\']` reads better than `*b"\"\\"`.
+byte_char_slices = "allow"
+# A decoder that fails on damaged data has nothing to add.
+result_unit_err = "allow"
+
+# The desktop app.
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+panic = "abort"
+strip = "symbols"
+
+# The cores in `src/wasm`.
+[profile.wasm]
+inherits = "release"
+lto = true
+codegen-units = 1

@@ -1,7 +1,7 @@
 import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { retryIpLookup } from "../../nginx/ipLookup";
-import { analysisState, analysisStore, type Theme } from "../../store/analysisStore";
+import { setTheme } from "../../preferences/theme";
 import {
   DATE_FORMATS,
   DEFAULT_PREFERENCES,
@@ -9,15 +9,14 @@ import {
   preferencesState,
   preferencesStore,
   type Preferences,
-} from "../../store/preferencesStore";
+} from "../../preferences/preferences";
 import { ariaBool } from "../../utils/aria";
 import { cn } from "../../utils/cn";
-import { formatFullDate } from "../../utils/dateTime";
-import { decimal, formatNum } from "../../utils/format";
+import { formatFullDate } from "../../preferences/dates";
+import { decimal, formatNum } from "../../preferences/numbers";
 import { Dialog, ghostButtonClass, inputClass, Segmented } from "../ui/primitives";
 
 const { setPreferences, setOpen } = preferencesStore.getState();
-const { setTheme } = analysisStore.getState();
 
 /** New Year's Eve: its day and month cannot be mistaken for each other. */
 const SAMPLE_DAY = Date.UTC(new Date().getFullYear(), 11, 31);
@@ -27,8 +26,6 @@ const PICKED = "text-slate-900 dark:text-white";
 const selectClass = cn(inputClass, "w-52 focus:border-blue-500 focus:ring-blue-500/20");
 
 const changed = () =>
-  analysisState.systemTheme ||
-  analysisState.theme !== "light" ||
   // SAFETY: the defaults have exactly the keys of Preferences.
   (Object.keys(DEFAULT_PREFERENCES) as (keyof Preferences)[]).some(
     (key) => preferencesState[key] !== DEFAULT_PREFERENCES[key],
@@ -41,8 +38,10 @@ function setIpLookup(ipLookup: boolean) {
 
 function reset() {
   const retry = !preferencesStore.getState().ipLookup;
-  setPreferences(DEFAULT_PREFERENCES);
-  setTheme("light");
+  // The theme changes with a transition, which the page must not get ahead of.
+  const { theme, ...others } = DEFAULT_PREFERENCES;
+  setPreferences(others);
+  setTheme(theme);
   if (retry) retryIpLookup();
 }
 
@@ -96,9 +95,9 @@ export default function PreferencesDialog() {
       <div class="min-h-0 overflow-y-auto px-4 pb-4 [&>section>div:last-child]:border-b-0">
         <Section title="Appearance">
           <Row label="Theme">
-            <Segmented<Theme | "system">
+            <Segmented
               label="Theme"
-              value={analysisState.systemTheme ? "system" : analysisState.theme}
+              value={preferencesState.theme}
               onChange={setTheme}
               activeClass={PICKED}
               options={[

@@ -4,12 +4,6 @@ use super::{Activity, Engine, EventGroup, Interner, MAX_EVENT_GROUPS, NONE, entr
 use crate::parse::Address;
 
 impl Engine {
-    /// Decodes a serialized shard and merges it into `self`.
-    pub fn merge_shard_bytes(&mut self, data: &[u8]) -> Result<(), &'static str> {
-        self.merge(Self::decode_shard(data)?);
-        Ok(())
-    }
-
     /// Appends another engine's rows and folds its names, connections and events in.
     pub fn merge(&mut self, other: Engine) {
         if other.total_lines == 0 {
@@ -52,7 +46,13 @@ impl Engine {
         let mut contexts = Vec::with_capacity(other.contexts.names.len());
         for (name, info) in other.contexts.names.iter().zip(&other.context_info) {
             let (host, remote) = match hosts.get(info.host as usize) {
-                Some(&host) => (host, Address { host: other.hosts.name(info.host), port: info.port }),
+                Some(&host) => (
+                    host,
+                    Address {
+                        host: other.hosts.name(info.host),
+                        port: info.port,
+                    },
+                ),
                 None => (NONE, Address::default()),
             };
             let (id, known) = self.connection(name, host, remote);

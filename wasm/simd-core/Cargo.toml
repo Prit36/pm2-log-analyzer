@@ -4,3 +4,6 @@ version = "0.1.0"
 edition = "2024"
 description = "Byte scanning, hashing and checksums shared by all cores"
 license = "MIT"
+
+[lints]
+workspace = true

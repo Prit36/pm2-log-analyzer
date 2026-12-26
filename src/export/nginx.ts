@@ -1,6 +1,8 @@
 /** The Nginx report: an overview dashboard, then endpoints, errors, sources, times and latency. */
-import { queryNginx } from "../hooks/useNginxParserWorker";
-import { agentLabel, clientErrors, noCounts, statusText, valueLabel } from "../nginx/describe";
+import { statusTone } from "../logs/tones";
+import { topBy } from "../utils/topBy";
+import { queryNginx } from "../session/details";
+import { noCounts, agentLabel, clientErrors, statusText, valueLabel } from "../nginx/describe";
 import { countryName, ipInfoStore } from "../nginx/ipLookup";
 import type {
   NginxBreakdown,
@@ -17,61 +19,60 @@ import type {
 import {
   agentKindLabel,
   parseUserAgent,
-  type AgentKind,
   type ParsedAgent,
+  agentKindTone,
 } from "../nginx/userAgent";
 import { nginxStore } from "../store/nginxStore";
-import { formatDate, formatMs, formatNum, plural } from "../utils/format";
+import { formatShare, formatDate, formatMs, formatNum, plural } from "../preferences/numbers";
 import type { Chart } from "./chart";
+import { DAY_MS, HOUR_MS } from "../preferences/timeBuckets";
 import {
   bytesAxis,
-  chartData,
   countAxis,
-  countChart,
-  DAY_MS,
   days,
   ERROR,
-  excelTime,
-  fileStamp,
-  fillTime,
-  FIRST_ROW,
-  formatPercent,
-  generated,
-  heatmapSheet,
-  HOUR_MS,
-  hourlyChart,
-  hourLabels,
   INK,
-  latencyChart,
-  latencySheet,
-  MAX_TABLE_ROWS,
-  methodRuns,
-  methodTone,
+  type Kit,
   MONO,
   MUTED,
+  ratio,
+  TAG,
+  WARN,
+} from "./kit";
+import {
+  type Fact,
+  generated,
+  type Kpi,
+  methodRuns,
   overviewSheet,
   periodText,
-  ratio,
-  saveWorkbook,
-  sourceInfo,
-  statusColor,
-  statusTone,
-  tableSheet,
-  TAG,
-  timeAxis,
-  topBy,
-  WARN,
-  type Fact,
-  type Field,
-  type Kit,
-  type Kpi,
-  type NumberField,
   type RankedItem,
   type RankedList,
+} from "./overview";
+import {
+  chartData,
+  countChart,
+  fillTime,
+  heatmapSheet,
+  hourLabels,
+  hourlyChart,
+  latencyChart,
+  latencySheet,
+  statusChart,
+  timeAxis,
+} from "./reportCharts";
+import { expectSameLogs, nothingToExport, saveReport, type SourceInfo } from "./save";
+import {
+  endpointColumns,
+  type Field,
+  FIRST_ROW,
+  MAX_TABLE_ROWS,
+  type NumberField,
+  statusColumn,
   type TableInfo,
-  type TagTone,
-} from "./report";
-import { sheetRef } from "./xlsx";
+  tableSheet,
+} from "./table";
+import { excelTime, sheetRef } from "./xlsx";
 
 const LIST_ITEMS = 8;
 const MINUTE_MS = 60_000;
@@ -86,13 +87,6 @@ const SORT_LABEL: Record<NginxSortKey, string> = {
   p95Ms: "p95",
   p99Ms: "p99",
   totalMs: "time spent",
-};
-
-const KIND_TONES: Record<AgentKind, TagTone> = {
-  browser: "sky",
-  bot: "amber",
-  tool: "emerald",
-  unknown: "slate",
 };
 
 type Timed = { requestTime: NginxLatency; upstreamTime: NginxLatency };
@@ -221,41 +215,19 @@ const seen = (kit: Kit, name: string, value: (row: NginxErrorGroup) => number) =
     style: { align: "left" },
   }) satisfies Field<NginxErrorGroup>;
 
-let exporting = false;
-
 export async function exportNginxReport(): Promise<void> {
-  const state = nginxStore.getState();
-  if (state.isParsing || exporting) return;
-  if (!state.result || state.result.summary.count === 0) {
-    state.showToast("Nothing to export yet");
+  const { files, filters, result: shown } = nginxStore.getState();
+  if (!shown || shown.summary.count === 0) {
+    nothingToExport();
     return;
   }
-  exporting = true;
-  const from = sourceInfo(state);
-  const { filters } = state;
-  try {
-    await saveWorkbook(
-      "nginx",
-      {
-        title: `Nginx report · ${from.title}`,
-        subject: from.title,
-        fileName: `nginx-report-${fileStamp()}.xlsx`,
-      },
-      async (kit) => {
-        // The worker starts while the core lists every endpoint, not only the table's.
-        const result = await queryNginx({ ...filters, topN: 0, sourceSort: "count" });
-        if (!result) throw new Error("The log changed during the export");
-        await kit.book.ready;
-        await buildReport(kit, result, filters, from);
-      },
-    );
-    state.showToast("Excel report downloaded");
-  } catch (error) {
-    console.error(error);
-    state.showToast("Excel export failed");
-  } finally {
-    exporting = false;
-  }
+  await saveReport("nginx", "nginx-report", files, async (kit, from) => {
+    // The worker starts while the core lists every endpoint, not only the table's.
+    const result = await queryNginx({ ...filters, topN: 0, sourceSort: "count" });
+    expectSameLogs("nginx", files);
+    await kit.book.ready;
+    await buildReport(kit, result, filters, from);
+  });
 }
 
 /** Requests every few minutes, per hour or per day. */
@@ -291,7 +263,7 @@ async function buildReport(
   kit: Kit,
   result: NginxResult,
   filters: NginxFilters,
-  from: ReturnType<typeof sourceInfo>,
+  from: SourceInfo,
 ): Promise<void> {
   const { f } = kit;
   const { summary, diagnostics } = result;
@@ -321,16 +293,7 @@ async function buildReport(
     freeze: 2,
     rows: endpoints,
     fields: [
-      {
-        name: "Method",
-        width: 10,
-        kind: "choice",
-        value: (r) => r.method,
-        tone: methodTone,
-        mono: true,
-        total: "label",
-      },
-      { name: "Endpoint", width: 60, kind: "text", mono: true, value: (r) => r.path },
+      ...endpointColumns("label"),
       ...countFields<NginxEndpoint>(kit, total),
       ...metrics.flatMap((metric) => timeFields(kit, metric, endpoints)),
     ],
@@ -352,25 +315,9 @@ async function buildReport(
           table: "Errors",
           rows: errors,
           fields: [
-            {
-              name: "Status",
-              width: 9,
-              kind: "choice",
-              value: (r) => String(r.status),
-              tone: (status) => statusTone(Number(status)),
-              mono: true,
-              total: "label",
-            },
+            statusColumn(),
             { name: "Meaning", width: 24, kind: "text", value: (r) => statusText(r.status) },
-            {
-              name: "Method",
-              width: 10,
-              kind: "choice",
-              value: (r) => r.method,
-              tone: methodTone,
-              mono: true,
-            },
-            { name: "Endpoint", width: 60, kind: "text", mono: true, value: (r) => r.path },
+            ...endpointColumns(),
             { ...countField<NginxErrorGroup>("Responses", 12, (r) => r.count), look: "bar" },
             {
               name: "Share of endpoint",
@@ -400,15 +347,7 @@ async function buildReport(
     table: "StatusCodes",
     rows: statuses,
     fields: [
-      {
-        name: "Status",
-        width: 9,
-        kind: "choice",
-        value: (r) => String(r.status),
-        tone: (status) => statusTone(Number(status)),
-        mono: true,
-        total: "label",
-      },
+      statusColumn(),
       { name: "Meaning", width: 30, kind: "text", value: (r) => statusText(r.status) },
       {
         name: "Requests",
@@ -436,7 +375,7 @@ async function buildReport(
     return rows.length < distinct
       ? [
           `busiest ${formatNum(rows.length)} of ${formatNum(distinct)} ${many}`,
-          `${formatPercent(ratio(covered, total))} of requests`,
+          `${formatShare(covered, total)} of requests`,
         ]
       : [plural(distinct, one, many)];
   };
@@ -531,10 +470,6 @@ async function buildReport(
     ...row,
     agent: parseUserAgent(row.value),
   }));
-  const kindTone = (label: string): TagTone =>
-    KIND_TONES[
-      (Object.keys(KIND_TONES) as AgentKind[]).find((kind) => agentKindLabel[kind] === label)!
-    ];
   await tableSheet(kit, {
     name: "User agents",
     title: "User agents",
@@ -549,7 +484,7 @@ async function buildReport(
         width: 13,
         kind: "choice",
         value: (r) => agentKindLabel[r.agent.kind],
-        tone: kindTone,
+        tone: (r) => agentKindTone[r.agent.kind],
       },
       { name: "System", width: 16, kind: "text", value: (r) => r.agent.os ?? "" },
       ...countFields<AgentRow>(kit, total),
@@ -704,27 +639,7 @@ async function buildReport(
       gap: points.length > 60 ? 20 : 50,
     });
   }
-  let topStatus = 0;
-  for (const { count } of statuses) topStatus = Math.max(topStatus, count);
-  charts.push({
-    kind: "column",
-    title: "Status codes",
-    categories: {
-      ref: statusInfo.ref("Status"),
-      values: statuses.map(({ status }) => String(status)),
-    },
-    series: [
-      {
-        name: "Requests",
-        ref: statusInfo.ref("Requests"),
-        values: statuses.map(({ count }) => count),
-        color: statusColor(statuses[0]?.status ?? 200),
-        pointColors: statuses.map(({ status }) => statusColor(status)),
-      },
-    ],
-    format: countAxis(topStatus),
-    gap: 40,
-  });
+  charts.push(statusChart(statusInfo, statuses));
   if (distribution) charts.push(distribution);
   if (heat) {
     let peak = 0;
@@ -829,7 +744,7 @@ async function buildReport(
       tone: summary.serverErrorCount > 0 ? "bad" : undefined,
       detail:
         summary.serverErrorCount > 0
-          ? `${formatPercent(ratio(summary.serverErrorCount, total))} · ${formatNum(result.errorGroupCounts[1])} distinct`
+          ? `${formatShare(summary.serverErrorCount, total)} · ${formatNum(result.errorGroupCounts[1])} distinct`
           : "0%",
       trend: line?.ref("5xx"),
     },
@@ -856,7 +771,7 @@ async function buildReport(
       value: summary.uniqueClients,
       format: f.count,
       detail: result.clients[0]
-        ? `busiest ${formatPercent(ratio(result.clients[0].count, total))} of requests`
+        ? `busiest ${formatShare(result.clients[0].count, total)} of requests`
         : "",
     },
   ];

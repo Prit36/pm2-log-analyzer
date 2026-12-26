@@ -1,4 +1,4 @@
-import { mongoState, type MongoActiveView } from "../../store/mongoStore";
+import { mongoState, type MongoView } from "../../store/mongoStore";
 
 /** Names and counts of the MongoDB views, for the sidebar, the phone tabs and the page title. */
 export const MONGO_VIEW_INFO = {
@@ -13,4 +13,4 @@ export const MONGO_VIEW_INFO = {
     count: () =>
       mongoState.result?.events.reduce((sum, event) => sum + event.count, 0) || undefined,
   },
-} satisfies Record<MongoActiveView, { label: string; count: () => number | undefined }>;
+} satisfies Record<MongoView, { label: string; count: () => number | undefined }>;

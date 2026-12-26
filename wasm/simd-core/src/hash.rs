@@ -69,12 +69,15 @@ pub fn hash_bytes(bytes: &[u8]) -> u64 {
     folded(folded(start ^ FACTORS[1], end ^ hash), FACTORS[2])
 }
 
+#[cfg(target_arch = "wasm32")]
+pub use portable_hash as hash_bytes;
+
+/// A target-independent ordering key for reports. Lookups can still use the faster native hash.
 /// Wasm has no 64x64->128-bit multiply. So longer texts go through four lanes of 64-bit ones,
 /// 32 bytes at a time, and the last read overlaps the one before. Every word also reaches the
 /// lane next to its own, so two changes cannot cancel each other.
-#[cfg(target_arch = "wasm32")]
 #[inline]
-pub fn hash_bytes(bytes: &[u8]) -> u64 {
+pub fn portable_hash(bytes: &[u8]) -> u64 {
     let length = bytes.len() as u64;
     if length <= 16 {
         let (start, end) = short_words(bytes);

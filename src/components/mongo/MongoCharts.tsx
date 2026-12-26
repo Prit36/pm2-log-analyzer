@@ -1,12 +1,12 @@
 import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
-import { collectionLabel, formatReads } from "../../mongo/describe";
+import { formatReads } from "../../mongo/describe";
 import type {
   MongoActivityHour,
   MongoMetrics,
   MongoShape,
   MongoTimeBucket,
 } from "../../mongo/types";
-import { mongoState, mongoStore } from "../../store/mongoStore";
+import { mongoState, mongoStore, collectionLabel } from "../../store/mongoStore";
 import {
   decimal,
   formatCompact,
@@ -15,7 +15,7 @@ import {
   formatMs,
   formatMsTick,
   formatNum,
-} from "../../utils/format";
+} from "../../preferences/numbers";
 import { cn } from "../../utils/cn";
 import {
   CHART_MARGIN,
@@ -39,7 +39,7 @@ import {
   HOUR_MS,
   MAX_HOURLY_SPAN,
   type Granularity,
-} from "../charts/time";
+} from "../../preferences/timeBuckets";
 
 const EMPTY_TIMELINE: MongoTimeBucket[] = [];
 const EMPTY_SHAPES: MongoShape[] = [];
@@ -117,7 +117,7 @@ function createInterval(first: () => number, last: () => number) {
     canHourly() && multiDay() ? (
       <ChartTabs
         label="Interval"
-        mode="mongo"
+        kind="mongo"
         value={granularity()}
         onChange={setPicked}
         options={[
@@ -293,7 +293,7 @@ export function MongoTimeline(props: {
       title={
         <ChartTabs
           label="Timeline"
-          mode="mongo"
+          kind="mongo"
           value={view()}
           onChange={setView}
           options={[
@@ -323,7 +323,7 @@ export function MongoTimeline(props: {
   );
 }
 
-export function MongoDurations(props: { bins: readonly number[]; summary: MongoMetrics }) {
+function MongoDurations(props: { bins: readonly number[]; summary: MongoMetrics }) {
   const c = chartColors;
   return (
     <ChartCard
@@ -362,7 +362,7 @@ export function MongoChartPanel(props: { class?: string }) {
             tabs={
               <ChartTabs
                 label="Query charts"
-                mode="mongo"
+                kind="mongo"
                 value={tab()}
                 onChange={setTab}
                 options={[
@@ -391,7 +391,7 @@ const MAP_Y_WIDTH = 52;
 const MAP_MARGIN = { ...CHART_MARGIN, right: 16, bottom: 14 };
 
 /** Every query shape placed by how often it ran and how slow it was; area is total time. */
-export function MongoShapeMap() {
+function MongoShapeMap() {
   const c = chartColors;
   const size = createSize();
   const [hover, setHover] = createSignal<number | null>(null);

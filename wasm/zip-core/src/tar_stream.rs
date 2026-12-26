@@ -99,8 +99,6 @@ impl TarStream {
         let wanted = entry.is_file && is_wanted(&entry.name, entry.size);
         if wanted {
             self.output.begin(&entry.name, entry.size)?;
-        } else {
-            self.output.skip(&entry.name)?;
         }
         Ok(match more {
             true => State::Holes(entry.size),
@@ -115,7 +113,6 @@ js_core::export! {
             begin: Function,
             chunk: Function,
             commit: Function,
-            skipped: Function,
         ) -> TarStream {
             Self {
                 state: State::Header,
@@ -126,8 +123,6 @@ js_core::export! {
                     begin,
                     chunk,
                     commit,
-                    skipped,
-                    total: 0,
                 },
             }
         }
@@ -136,8 +131,8 @@ js_core::export! {
             self.read(bytes)
         }
 
-        /// Returns how many bytes the logs had.
-        pub fn finish(&self) -> Result<f64, &'static str> {
+        /// Fails if the archive is not complete.
+        pub fn finish(&self) -> Result<(), &'static str> {
             let is_complete = match self.state {
                 State::End => true,
                 State::Header => self.partial.is_empty() && self.headers.is_idle(),
@@ -149,7 +144,7 @@ js_core::export! {
             if !self.has_entries {
                 return Err("The TAR archive is empty or damaged");
             }
-            Ok(self.output.total as f64)
+            Ok(())
         }
     }
 }

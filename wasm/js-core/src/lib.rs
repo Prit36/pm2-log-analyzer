@@ -9,6 +9,11 @@ mod calls;
 #[cfg(target_arch = "wasm32")]
 pub use calls::*;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod native;
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::*;
+
 /// Exports the methods of a type, or a function, under their own names. `new` is what
 /// JavaScript's `new` calls. Signatures name the type instead of using `Self`.
 #[macro_export]

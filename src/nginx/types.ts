@@ -1,9 +1,9 @@
-import type { NormalizeMode, StatusFamily } from "../parser";
+import type { NormalizeMode, StatusFamily } from "../logs/requests";
 
 export type NginxMetric = "request" | "upstream";
 /** What the client, referrer and user agent lists are ranked by. */
 export const NGINX_SOURCE_SORTS = ["count", "clientErrors", "serverErrors", "bytes"] as const;
-export type NginxSourceSort = (typeof NGINX_SOURCE_SORTS)[number];
+type NginxSourceSort = (typeof NGINX_SOURCE_SORTS)[number];
 export const NGINX_SORT_KEYS = [
   ...NGINX_SOURCE_SORTS,
   "path",
@@ -65,7 +65,7 @@ export type NginxCounts = {
   bodyBytes: number;
 };
 
-export type NginxSummary = NginxCounts & {
+type NginxSummary = NginxCounts & {
   uniqueClients: number;
   requestTime: NginxLatency;
   upstreamTime: NginxLatency;
@@ -171,6 +171,15 @@ export const DEFAULT_NGINX_FILTERS: NginxFilters = {
   sortDir: "desc",
   topN: 50,
   sourceSort: "count",
+};
+
+/** What the detail drawer is about: a value, a status, or a status within a value. */
+export type NginxSelection = {
+  kind: NginxFocusField | "status";
+  /** Finds the row in its table. */
+  key: string;
+  focus?: NginxFocus;
+  status?: number;
 };
 
 export function countActiveNginxFilters(filters: NginxFilters): number {

@@ -1,7 +1,6 @@
 /** How Nginx values read on screen, and what opening one of them means. */
-import type { NginxSelection } from "../store/nginxStore";
-import { formatMs } from "../utils/format";
-import type { NginxCounts, NginxFocus, NginxFocusField } from "./types";
+import { formatMs } from "../preferences/numbers";
+import type { NginxCounts, NginxFocus, NginxFocusField, NginxSelection } from "./types";
 import { parseUserAgent, type ParsedAgent } from "./userAgent";
 
 const STATUS_TEXT = new Map([
@@ -74,7 +73,7 @@ export function addCounts(total: NginxCounts, row: NginxCounts): void {
   total.bodyBytes += row.bodyBytes;
 }
 
-export type ReferrerParts = { host: string; path: string };
+type ReferrerParts = { host: string; path: string };
 
 export function splitReferrer(value: string): ReferrerParts {
   if (value === "-" || value === "") return { host: "No referrer", path: "" };

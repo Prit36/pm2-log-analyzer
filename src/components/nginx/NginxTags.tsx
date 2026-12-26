@@ -1,22 +1,17 @@
 import { Show } from "solid-js";
 import { Dynamic, type JSX } from "@solidjs/web";
 import { Bot, Globe, Monitor, Terminal } from "../ui/icons";
+import { statusTone } from "../../logs/tones";
 import { statusText } from "../../nginx/describe";
-import { agentKindLabel, type AgentKind } from "../../nginx/userAgent";
+import { type AgentKind, agentKindLabel, agentKindTone } from "../../nginx/userAgent";
 import { cn } from "../../utils/cn";
-import { MethodBadge, Tag, type TagTone } from "../ui/Tag";
-
-const FAMILY_TONES: TagTone[] = ["slate", "slate", "emerald", "sky", "amber", "rose"];
+import { MethodBadge, Tag } from "../ui/Tag";
 
 /** A status code, with what it means when there is room for it. */
 export function StatusTag(props: { status: number; withText?: boolean }) {
   return (
     <>
-      <Tag
-        tone={FAMILY_TONES[Math.floor(props.status / 100)] ?? "slate"}
-        class="font-mono-data"
-        title={statusText(props.status)}
-      >
+      <Tag tone={statusTone(props.status)} class="font-mono-data" title={statusText(props.status)}>
         {props.status}
       </Tag>
       <Show when={props.withText}>
@@ -47,16 +42,9 @@ const KIND_ICON = {
   unknown: Globe,
 } satisfies Record<AgentKind, typeof Monitor>;
 
-const KIND_TONE = {
-  browser: "sky",
-  bot: "amber",
-  tool: "emerald",
-  unknown: "slate",
-} satisfies Record<AgentKind, TagTone>;
-
 export function KindIcon(props: { kind: AgentKind }) {
   return (
-    <Tag tone={KIND_TONE[props.kind]} title={agentKindLabel[props.kind]} class="p-1">
+    <Tag tone={agentKindTone[props.kind]} title={agentKindLabel[props.kind]} class="p-1">
       <Dynamic component={KIND_ICON[props.kind]} class="size-3.5" aria-hidden="true" />
       <span class="sr-only">{agentKindLabel[props.kind]}</span>
     </Tag>

@@ -1,21 +1,13 @@
 import { For } from "solid-js";
-import { collectionLabel, ISSUE_LABELS } from "../../mongo/describe";
+import type { TagTone } from "../../logs/tones";
+import { ISSUE_LABELS, opTone } from "../../mongo/describe";
+import { collectionLabel } from "../../store/mongoStore";
 import type { MongoIssue } from "../../mongo/types";
-import { Tag, type TagTone } from "../ui/Tag";
-
-const OP_TONES = new Map<string, TagTone>([
-  ["find", "sky"],
-  ["aggregate", "violet"],
-  ["distinct", "indigo"],
-  ["getMore", "teal"],
-  ["update", "amber"],
-  ["findAndModify", "amber"],
-  ["delete", "rose"],
-]);
+import { Tag } from "../ui/Tag";
 
 export function OpTag(props: { op: string }) {
   return (
-    <Tag tone={OP_TONES.get(props.op) ?? "slate"} class="font-mono-data">
+    <Tag tone={opTone(props.op)} class="font-mono-data">
       {props.op}
     </Tag>
   );

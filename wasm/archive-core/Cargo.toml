@@ -8,3 +8,6 @@ license = "MIT"
 [dependencies]
 inflate-core = { path = "../inflate-core" }
 simd-core = { path = "../simd-core" }
+
+[lints]
+workspace = true

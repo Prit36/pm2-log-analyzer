@@ -2,7 +2,8 @@
 
 use crate::fingerprint::{MongoOp, Shape};
 use crate::parse::{ActionKind, Address, flag};
-use simd_core::HashMap;
+use simd_core::{CutLine, HashMap};
+use std::sync::Arc;
 
 mod ingest;
 mod merge;
@@ -10,8 +11,6 @@ mod samples;
 mod wire;
 
 pub use samples::Records;
-
-const INGEST_CAP: usize = 128 * 1024 * 1024; // 128MB streaming ingest window
 
 /// An id that points at nothing.
 pub const NONE: u32 = u32::MAX;
@@ -199,8 +198,7 @@ pub const MAX_EVENT_DETAILS: usize = 2000;
 /// Everything parsed from one or more MongoDB logs.
 #[derive(Default)]
 pub struct Engine {
-    ingest: Vec<u8>,
-    carry: Vec<u8>,
+    cut_line: CutLine,
 
     pub rows: Vec<Row>,
     pub namespaces: Interner,
@@ -232,20 +230,11 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// A fresh engine with the rows pre-sized.
-    pub fn new() -> Self {
+    /// An engine for a part of a log. All parts that are merged afterwards share `records`.
+    pub fn for_part(records: Arc<Records>) -> Self {
         let mut engine = Self::default();
-        engine.rows.reserve(1024);
+        engine.samples.records = Some(records);
         engine
-    }
-
-    /// Drop every parse result, keeping the engine ready for the next shard.
-    pub fn clear(&mut self) {
-        *self = Self::new();
-    }
-
-    pub fn slow_query_count(&self) -> u32 {
-        self.rows.len() as u32
     }
 
     /// The user a row ran as, through its connection.

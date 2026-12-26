@@ -1,3 +1,5 @@
+import type { TagTone } from "../logs/tones";
+
 export type AgentKind = "browser" | "bot" | "tool" | "unknown";
 
 export type ParsedAgent = {
@@ -127,3 +129,10 @@ export const agentKindLabel = {
   tool: "Script / tool",
   unknown: "Unknown",
 } satisfies Record<AgentKind, string>;
+
+export const agentKindTone = {
+  browser: "sky",
+  bot: "amber",
+  tool: "emerald",
+  unknown: "slate",
+} satisfies Record<AgentKind, TagTone>;

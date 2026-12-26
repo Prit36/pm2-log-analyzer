@@ -1,52 +1,51 @@
 /** The PM2 report: an overview dashboard, then endpoints, cron jobs, days, hours and latency. */
-import { filteredApi, sortedApi } from "../components/ApiTable";
-import { cronRows } from "../components/CronTable";
-import { bucketTime } from "../components/charts/time";
-import type { AggregatedEndpoint, CronAggregated, DaySummary, HourlyBucket } from "../parser";
-import { analysisStore, type AnalysisFilters, type ApiSortKey } from "../store/analysisStore";
-import { formatDate, formatMs, formatNum, plural } from "../utils/format";
-import { p95Range, sumLatencyBins } from "../utils/latencyBins";
+import { errorLevel } from "../logs/tones";
+import { topBy } from "../utils/topBy";
+import { daysInView, filteredEndpoints, sortedEndpoints, cronRows } from "../store/pm2Rows";
+import { DAY_MS, HOUR_MS, bucketTime } from "../preferences/timeBuckets";
+import type {
+  AggregatedEndpoint,
+  CronAggregated,
+  DaySummary,
+  HourlyBucket,
+  Pm2Filters,
+  ApiSortKey,
+} from "../pm2/types";
+import { pm2Store } from "../store/pm2Store";
+import { formatShare, formatDate, formatMs, formatNum, plural } from "../preferences/numbers";
+import { p95Range, sumLatencyBins } from "../logs/latencyBins";
 import type { Chart } from "./chart";
+import { countAxis, days, ERROR, type Kit, MUTED, ratio } from "./kit";
 import {
-  countAxis,
-  countChart,
-  chartData,
-  DAY_MS,
-  days,
-  ERROR,
-  excelTime,
-  fileStamp,
-  FIRST_ROW,
-  fillTime,
   generated,
-  heatmapSheet,
-  HOUR_MS,
-  hourlyChart,
-  hourLabels,
-  latencyChart,
-  latencySheet,
-  MAX_TABLE_ROWS,
+  type Kpi,
   methodRuns,
-  methodTone,
-  MUTED,
   overviewSheet,
   periodText,
-  rateTotal,
-  ratio,
-  errorTone,
-  formatPercent,
-  saveWorkbook,
-  sourceInfo,
-  tableSheet,
-  timeAxis,
-  topBy,
-  type Field,
-  type Kit,
-  type Kpi,
   type RankedItem,
+} from "./overview";
+import {
+  chartData,
+  countChart,
+  fillTime,
+  heatmapSheet,
+  hourLabels,
+  hourlyChart,
+  latencyChart,
+  latencySheet,
+  timeAxis,
+} from "./reportCharts";
+import { nothingToExport, saveReport, type SourceInfo } from "./save";
+import {
+  endpointColumns,
+  type Field,
+  FIRST_ROW,
+  MAX_TABLE_ROWS,
+  rateTotal,
   type TableInfo,
-} from "./report";
-import { sheetRef } from "./xlsx";
+  tableSheet,
+} from "./table";
+import { excelTime, sheetRef } from "./xlsx";
 
 const LIST_ITEMS = 8;
 
@@ -60,7 +59,7 @@ const SORT_LABEL: Record<ApiSortKey, string> = {
   path: "endpoint",
 };
 
-type State = ReturnType<typeof analysisStore.getState>;
+type State = ReturnType<typeof pm2Store.getState>;
 
 /** Requests in one hour or day; times are null when there were none. */
 export type Point = {
@@ -108,7 +107,7 @@ function runTime(stamp: string | undefined): number | null {
 }
 
 /** The filters that change an endpoint's numbers: all but methods and search. */
-export function pm2FilterNotes(filters: AnalysisFilters): string[] {
+export function pm2FilterNotes(filters: Pm2Filters): string[] {
   const notes: string[] = [];
   if (filters.dateFilter !== "all") notes.push(`Day ${formatDate(filters.dateFilter)}`);
   if (filters.statusFamily !== "all") notes.push(`Status ${filters.statusFamily}`);
@@ -118,7 +117,7 @@ export function pm2FilterNotes(filters: AnalysisFilters): string[] {
   return notes;
 }
 
-function filterNotes(filters: AnalysisFilters): string[] {
+function filterNotes(filters: Pm2Filters): string[] {
   const notes = pm2FilterNotes(filters);
   if (filters.methods.length > 0) notes.push(`Methods ${filters.methods.join(", ")}`);
   const query = filters.query.trim();
@@ -128,13 +127,6 @@ function filterNotes(filters: AnalysisFilters): string[] {
   if (filters.cronMinMs > 0) notes.push(`Cron runs ≥ ${formatMs(filters.cronMinMs)}`);
   if (filters.cronShowFailedOnly) notes.push("Failed cron jobs only");
   return notes;
-}
-
-/** Days in view: all dated ones, or the one picked in the filter bar. */
-export function daysInView(daily: readonly DaySummary[], dateFilter: string): DaySummary[] {
-  return daily.filter(
-    (d) => (dateFilter === "all" || d.date === dateFilter) && bucketTime(d.date) != null,
-  );
 }
 
 function endpointFields(kit: Kit, requests: number, rows: AggregatedEndpoint[]) {
@@ -148,16 +140,7 @@ function endpointFields(kit: Kit, requests: number, rows: AggregatedEndpoint[]) 
   const ms = (name: string, value: (row: AggregatedEndpoint) => number) =>
     ({ name, width: 10, kind: "number", format: f.ms, value }) satisfies Field<AggregatedEndpoint>;
   const fields: Field<AggregatedEndpoint>[] = [
-    {
-      name: "Method",
-      width: 10,
-      kind: "choice",
-      value: (r) => r.method,
-      tone: methodTone,
-      mono: true,
-      total: "label",
-    },
-    { name: "Endpoint", width: 60, kind: "text", mono: true, value: (r) => r.path },
+    ...endpointColumns("label"),
     {
       name: "Requests",
       width: 13,
@@ -543,35 +526,22 @@ export async function timeSheets(
 }
 
 export async function exportPm2Report(): Promise<void> {
-  const state = analysisStore.getState();
-  const endpoints = sortedApi();
+  const state = pm2Store.getState();
+  const endpoints = sortedEndpoints();
   const cron = cronRows();
   if (!state.result || (endpoints.length === 0 && cron.length === 0)) {
-    state.showToast("Nothing to export yet");
+    nothingToExport();
     return;
   }
-  const from = sourceInfo(state);
-  try {
-    await saveWorkbook(
-      "pm2",
-      {
-        title: `PM2 report · ${from.title}`,
-        subject: from.title,
-        fileName: `pm2-report-${fileStamp()}.xlsx`,
-      },
-      (kit) => buildReport(kit, state, from, endpoints, cron),
-    );
-    state.showToast("Excel report downloaded");
-  } catch (error) {
-    console.error(error);
-    state.showToast("Excel export failed");
-  }
+  await saveReport("pm2", "pm2-report", state.files, (kit, from) =>
+    buildReport(kit, state, from, endpoints, cron),
+  );
 }
 
 async function buildReport(
   kit: Kit,
   state: State,
-  from: ReturnType<typeof sourceInfo>,
+  from: SourceInfo,
   endpoints: AggregatedEndpoint[],
   cron: CronAggregated[],
 ): Promise<void> {
@@ -580,7 +550,7 @@ async function buildReport(
   const result = state.result!;
   const filters = state.filters;
   const summary = result.summary;
-  const all = filteredApi().all;
+  const all = filteredEndpoints().all;
   // Methods and search pick endpoints only: the core's totals and times hold every one.
   const narrowed = filters.methods.length > 0 || filters.query.trim() !== "";
   let requests = 0;
@@ -629,7 +599,7 @@ async function buildReport(
 
   const times = await timeSheets(
     kit,
-    daysInView(result.dailyStats, filters.dateFilter),
+    daysInView(),
     result.hourlyStats,
     narrowed ? ["all endpoints"] : [],
   );
@@ -689,7 +659,7 @@ async function buildReport(
       label: "Error rate",
       value: rate,
       format: f.percent,
-      tone: errorTone(rate),
+      tone: errorLevel(rate),
       detail: `${formatNum(errorTotal)} responses ≥ 400`,
       trend: trend("Error rate"),
     },
@@ -709,7 +679,7 @@ async function buildReport(
       value: summary.slow,
       format: f.count,
       tone: summary.slow > 0 ? "warn" : undefined,
-      detail: `${formatPercent(ratio(summary.slow, total))} of requests`,
+      detail: `${formatShare(summary.slow, total)} of requests`,
     });
   kpis.push({
     label: "Time spent",
@@ -733,7 +703,7 @@ async function buildReport(
       value: summary.unmatched,
       format: f.count,
       tone: unread > 0.01 ? "warn" : undefined,
-      detail: `${formatPercent(unread)} of lines`,
+      detail: `${formatShare(unread, 1)} of lines`,
     });
   }
 

@@ -1,0 +1,50 @@
+# Everything that has to hold before a change is merged: what `pnpm check` runs.
+name: Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # `pnpm wasm:check` needs the tools that the files in `src/wasm` were built with.
+  RUST: 1.100.0
+  BINARYEN: version_123
+
+jobs:
+  check:
+    # The contract tests compare the browser with the desktop app, which is a Windows program.
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --component clippy,rustfmt \
+            --target wasm32-unknown-unknown
+          rustup default "$RUST"
+      - name: Install wasm-opt
+        run: |
+          url="https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN"
+          curl -sSfL "$url/binaryen-$BINARYEN-x86_64-windows.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          cygpath -w "$RUNNER_TEMP/binaryen-$BINARYEN/bin" >> "$GITHUB_PATH"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: cargo build-portable

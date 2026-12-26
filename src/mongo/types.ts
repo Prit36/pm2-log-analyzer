@@ -87,10 +87,10 @@ export type MongoClient = MongoMetrics & {
 };
 
 /** When something was first and last seen, in epoch ms; 0 without a timestamp. */
-export type MongoSpan = { from: number; to: number };
+type MongoSpan = { from: number; to: number };
 
 /** What users do apart from slow queries. */
-export type MongoActionCounts = {
+type MongoActionCounts = {
   logins: number;
   failedLogins: number;
   /** Commands refused for lack of rights. */
@@ -156,7 +156,7 @@ export type MongoTimeBucket = {
   maxMs: number;
 };
 
-export type MongoConnectionHour = { t: number; opened: number; closed: number; peak: number };
+type MongoConnectionHour = { t: number; opened: number; closed: number; peak: number };
 
 /** Repeats of one problem the server logged. */
 export type MongoEvent = {
@@ -181,7 +181,7 @@ export type MongoEvent = {
   users: { name: string; count: number }[];
 };
 
-export type MongoReport = {
+type MongoReport = {
   totalLines: number;
   summary: MongoMetrics;
   /** Counted over the queries that pass every filter but the problem. */
@@ -214,13 +214,13 @@ export type MongoReport = {
   options: { operations: string[]; collections: string[]; users: string[]; days: number[] };
 };
 
-export type MongoAggregationResult = MongoReport & {
+export type MongoResult = MongoReport & {
   /** "YYYY-MM-DD" of every day in the log. */
   dates: string[];
 };
 
 /** Adds what the UI derives to a report from the parser. */
-export function mongoResult(report: MongoReport): MongoAggregationResult {
+export function mongoResult(report: MongoReport): MongoResult {
   return {
     ...report,
     dates: report.options.days.map((day) => new Date(day).toISOString().slice(0, 10)),
@@ -252,7 +252,7 @@ export type MongoDetail = {
   activity?: MongoUserActivity;
 };
 
-export type MongoCount = { name: string; count: number };
+type MongoCount = { name: string; count: number };
 
 /** A collection a user queried, was kept out of or changed. */
 export type MongoTouched = {
@@ -374,6 +374,13 @@ export const DEFAULT_MONGO_FILTERS: MongoFilters = {
   date: "all",
   order: "duration",
 };
+
+/** What the detail drawer is about. */
+export type MongoSelection =
+  | { kind: MongoDetailKind; key: string }
+  | { kind: "suggestion"; key: string; suggestion: MongoSuggestion }
+  | { kind: "operation"; key: string; operation: MongoOperation }
+  | { kind: "event"; key: string };
 
 export function countActiveMongoFilters(filters: MongoFilters): number {
   const { order: _, search, ...rest } = filters;

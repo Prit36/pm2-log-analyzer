@@ -1,57 +1,45 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
 import { Dynamic } from "@solidjs/web";
-import { FilePlus2, MenuIcon, RefreshCw } from "../ui/icons";
-import { appModeState, appModeStore, type AppMode } from "../../store/appModeStore";
-import { analysisState } from "../../store/analysisStore";
-import { mongoState } from "../../store/mongoStore";
-import { nginxState } from "../../store/nginxStore";
-import { ARCHIVE_ACCEPT } from "../../utils/archiveFormats";
-import { formatBytes } from "../../utils/format";
+import { LOG_ACCEPT } from "../../logs/archives";
+import { LOG_KINDS, type LogKind } from "../../logs/kind";
+import { formatBytes } from "../../preferences/numbers";
+import { importFiles } from "../../session/imports";
+import { appState, appStore } from "../../store/appStore";
+import { LOG_STATES } from "../../store/stores";
 import { ariaBool } from "../../utils/aria";
 import { cn } from "../../utils/cn";
-import { MODE_THEME, MODES, TAB_PILL } from "../ui/theme";
-import { Dialog, inputClass, SCRIM, solidButtonBase } from "../ui/primitives";
-import { FileSheets } from "../ui/FileSheets";
+import { FilePlus2, MenuIcon, RefreshCw } from "../ui/icons";
 import { Presence } from "../ui/Presence";
+import { Dialog, inputClass, SCRIM, solidButtonBase } from "../ui/primitives";
+import { KIND_THEME, TAB_PILL } from "../ui/theme";
+import { FileSheets } from "./FileSheets";
 import {
   bindFileInput,
   bindFolderInput,
   onFilesChosen,
-  openPaste,
   PASTE_LIMIT_BYTES,
   submitPaste,
-  uploadFiles,
-  type UploadMode,
-} from "./actions";
+} from "./imports";
 
-const { setMode } = appModeStore.getState();
+const { setMode, setPasteOpen } = appStore.getState();
 
-const ACCEPT = {
-  pm2:
-    ".log,.log1,.log2,.log3,.log4,.log5,.log6,.log7,.log8,.log9,.log10,.txt,.out,.err,.1,.2,.3,.4,.5,.6,.7,.8,.9,text/plain," +
-    ARCHIVE_ACCEPT,
-  mongo: ".log*,.txt,.json,.1,.2,.3,.4,.5,.6,.7,.8,.9,text/plain," + ARCHIVE_ACCEPT,
-  nginx: ".log,.txt,.out,.1,.2,.3,.4,.5,.6,.7,.8,.9,text/plain," + ARCHIVE_ACCEPT,
-} satisfies Record<AppMode, string>;
-
+/** Test ids of the file pickers, which `scripts/bench` fills. */
 const INPUT_IDS = {
   pm2: { file: "log-file-input", folder: "log-folder-input" },
   mongo: { file: "mongo-log-file-input", folder: "mongo-log-folder-input" },
   nginx: { file: "nginx-file-input", folder: "nginx-folder-input" },
-} satisfies Record<AppMode, { file: string; folder: string }>;
+} satisfies Record<LogKind, { file: string; folder: string }>;
 
-const MODE_STATE = { pm2: analysisState, mongo: mongoState, nginx: nginxState } as const;
-
-/** Hidden pickers for the current mode; test ids match the bench scripts. */
+/** The hidden file pickers. */
 export function FileInputs() {
-  const mode = () => appModeState.mode;
+  const mode = () => appState.mode;
   return (
     <div class="hidden">
       <input
         ref={bindFileInput}
         type="file"
         multiple
-        accept={ACCEPT[mode()]}
+        accept={LOG_ACCEPT}
         data-testid={INPUT_IDS[mode()].file}
         onChange={onFilesChosen}
       />
@@ -59,7 +47,7 @@ export function FileInputs() {
         ref={bindFolderInput}
         type="file"
         multiple
-        accept={ACCEPT[mode()]}
+        accept={LOG_ACCEPT}
         data-testid={INPUT_IDS[mode()].folder}
         onChange={onFilesChosen}
       />
@@ -67,23 +55,23 @@ export function FileInputs() {
   );
 }
 
-type Zone = { mode: UploadMode; title: string; Icon: typeof FilePlus2 };
+type Zone = { append: boolean; title: string; Icon: typeof FilePlus2 };
 
 const LOADED_ZONES: Zone[] = [
   {
-    mode: "append",
+    append: true,
     title: "Add to current analysis",
     Icon: FilePlus2,
   },
   {
-    mode: "replace",
+    append: false,
     title: "Replace current analysis",
     Icon: RefreshCw,
   },
 ];
 const EMPTY_ZONES: Zone[] = [
   {
-    mode: "replace",
+    append: false,
     title: "Drop to analyze",
     Icon: FilePlus2,
   },
@@ -91,9 +79,9 @@ const EMPTY_ZONES: Zone[] = [
 
 /** Full-window drop target. With data loaded, the user picks add vs replace by where they drop. */
 export function DropOverlay(props: { onDone: () => void }) {
-  const [over, setOver] = createSignal<UploadMode | null>(null);
-  const theme = () => MODE_THEME[appModeState.mode];
-  const zones = () => (MODE_STATE[appModeState.mode].hasData ? LOADED_ZONES : EMPTY_ZONES);
+  const [over, setOver] = createSignal<Zone | null>(null);
+  const theme = () => KIND_THEME[appState.mode];
+  const zones = () => (LOG_STATES[appState.mode].hasData ? LOADED_ZONES : EMPTY_ZONES);
 
   return (
     <div
@@ -119,14 +107,14 @@ export function DropOverlay(props: { onDone: () => void }) {
               onDragOver={(e) => {
                 e.preventDefault();
                 if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
-                setOver(z.mode);
+                setOver(z);
               }}
               onDrop={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                const files = Array.from(e.dataTransfer?.files ?? []);
+                const files = [...(e.dataTransfer?.files ?? [])];
                 props.onDone();
-                void uploadFiles(files, z.mode);
+                if (files.length > 0) void importFiles(files, z.append);
               }}
               onDragLeave={(e) => {
                 const next = e.relatedTarget;
@@ -137,7 +125,7 @@ export function DropOverlay(props: { onDone: () => void }) {
               <div
                 class={cn(
                   "flex h-60 flex-col items-center justify-center rounded-xl border border-dashed text-slate-900 transition-colors dark:text-white",
-                  over() === z.mode
+                  over() === z
                     ? cn("border-current", theme().soft)
                     : "border-slate-300 bg-slate-50 dark:border-slate-700 dark:bg-slate-950/40",
                 )}
@@ -146,7 +134,7 @@ export function DropOverlay(props: { onDone: () => void }) {
                   <span
                     class={cn(
                       "flex size-12 items-center justify-center rounded-xl transition-colors",
-                      over() === z.mode ? theme().solid : theme().soft,
+                      over() === z ? theme().solid : theme().soft,
                     )}
                   >
                     <z.Icon class="size-6" aria-hidden="true" />
@@ -168,18 +156,16 @@ const PASTE_HINT = {
     '{"t":{"$date":"2026-09-10T08:12:01Z"},"msg":"Slow query","attr":{"ns":"app.orders","durationMillis":742}}',
   nginx:
     '203.0.113.7 - - [13/Oct/2026:12:33:59 +0400] "GET /api/health HTTP/1.1" 200 42 "-" "curl/8.5" rt=0.012',
-} satisfies Record<AppMode, string>;
+} satisfies Record<LogKind, string>;
 
 export function PasteDialog() {
-  return (
-    <Presence when={MODE_STATE[appModeState.mode].pasteOpen}>{() => <PasteDialogBody />}</Presence>
-  );
+  return <Presence when={appState.pasteOpen}>{() => <PasteDialogBody />}</Presence>;
 }
 
 function PasteDialogBody() {
   const [text, setText] = createSignal("");
-  const mode = () => appModeState.mode;
-  const theme = () => MODE_THEME[mode()];
+  const mode = () => appState.mode;
+  const theme = () => KIND_THEME[mode()];
   const size = () => new Blob([text()]).size;
   let area: HTMLTextAreaElement | undefined;
   onSettled(() => area?.focus());
@@ -188,7 +174,7 @@ function PasteDialogBody() {
     <Dialog
       label={`Paste ${theme().short} log lines`}
       keepOnOutsideClick
-      onClose={() => openPaste(false)}
+      onClose={() => setPasteOpen(false)}
       title={
         <>
           <span class={cn("flex size-8 items-center justify-center rounded-lg", theme().soft)}>
@@ -233,7 +219,7 @@ function PasteDialogBody() {
           onClick={() => submitPaste(mode(), text())}
           class={cn(solidButtonBase, theme().solid, "h-9 rounded-full px-5")}
         >
-          {MODE_STATE[mode()].hasData ? "Replace analysis" : "Analyze"}
+          {LOG_STATES[mode()].hasData ? "Replace analysis" : "Analyze"}
         </button>
       </footer>
     </Dialog>
@@ -241,7 +227,7 @@ function PasteDialogBody() {
 }
 
 /** Until a log is loaded the start page's tabs are the only switcher; then the sidebar takes over. */
-export const anyLoaded = () => MODES.some((m) => MODE_STATE[m].hasData);
+export const anyLoaded = () => LOG_KINDS.some((m) => LOG_STATES[m].hasData);
 
 /** Switches between the log types: the mobile top bar and the start page. */
 export function ModeTabs(props: { class?: string; testIds?: boolean }) {
@@ -255,10 +241,10 @@ export function ModeTabs(props: { class?: string; testIds?: boolean }) {
         props.class,
       )}
     >
-      <For each={MODES}>
+      <For each={LOG_KINDS}>
         {(m) => {
-          const theme = MODE_THEME[m];
-          const active = () => appModeState.mode === m;
+          const theme = KIND_THEME[m];
+          const active = () => appState.mode === m;
           return (
             <button
               type="button"
@@ -272,7 +258,7 @@ export function ModeTabs(props: { class?: string; testIds?: boolean }) {
             >
               <theme.Icon class="size-3.5" aria-hidden="true" />
               {theme.short}
-              <Show when={MODE_STATE[m].hasData && !active()}>
+              <Show when={LOG_STATES[m].hasData && !active()}>
                 <span
                   class={cn("size-1.5 animate-pop rounded-full", theme.dot)}
                   aria-hidden="true"
@@ -303,14 +289,8 @@ export function MobileBar(props: { onMenu: () => void }) {
 }
 
 export function Toast() {
-  const toast = () => {
-    const mode = appModeState.mode;
-    const pm2 = analysisState.toast;
-    const mongo = mongoState.toast;
-    return mode === "nginx" ? nginxState.toast : mode === "mongo" ? (mongo ?? pm2) : (pm2 ?? mongo);
-  };
   return (
-    <Presence when={toast()}>
+    <Presence when={appState.toast}>
       {(message) => (
         <div
           role="status"

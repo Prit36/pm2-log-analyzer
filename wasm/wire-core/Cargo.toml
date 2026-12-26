@@ -1,0 +1,12 @@
+[package]
+name = "wire-core"
+version = "0.1.0"
+edition = "2024"
+description = "How the Wasm workers of one kind of log hand Rust values to each other"
+license = "MIT"
+
+[dependencies]
+simd-core = { path = "../simd-core" }
+
+[lints]
+workspace = true

@@ -1,9 +1,10 @@
+import { applyFilters } from "../../session/reports";
 import { createMemo, isPending, Loading, Match, Show, Switch } from "solid-js";
 import { Filter } from "../ui/icons";
-import { fetchMongoDetail, filterMongo } from "../../hooks/useMongoParserWorker";
-import { clientLabel, collectionLabel, indexLabel, userLabel } from "../../mongo/describe";
-import type { MongoDetailKind, MongoFilters } from "../../mongo/types";
-import { mongoState, mongoStore, type MongoSelection } from "../../store/mongoStore";
+import { fetchMongoDetail } from "../../session/details";
+import { clientLabel, indexLabel, userLabel } from "../../mongo/describe";
+import type { MongoDetailKind, MongoFilters, MongoSelection } from "../../mongo/types";
+import { mongoState, mongoStore, collectionLabel } from "../../store/mongoStore";
 import { cn } from "../../utils/cn";
 import { Inspector, InspectorStats, type InspectorPosition } from "../ui/Inspector";
 import { Presence } from "../ui/Presence";
@@ -204,7 +205,7 @@ function FilterButton(props: { field: "collection" | "client" | "user"; value: s
       type="button"
       onClick={() => {
         const patch: Partial<MongoFilters> = { [props.field]: active() ? "all" : props.value };
-        filterMongo(patch);
+        applyFilters("mongo", patch);
       }}
       class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 px-2 text-xs font-medium text-slate-700 transition active:scale-[0.97] hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
     >

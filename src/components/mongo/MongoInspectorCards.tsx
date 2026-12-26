@@ -1,10 +1,18 @@
 /** The cards the MongoDB drawer is built from. */
+import {
+  formatShare,
+  formatBytes,
+  formatCompact,
+  formatCountAxisTick,
+  formatDuration,
+  formatMs,
+  formatNum,
+} from "../../preferences/numbers";
 import { createMemo, createSignal, For, Loading, Show } from "solid-js";
-import { fetchMongoLine } from "../../hooks/useMongoParserWorker";
+import { fetchMongoLine } from "../../session/details";
 import { prettyLine, readCommand } from "../../mongo/command";
 import {
   clientLabel,
-  collectionLabel,
   formatReads,
   formatRuns,
   ISSUE_LABELS,
@@ -22,23 +30,16 @@ import type {
   MongoOperation,
   MongoShape,
   MongoSuggestion,
+  MongoSelection,
 } from "../../mongo/types";
-import { mongoState, mongoStore, type MongoSelection } from "../../store/mongoStore";
+import { mongoState, mongoStore, collectionLabel } from "../../store/mongoStore";
 import { cn } from "../../utils/cn";
-import { formatClock, formatDay, formatMoment } from "../../utils/dateTime";
-import {
-  formatBytes,
-  formatCompact,
-  formatCountAxisTick,
-  formatDuration,
-  formatMs,
-  formatNum,
-} from "../../utils/format";
-import { copyText } from "../ApiTable";
+import { formatClock, formatDay, formatMoment } from "../../preferences/dates";
+import { copyText } from "../ui/copyText";
 import { LatencyHistogram } from "../charts/Histogram";
-import { ChartEmpty, chartColors, share } from "../charts/kit";
+import { ChartEmpty, chartColors } from "../charts/kit";
 import { SyncedTimeline } from "../charts/SyncedTimeline";
-import { fillGaps, HOUR_MS } from "../charts/time";
+import { fillGaps, HOUR_MS } from "../../preferences/timeBuckets";
 import {
   BreakdownList,
   CopyButton,
@@ -50,12 +51,12 @@ import {
 } from "../ui/Inspector";
 import { DetailRow } from "../ui/primitives";
 import { Tag } from "../ui/Tag";
-import { MODE_THEME } from "../ui/theme";
+import { KIND_THEME } from "../ui/theme";
 import { IssueTags, OpTag } from "./MongoTags";
 
 const { drill } = mongoStore.getState();
 
-const bar = MODE_THEME.mongo.bar;
+const bar = KIND_THEME.mongo.bar;
 const codeClass =
   "overflow-auto px-3.5 pb-3 font-mono-data text-[12px] leading-5 text-slate-700 dark:text-slate-300";
 export const valueClass =
@@ -70,12 +71,12 @@ export function statsFor(m: MongoMetrics): InspectorStat[] {
     {
       label: "Runs",
       value: formatNum(m.count),
-      sub: `${share(m.count, total?.count ?? 0)} of all`,
+      sub: `${formatShare(m.count, total?.count ?? 0)} of all`,
     },
     {
       label: "Total time",
       value: formatDuration(m.totalMs),
-      sub: `${share(m.totalMs, total?.totalMs ?? 0)} of all`,
+      sub: `${formatShare(m.totalMs, total?.totalMs ?? 0)} of all`,
     },
     { label: "p95", value: formatMs(m.p95Ms), sub: `p50 ${formatMs(m.p50Ms)}` },
     {
@@ -211,7 +212,7 @@ export function TimeSplit(props: {
             key,
             label: key,
             share: ms / Math.max(1, props.metrics.totalMs),
-            value: share(ms, props.metrics.totalMs),
+            value: formatShare(ms, props.metrics.totalMs),
             detail: detail + formatDuration(ms),
           }))}
         />
@@ -237,7 +238,7 @@ export function RankedCard(props: {
           key: row.name,
           label: <span class="truncate">{props.label(row.name)}</span>,
           share: row.totalMs / Math.max(1, props.of.totalMs),
-          value: share(row.totalMs, props.of.totalMs),
+          value: formatShare(row.totalMs, props.of.totalMs),
           detail: `${formatRuns(row.count)} · p95 ${formatMs(row.p95Ms)}`,
         }))}
       />
@@ -291,7 +292,7 @@ export function ShapesCard(props: {
         shapes={props.shapes}
         withCollection={props.withCollection}
         totalMs={props.of.totalMs}
-        value={(shape) => share(shape.totalMs, props.of.totalMs)}
+        value={(shape) => formatShare(shape.totalMs, props.of.totalMs)}
       />
     </InspectorCard>
   );
@@ -312,7 +313,7 @@ export function PlansCard(props: { plans: MongoNamed[]; count: number; of: Mongo
                 <PlanStages plan={plan().name} />
                 <Show when={several()}>
                   <span class={cn(valueClass, "w-16 leading-5")}>
-                    {share(plan().totalMs, props.of.totalMs)}
+                    {formatShare(plan().totalMs, props.of.totalMs)}
                   </span>
                 </Show>
               </div>
@@ -459,7 +460,7 @@ function LinkButton(props: { text: string; to: MongoSelection }) {
     <button
       type="button"
       onClick={() => drill(props.to)}
-      class={cn("font-medium hover:underline", MODE_THEME.mongo.text)}
+      class={cn("font-medium hover:underline", KIND_THEME.mongo.text)}
     >
       {props.text}
     </button>
@@ -538,12 +539,12 @@ export function SuggestionBody(props: { suggestion: MongoSuggestion }) {
           {
             label: "Time affected",
             value: formatDuration(s().totalMs),
-            sub: `${share(s().totalMs, total()?.totalMs ?? 0)} of all`,
+            sub: `${formatShare(s().totalMs, total()?.totalMs ?? 0)} of all`,
           },
           {
             label: "Runs",
             value: formatNum(s().count),
-            sub: `${share(s().count, total()?.count ?? 0)} of all`,
+            sub: `${formatShare(s().count, total()?.count ?? 0)} of all`,
           },
           { label: "Queries", value: formatNum(s().shapes.length) },
           {
@@ -620,7 +621,7 @@ export function EventBody(props: { event: MongoEvent }) {
               label: <span class="truncate">{userLabel(name)}</span>,
               share: count / event().count,
               value: formatNum(count),
-              detail: share(count, event().count),
+              detail: formatShare(count, event().count),
             }))}
           />
         </InspectorCard>

@@ -5,8 +5,10 @@ mod http;
 mod noise;
 mod scan;
 
+use crate::cron::CronEvent;
 use cron::try_cron;
 use http::{try_http_a, try_http_b};
+use json_core::{FromJson, Value};
 use noise::{is_frame_noise, is_word_noise};
 use scan::{has_non_space, skip_space_ansi, skip_timestamp};
 
@@ -18,6 +20,27 @@ pub enum Method {
     Patch = 3,
     Delete = 4,
     Head = 5,
+}
+
+impl Method {
+    /// Also `METHODS` in `src/pm2/types.ts`.
+    pub const ALL: [(Self, &str); 6] = [
+        (Self::Get, "GET"),
+        (Self::Post, "POST"),
+        (Self::Put, "PUT"),
+        (Self::Patch, "PATCH"),
+        (Self::Delete, "DELETE"),
+        (Self::Head, "HEAD"),
+    ];
+}
+
+impl FromJson for Method {
+    fn from_json(value: Value) -> Result<Self, String> {
+        let name = String::from_json(value)?;
+        let known = Self::ALL.into_iter().find(|&(_, known)| known == name);
+        let (method, _) = known.ok_or_else(|| format!("unknown method {name}"))?;
+        Ok(method)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -32,12 +55,7 @@ pub enum LineKind {
         /// Where the line's `YYYY-MM-DD[T ]HH:MM:SS:` starts.
         stamp: Option<usize>,
     },
-    Cron {
-        event: u8, // 0=start 1=done 2=fail
-        name: Vec<u8>,
-        ts: Option<Vec<u8>>,
-        duration_ms: Option<f32>,
-    },
+    Cron(CronEvent),
     Unmatched,
 }
 
@@ -103,7 +121,7 @@ pub fn parse_line_bytes(buf: &[u8], start: usize, mut end: usize) -> LineKind {
             return try_http_b(buf, body, end).unwrap_or(LineKind::Unmatched);
         }
         Start::Open => match try_cron(buf, body, end, stamp) {
-            Some(cron) => return cron,
+            Some(event) => return LineKind::Cron(event),
             None => is_frame_noise(&buf[body..end]),
         },
         Start::Frame => is_frame_noise(&buf[body..end]),
@@ -117,5 +135,28 @@ pub fn parse_line_bytes(buf: &[u8], start: usize, mut end: usize) -> LineKind {
         LineKind::Empty
     } else {
         LineKind::Unmatched
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Constants {
+        methods: Vec<String>,
+    }
+    json_core::from_json!(Constants { methods });
+
+    #[test]
+    fn the_page_has_the_same_methods() {
+        let file = include_str!("../../../tests/unit/constants.json");
+        let constants: Constants = json_core::parse(file).unwrap();
+        assert_eq!(constants.methods, Method::ALL.map(|(_, name)| name));
+        // A report has their positions.
+        assert!(
+            (0..)
+                .zip(Method::ALL)
+                .all(|(at, (method, _))| method as usize == at)
+        );
     }
 }

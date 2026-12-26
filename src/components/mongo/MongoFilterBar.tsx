@@ -1,9 +1,9 @@
 import { For, Show } from "solid-js";
-import { filterMongo, resetMongoFilters } from "../../hooks/useMongoParserWorker";
-import { clientLabel, collectionLabel, ISSUE_LABELS } from "../../mongo/describe";
+import { applyFilters, resetFilters } from "../../session/reports";
+import { clientLabel, ISSUE_LABELS } from "../../mongo/describe";
 import { countActiveMongoFilters, MONGO_ISSUES, type MongoFilters } from "../../mongo/types";
-import { mongoState, mongoStore, MONGO_VIEWS } from "../../store/mongoStore";
-import { formatDate, formatMsTick } from "../../utils/format";
+import { mongoState, mongoStore, MONGO_VIEWS, collectionLabel } from "../../store/mongoStore";
+import { formatDate, formatMsTick } from "../../preferences/numbers";
 import {
   filterBarClass,
   FilterSelect,
@@ -13,10 +13,8 @@ import {
   ViewTabs,
 } from "../ui/filters";
 import { SearchInput, Segmented } from "../ui/primitives";
-import { MODE_THEME } from "../ui/theme";
+import { KIND_THEME } from "../ui/theme";
 import { MONGO_VIEW_INFO } from "./views";
-
-const { setActiveView } = mongoStore.getState();
 
 const DURATIONS = [
   { label: () => "Any", ms: 0 },
@@ -28,12 +26,12 @@ const DURATIONS = [
 export function MongoViewTabs() {
   return (
     <ViewTabs
-      mode="mongo"
+      kind="mongo"
       label="MongoDB views"
       views={MONGO_VIEWS}
       info={MONGO_VIEW_INFO}
       active={mongoState.activeView}
-      onSelect={setActiveView}
+      onSelect={mongoStore.getState().setActiveView}
     />
   );
 }
@@ -48,8 +46,8 @@ export function MongoFilterBar() {
         <SearchInput
           label="Search field, collection, index or user"
           value={filters().search}
-          onInput={(search) => filterMongo({ search })}
-          ring={MODE_THEME.mongo.ring}
+          onInput={(search) => applyFilters("mongo", { search })}
+          ring={KIND_THEME.mongo.ring}
           shortcut
           class="min-w-56 flex-1 max-sm:w-full max-sm:flex-none"
         />
@@ -86,8 +84,8 @@ export function MongoFilterBar() {
         <Segmented
           label="Minimum duration"
           value={String(filters().minDurationMs)}
-          onChange={(ms) => filterMongo({ minDurationMs: Number(ms) })}
-          activeClass={MODE_THEME.mongo.segActive}
+          onChange={(ms) => applyFilters("mongo", { minDurationMs: Number(ms) })}
+          activeClass={KIND_THEME.mongo.segActive}
           options={DURATIONS.map(({ label, ms }) => ({
             value: String(ms),
             label: label(),
@@ -109,12 +107,12 @@ export function MongoFilterBar() {
         <Show when={filters().client !== "all"}>
           <PickedChip
             label={clientLabel(filters().client)}
-            onRemove={() => filterMongo({ client: "all" })}
+            onRemove={() => applyFilters("mongo", { client: "all" })}
           />
         </Show>
         <ResetButton
           active={countActiveMongoFilters(filters())}
-          onClick={resetMongoFilters}
+          onClick={() => resetFilters("mongo")}
           testId="mongo-reset-filters"
         />
       </div>
@@ -129,12 +127,12 @@ function IssueChip(props: { issue: MongoFilters["issue"]; label: string; testId:
   return (
     <Show when={count() > 0 || active() || props.issue === "all"}>
       <ToggleChip
-        mode="mongo"
+        kind="mongo"
         testId={props.testId}
         label={props.label}
         count={count()}
         active={active()}
-        onClick={() => filterMongo({ issue: active() ? "all" : props.issue })}
+        onClick={() => applyFilters("mongo", { issue: active() ? "all" : props.issue })}
       />
     </Show>
   );
@@ -151,11 +149,11 @@ function FieldSelect(props: {
   return (
     <Show when={props.options.length > 1 || value() !== "all"}>
       <FilterSelect
-        mode="mongo"
+        kind="mongo"
         label={props.label}
         value={value()}
         idle="all"
-        onChange={(picked) => filterMongo({ [props.field]: picked })}
+        onChange={(picked) => applyFilters("mongo", { [props.field]: picked })}
         options={[{ value: "all", label: props.all }, ...props.options]}
       />
     </Show>

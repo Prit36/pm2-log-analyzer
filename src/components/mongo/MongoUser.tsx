@@ -1,5 +1,13 @@
 /** The drawer of one user: when they were active, what they touched, and each step in order. */
 import {
+  formatShare,
+  formatCompact,
+  formatDuration,
+  formatMs,
+  formatNum,
+  plural,
+} from "../../preferences/numbers";
+import {
   createMemo,
   createSignal,
   For,
@@ -12,8 +20,8 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { ArrowDown, ChevronRight } from "../ui/icons";
-import { fetchMongoDetail, fetchMongoUserLog } from "../../hooks/useMongoParserWorker";
-import { clientLabel, collectionLabel, toolLabel, userTools } from "../../mongo/describe";
+import { fetchMongoDetail, fetchMongoUserLog } from "../../session/details";
+import { clientLabel, toolLabel } from "../../mongo/describe";
 import type {
   MongoChange,
   MongoDenied,
@@ -26,8 +34,8 @@ import type {
   MongoUserActivity,
   MongoUserLog,
 } from "../../mongo/types";
-import { mongoState, mongoStore } from "../../store/mongoStore";
-import { preferencesState } from "../../store/preferencesStore";
+import { mongoState, mongoStore, collectionLabel, userTools } from "../../store/mongoStore";
+import { preferencesState } from "../../preferences/preferences";
 import { ariaBool } from "../../utils/aria";
 import { cn } from "../../utils/cn";
 import {
@@ -36,10 +44,8 @@ import {
   formatMoment,
   formatTime,
   formatWeekdayDay,
-} from "../../utils/dateTime";
-import { formatCompact, formatDuration, formatMs, formatNum, plural } from "../../utils/format";
-import { share } from "../charts/kit";
-import { DAY_MS } from "../charts/time";
+} from "../../preferences/dates";
+import { DAY_MS } from "../../preferences/timeBuckets";
 import { ToggleChip } from "../ui/filters";
 import {
   BreakdownList,
@@ -50,7 +56,7 @@ import {
 } from "../ui/Inspector";
 import { ghostButtonClass, Meter } from "../ui/primitives";
 import { Tag } from "../ui/Tag";
-import { MODE_THEME } from "../ui/theme";
+import { KIND_THEME } from "../ui/theme";
 import { activityColors, MongoActivityChart, MongoTimeline } from "./MongoCharts";
 import {
   DurationCard,
@@ -100,7 +106,7 @@ export function UserTabs(props: { name: string }) {
       aria-label="User details"
       class={cn(
         "-mb-3.5 -ml-2 mt-1 flex slide-highlight before:top-auto before:h-0.5",
-        MODE_THEME.mongo.tabLine,
+        KIND_THEME.mongo.tabLine,
       )}
     >
       <For each={tabs()} keyed={(tab) => tab.value}>
@@ -115,7 +121,7 @@ export function UserTabs(props: { name: string }) {
               class={cn(
                 "flex items-center gap-1.5 px-2 py-2.5 text-[13px] font-medium whitespace-nowrap transition-colors",
                 active()
-                  ? MODE_THEME.mongo.segActive
+                  ? KIND_THEME.mongo.segActive
                   : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200",
               )}
             >
@@ -241,12 +247,12 @@ function Overview(props: { name: string; detail: MongoDetail; activity: MongoUse
       {
         label: "Slow queries",
         value: formatNum(count),
-        sub: `${share(count, all?.count ?? 0)} of all`,
+        sub: `${formatShare(count, all?.count ?? 0)} of all`,
       },
       {
         label: "Query time",
         value: formatDuration(totalMs),
-        sub: `${share(totalMs, all?.totalMs ?? 0)} of all`,
+        sub: `${formatShare(totalMs, all?.totalMs ?? 0)} of all`,
       },
       { label: "Logins", value: formatNum(logins) },
       { label: "Failed logins", value: formatNum(failedLogins), tone: failedLogins > 0 && rose },
@@ -330,7 +336,7 @@ function TouchedCard(props: { name: string; rows: MongoTouched[]; totalMs: numbe
                 <Show when={row().count > 0}>
                   <Meter
                     value={row().totalMs / Math.max(1, props.totalMs)}
-                    class={MODE_THEME.mongo.bar}
+                    class={KIND_THEME.mongo.bar}
                   />
                 </Show>
               </>
@@ -590,13 +596,13 @@ function Queries(props: { detail: MongoDetail }) {
       />
       <InspectorCard title="Operations" meta={formatNum(operations().length)}>
         <BreakdownList
-          barClass={MODE_THEME.mongo.bar}
+          barClass={KIND_THEME.mongo.bar}
           rows={operations().map(([name, count]) => ({
             key: name,
             label: <OpTag op={name} />,
             share: count / Math.max(1, summary().count),
             value: formatNum(count),
-            detail: share(count, summary().count),
+            detail: formatShare(count, summary().count),
           }))}
         />
       </InspectorCard>
@@ -710,7 +716,7 @@ function ActivityLog(props: { selection: { key: string } }) {
               <For each={chips()} keyed={(chip) => chip.kind}>
                 {(chip) => (
                   <ToggleChip
-                    mode="mongo"
+                    kind="mongo"
                     label={chip().label}
                     count={chip().count}
                     active={logKind() === chip().kind}

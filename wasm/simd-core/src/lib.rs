@@ -4,11 +4,13 @@
 mod copy;
 mod crc;
 mod hash;
+mod lines;
 mod search;
 
 pub use copy::{COPY_SLACK, copy_match, shuffle};
 pub use crc::{crc32, crc32_combine, crc64};
-pub use hash::{HashMap, HashSet, hash_bytes};
+pub use hash::{HashMap, HashSet, hash_bytes, portable_hash};
+pub use lines::CutLine;
 pub use search::{Needle, find, find_byte, rfind_byte};
 
 // SAFETY for this module: SSE2 is part of x86-64, and the load stays inside its array and

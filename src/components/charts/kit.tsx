@@ -1,11 +1,10 @@
 import { children, createContext, For, Show, useContext } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { analysisState } from "../../store/analysisStore";
-import type { AppMode } from "../../store/appModeStore";
+import { isDark } from "../../preferences/theme";
+import type { LogKind } from "../../logs/kind";
 import { ariaBool } from "../../utils/aria";
 import { cn } from "../../utils/cn";
-import { decimal } from "../../utils/format";
-import { MODE_THEME, TAB_PILL } from "../ui/theme";
+import { KIND_THEME, TAB_PILL } from "../ui/theme";
 
 /**
  * Chart colors, light and dark stepped separately (checked with the dataviz palette
@@ -42,11 +41,11 @@ const DARK: typeof LIGHT = {
   collscan: "#e76624",
 };
 
-export type ChartColors = typeof LIGHT;
+type ChartColors = typeof LIGHT;
 
 /** Current chart colors; reactive to the theme when read in a tracking scope. */
 export function chartColors(): ChartColors {
-  return analysisState.theme === "dark" ? DARK : LIGHT;
+  return isDark() ? DARK : LIGHT;
 }
 
 /** Plot insets shared by the cartesian charts (px). */
@@ -117,7 +116,7 @@ export function FloatingTooltip(props: {
   );
 }
 
-export type LegendItem = { label: string; color: string; kind?: "bar" | "line" };
+type LegendItem = { label: string; color: string; kind?: "bar" | "line" };
 
 export function ChartLegend(props: { items: LegendItem[] }) {
   return (
@@ -212,7 +211,7 @@ export function ChartTabs<T extends string>(props: {
   options: { value: T; label: string; testId?: string }[];
   value: T;
   onChange: (value: T) => void;
-  mode: AppMode;
+  kind: LogKind;
 }) {
   return (
     <div
@@ -232,7 +231,7 @@ export function ChartTabs<T extends string>(props: {
             onClick={() => props.onChange(option().value)}
             class={cn(
               "whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-medium text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100",
-              props.value === option().value && MODE_THEME[props.mode].segActive,
+              props.value === option().value && KIND_THEME[props.kind].segActive,
             )}
           >
             {option().label}
@@ -252,11 +251,4 @@ export function ChartEmpty(props: { children: JSX.Element; height: number }) {
       {props.children}
     </div>
   );
-}
-
-/** "12%" / "<0.1%" share of a total. */
-export function share(part: number, total: number): string {
-  if (total <= 0 || part <= 0) return "0%";
-  const value = (part * 100) / total;
-  return `${decimal(value < 0.1 ? "<0.1" : value.toFixed(value >= 10 ? 0 : 1))}%`;
 }

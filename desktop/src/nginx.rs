@@ -1,224 +1,73 @@
-use super::*;
-use json_core::to_json;
-use std::sync::atomic::AtomicBool;
+//! Nginx access logs: parsing them, keeping them, and what the page asks about them.
 
+use std::sync::{Arc, Mutex};
+
+use nginx_core::{Engine, Filters};
+
+use crate::commands::App;
+use crate::import::{LogContent, Progress};
+use crate::log_bytes::LogBytes;
+use crate::payload::{publish, PayloadRef};
+use crate::Loaded;
+
+pub type State = Mutex<Loaded<Data>>;
+
+/// Parsed logs.
 #[derive(Default)]
-pub struct NginxState {
-    pub shards: Vec<nginx_core::Engine>,
-    /// The identity of every log in `shards`.
-    pub logs: Vec<Arc<LogContent>>,
+pub struct Data {
+    pub engines: Vec<Engine>,
+    /// Samples of the lines that could not be read, in the order of the logs.
+    pub unread: Vec<String>,
 }
 
-#[derive(Clone, Debug)]
-pub struct ParseResult {
-    pub payload: Option<PayloadRef>,
-    pub parse_wall_ms: u64,
-    pub hit_count: usize,
-    pub shard_count: usize,
-}
-
-to_json!(snake_case ParseResult { payload, parse_wall_ms, hit_count, shard_count });
-
-pub(super) struct Ingest<'a> {
-    pub options: &'a nginx_core::Filters,
-    pub state: &'a AppState,
-    pub generation: u64,
-    pub replace: bool,
-    prepared: AtomicBool,
-}
-
-impl<'a> Ingest<'a> {
-    pub fn new(
-        options: &'a nginx_core::Filters,
-        state: &'a AppState,
-        generation: u64,
-        replace: bool,
-    ) -> Self {
-        Self {
-            options,
-            state,
-            generation,
-            replace,
-            prepared: AtomicBool::new(false),
-        }
-    }
-
-    /// Release old retained columns before replacement starts, once per import.
-    pub fn prepare(&self) -> bool {
-        let mut state = self.state.nginx.lock().unwrap();
-        if !self.current() {
-            return false;
-        }
-        if !self.prepared.swap(true, Ordering::Relaxed) && self.replace {
-            *state = NginxState::default();
-            self.state.nginx_active.store(false, Ordering::Release);
-        }
-        true
-    }
-
-    pub fn current(&self) -> bool {
-        self.state.nginx_generation.load(Ordering::Acquire) == self.generation
-    }
-
-    /// Aggregate incoming and retained shards without committing failed appends.
-    pub fn finish(
-        &self,
-        incoming: Vec<nginx_core::Engine>,
-        logs: Vec<Arc<LogContent>>,
-        started: Instant,
-    ) -> Result<Option<ParseResult>, String> {
-        if !self.current() {
-            return Err("Nginx import cancelled".into());
-        }
-        if incoming.is_empty() {
-            return Ok(None);
-        }
-        self.commit(incoming, logs, started).map(Some)
-    }
-
-    /// `finish` that reports the retained shards even when nothing is incoming.
-    pub fn commit(
-        &self,
-        mut incoming: Vec<nginx_core::Engine>,
-        logs: Vec<Arc<LogContent>>,
-        started: Instant,
-    ) -> Result<ParseResult, String> {
-        let mut state = self.state.nginx.lock().unwrap();
-        if !self.current() {
-            return Err("Nginx import cancelled".into());
-        }
-        let retained: &mut [_] = if self.replace {
-            &mut []
-        } else {
-            &mut state.shards
-        };
-        let engines: Vec<_> = incoming.iter_mut().chain(retained).collect();
-        let partials = pool_core::map(engines, |engine| engine.aggregate(self.options));
-        let json = json_core::to_string(&nginx_core::merge_partials(partials, self.options));
-        if !self.current() {
-            return Err("Nginx import cancelled".into());
-        }
-        let retained = state.shards.len();
-        if self.replace {
-            state.shards = incoming;
-        } else {
-            state.shards.append(&mut incoming);
-        }
-        if !self.current() {
-            state
-                .shards
-                .truncate(if self.replace { 0 } else { retained });
-            self.state
-                .nginx_active
-                .store(!state.shards.is_empty(), Ordering::Release);
-            return Err("Nginx import cancelled".into());
-        }
-        self.state
-            .nginx_active
-            .store(!state.shards.is_empty(), Ordering::Release);
-        if self.replace {
-            state.logs = logs;
-        } else {
-            state.logs.extend(logs);
-        }
-        Ok(ParseResult {
-            payload: publish_payload(json),
-            parse_wall_ms: started.elapsed().as_millis() as u64,
-            hit_count: state.shards.iter().map(nginx_core::Engine::hit_count).sum(),
-            shard_count: state.shards.len(),
-        })
+impl Data {
+    fn report(&mut self, filters: &Filters) -> PayloadRef {
+        let partials = pool_core::map(self.engines.iter_mut(), |engine| engine.aggregate(filters));
+        let report = nginx_core::report(partials, &self.unread, filters);
+        publish(json_core::to_string(&report))
     }
 }
 
 /// Parse a log on all threads.
-pub(super) fn parse_log(
-    log: LogBytes,
-    progress: &SharedProgress<'_>,
-    cpus: usize,
-) -> Vec<nginx_core::Engine> {
-    if progress.nginx.is_some_and(|context| !context.prepare()) {
-        return Vec::new();
-    }
-    let ranges = log.line_ranges(pm2_shard_plan(log.len(), cpus.min(16)));
-    let engines = pool_core::map(ranges, |range| {
-        let mut engine = nginx_core::Engine::new();
-        let cancelled = || progress.nginx.is_some_and(|context| !context.current());
+pub fn parse(log: LogBytes, progress: &Progress) -> Data {
+    let mut engines = pool_core::map(log.shards(), |range| {
+        let mut engine = Engine::default();
         log.read(range, |bytes| {
-            for bytes in bytes.chunks(16 * 1024 * 1024) {
-                if !cancelled() {
-                    engine.feed_slice(bytes);
-                    progress.add(bytes.len() as u64);
-                }
+            if progress.add(bytes.len() as u64) {
+                engine.feed(bytes);
             }
         });
-        engine.end_source();
-        (!cancelled()).then_some(engine)
+        engine.end_log();
+        engine
     });
-    engines.into_iter().flatten().collect()
+    let unread = engines.iter_mut().flat_map(Engine::take_unread).collect();
+    Data { engines, unread }
 }
 
-pub fn reaggregate_nginx(
-    options: nginx_core::Filters,
-    app: AppHandle,
-) -> Result<Pm2ReaggResult, String> {
-    let started = Instant::now();
-    let state = app.state();
-    let mut nginx = state.nginx.lock().unwrap();
-    if nginx.shards.is_empty() {
-        return Err("Nginx engine is not initialized".into());
+/// Load parsed logs, next to the loaded ones or in place of them, and report on all.
+pub fn load(
+    state: &State,
+    parsed: Vec<Data>,
+    logs: Vec<Arc<LogContent>>,
+    filters: &Filters,
+    append: bool,
+) -> PayloadRef {
+    let mut loaded = state.lock().unwrap();
+    if !append {
+        *loaded = Loaded::default();
     }
-    let partials = pool_core::map(nginx.shards.iter_mut(), |engine| engine.aggregate(&options));
-    let json = json_core::to_string(&nginx_core::merge_partials(partials, &options));
-    Ok(Pm2ReaggResult {
-        payload: publish_payload(json),
-        reagg_wall_ms: started.elapsed().as_millis() as u64,
-    })
-}
-
-pub fn ingest_nginx_text(
-    text: String,
-    options: nginx_core::Filters,
-    app: AppHandle,
-) -> Result<ParseResult, String> {
-    if text.trim().is_empty() {
-        return Err("No Nginx log text provided".into());
+    for log in parsed {
+        loaded.data.engines.extend(log.engines);
+        loaded.data.unread.extend(log.unread);
     }
-    let state = app.state();
-    let generation = state
-        .nginx_generation
-        .fetch_add(1, Ordering::AcqRel)
-        .wrapping_add(1);
-    let started = Instant::now();
-    let context = Ingest::new(&options, state, generation, true);
-    let mut progress = SharedProgress::new(Some(&app), text.len() as u64);
-    progress.nginx = Some(&context);
-    let shards = parse_log(text.as_bytes().into(), &progress, pool_core::threads());
-    context
-        .finish(shards, Vec::new(), started)?
-        .ok_or_else(|| "No Nginx log text provided".into())
+    loaded.logs.extend(logs);
+    loaded.data.report(filters)
 }
 
-pub fn cancel_nginx(app: AppHandle) -> Result<bool, String> {
-    let state = app.state();
-    state.nginx_generation.fetch_add(1, Ordering::AcqRel);
-    Ok(state.nginx_active.load(Ordering::Acquire))
-}
-
-pub fn nginx_engine_active(app: AppHandle) -> Result<bool, String> {
-    let state = app.state();
-    Ok(state.nginx_active.load(Ordering::Acquire))
-}
-
-pub fn clear_nginx(app: AppHandle) -> Result<(), String> {
-    let state = app.state();
-    let generation = state
-        .nginx_generation
-        .fetch_add(1, Ordering::AcqRel)
-        .wrapping_add(1);
-    let mut nginx = state.nginx.lock().unwrap();
-    if state.nginx_generation.load(Ordering::Acquire) == generation {
-        *nginx = NginxState::default();
-        state.nginx_active.store(false, Ordering::Release);
+pub fn report(filters: Filters, app: &App) -> Result<PayloadRef, String> {
+    let data = &mut app.state().nginx.lock().unwrap().data;
+    if data.engines.is_empty() {
+        return Err("No Nginx logs are loaded".into());
     }
-    Ok(())
+    Ok(data.report(&filters))
 }

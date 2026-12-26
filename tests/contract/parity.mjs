@@ -1,0 +1,57 @@
+/**
+ * Compares what the browser and the desktop app report about the same logs, from the dumps of the
+ * other two tests:
+ *
+ * node tests/contract/parity.mjs <folder with both dumps>
+ */
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const folder = process.argv[2];
+const read = (target, name) =>
+  JSON.parse(readFileSync(join(folder, `${target} ${name}.json`), "utf8"));
+
+/** Typed arrays are dumped as objects. */
+function plain(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+  const keys = Object.keys(value);
+  const isList = keys.length > 0 && keys.every((key, index) => key === String(index));
+  return isList ? Object.values(value) : value;
+}
+
+function* compare(browser, desktop, path) {
+  const [a, b] = [plain(browser), plain(desktop)];
+  if (a === b) return;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") {
+    yield { path, a, b };
+    return;
+  }
+  for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    yield* compare(a[key], b[key], Array.isArray(a) ? path : `${path} > ${key}`);
+  }
+}
+
+let compared = 0;
+const problems = new Map();
+function check(title, mode, browser, desktop) {
+  compared++;
+  for (const found of compare(browser, desktop, mode)) {
+    const values = `${JSON.stringify(found.a)} and ${JSON.stringify(found.b)}`.slice(0, 200);
+    problems.set(`${title}: ${found.path}`, values);
+  }
+}
+
+const names = new Set(
+  readdirSync(folder).flatMap((file) => /^(?:desktop|browser) (.+)\.json$/.exec(file)?.[1] ?? []),
+);
+for (const name of names) {
+  const [browser, desktop] = [read("browser", name), read("desktop", name)];
+  for (const field of new Set([...Object.keys(browser), ...Object.keys(desktop)])) {
+    check(name, field, browser[field], desktop[field]);
+  }
+}
+for (const [where, values] of problems) console.error(`${where}: ${values}`);
+console.log(
+  `${compared} reports compared, ${problems.size} differences between browser and desktop`,
+);
+if (problems.size > 0 || compared === 0) process.exitCode = 1;

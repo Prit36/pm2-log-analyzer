@@ -12,24 +12,11 @@ use crate::fingerprint::{pattern_fields, plan_indexes};
 use crate::store::{Engine, Interner, NONE, Row};
 use filter::{IssueTotals, Selection};
 use json_core::Json;
+use pool_core::{map, threads};
 use tally::{Bucket, DurationBins, HOUR_MS, Ranked, Tally};
 
 pub use filter::Filters;
-pub use users::{LogQuery, log as user_log};
-
-/// `each` of the items, on many threads.
-#[cfg(not(target_family = "wasm"))]
-use pool_core::{map, threads};
-
-#[cfg(target_family = "wasm")]
-fn map<I: IntoIterator, R>(items: I, each: impl Fn(I::Item) -> R) -> Vec<R> {
-    items.into_iter().map(each).collect()
-}
-
-#[cfg(target_family = "wasm")]
-fn threads() -> usize {
-    1
-}
+pub use users::{LogQuery, user_log};
 
 /// Queries listed in a report's `operations`.
 const MAX_OPERATIONS: usize = 300;
@@ -669,7 +656,7 @@ fn fold_prefixes(found: &mut Vec<Suggestion>) {
 }
 
 /// The dashboard's data for the queries that pass `filters`.
-pub fn reaggregate(engine: &Engine, filters: &Filters) -> String {
+pub fn report(engine: &Engine, filters: &Filters) -> String {
     let context = Context::new(engine);
     let selection = Selection::new(&context, filters);
     let groups = Groups::new(&context, |issues, row| {
@@ -679,7 +666,7 @@ pub fn reaggregate(engine: &Engine, filters: &Filters) -> String {
             selection.issue_allows(found)
         }
     });
-    report::write_report(&context, &selection, &groups, filters.order)
+    report::write_report(&context, &selection, &groups, &filters.order)
 }
 
 /// One shape, collection, client, user or index within the current filters; `null` when

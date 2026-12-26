@@ -1,25 +1,32 @@
-import { createMemo, createSignal, For, Show, untrack, type Signal } from "solid-js";
-import { formatLatency } from "../../nginx/describe";
-import type { NginxMetric, NginxResult, NginxTimeBucket } from "../../nginx/types";
-import { nginxState } from "../../store/nginxStore";
-import { cn } from "../../utils/cn";
-import { formatHour, formatWeekdayDay } from "../../utils/dateTime";
 import {
+  formatShare,
   decimal,
   formatBytes,
   formatCountAxisTick,
   formatMs,
   formatMsTick,
   formatNum,
-} from "../../utils/format";
+} from "../../preferences/numbers";
+import { createMemo, createSignal, For, Show, untrack, type Signal } from "solid-js";
+import { formatLatency } from "../../nginx/describe";
+import type { NginxMetric, NginxResult, NginxTimeBucket } from "../../nginx/types";
+import { nginxState } from "../../store/nginxStore";
+import { cn } from "../../utils/cn";
+import { formatHour, formatWeekdayDay } from "../../preferences/dates";
 import { Heatmap, type HeatmapRow } from "../charts/Heatmap";
 import { LatencyHistogram } from "../charts/Histogram";
-import { ChartCard, ChartEmpty, chartColors, ChartTabs, share } from "../charts/kit";
+import { ChartCard, ChartEmpty, chartColors, ChartTabs } from "../charts/kit";
 import { SyncedTimeline, type TimelinePanel, type TimelinePoint } from "../charts/SyncedTimeline";
-import { DAY_MS, defaultGranularity, fillGaps, HOUR_MS, MAX_HOURLY_SPAN } from "../charts/time";
+import {
+  DAY_MS,
+  defaultGranularity,
+  fillGaps,
+  HOUR_MS,
+  MAX_HOURLY_SPAN,
+} from "../../preferences/timeBuckets";
 import { BreakdownList } from "../ui/Inspector";
 import { ghostButtonClass } from "../ui/primitives";
-import { MODE_THEME } from "../ui/theme";
+import { KIND_THEME } from "../ui/theme";
 import { StatusTag } from "./NginxTags";
 import { chosenTime } from "./tables";
 
@@ -234,7 +241,7 @@ export function NginxTimeline(props: {
         props.metrics.length > 1 ? (
           <ChartTabs
             label="Timeline"
-            mode="nginx"
+            kind="nginx"
             value={metric()}
             onChange={setMetric}
             options={props.metrics.map((value) => ({ value, label: METRIC_LABELS[value] }))}
@@ -247,7 +254,7 @@ export function NginxTimeline(props: {
         intervals().length > 1 ? (
           <ChartTabs
             label="Interval"
-            mode="nginx"
+            kind="nginx"
             value={interval()}
             onChange={setPicked}
             options={intervals()}
@@ -321,7 +328,7 @@ export function StatusList(props: {
           label: <StatusTag status={status} withText />,
           share: count / Math.max(1, total()),
           detail: formatNum(count),
-          value: share(count, total()),
+          value: formatShare(count, total()),
           barClass: STATUS_BAR.get(Math.floor(status / 100)),
         }))}
       />
@@ -329,7 +336,7 @@ export function StatusList(props: {
         <button
           type="button"
           onClick={() => setAll((on) => !on)}
-          class={cn(ghostButtonClass, "mx-2 mb-2 h-7 px-1.5 text-xs", MODE_THEME.nginx.text)}
+          class={cn(ghostButtonClass, "mx-2 mb-2 h-7 px-1.5 text-xs", KIND_THEME.nginx.text)}
         >
           {all() ? "Show fewer" : `Show all ${ranked().length}`}
         </button>
@@ -338,30 +345,37 @@ export function StatusList(props: {
   );
 }
 
-export function LatencyDistribution(props: { summary: NginxResult["summary"]; height?: number }) {
+/** How the timed requests of a report spread over the durations of the chosen metric. */
+export function NginxHistogram(props: { summary: NginxResult["summary"]; height: number }) {
   const c = chartColors;
   const time = () => chosenTime(props.summary);
+  return (
+    <LatencyHistogram
+      bins={
+        nginxState.filters.metric === "request"
+          ? props.summary.requestBins
+          : props.summary.upstreamBins
+      }
+      color={c().accent.nginx}
+      unit="timed requests"
+      height={props.height}
+      markers={[
+        { label: "p50", ms: time().p50Ms },
+        { label: "p95", ms: time().p95Ms },
+        { label: "p99", ms: time().p99Ms },
+      ]}
+    />
+  );
+}
+
+export function LatencyDistribution(props: { summary: NginxResult["summary"]; height?: number }) {
   return (
     <ChartCard
       testId="nginx-latency-distribution"
       title={metricName(nginxState.filters.metric)}
-      meta={`${formatNum(time().count)} timed requests`}
+      meta={`${formatNum(chosenTime(props.summary).count)} timed requests`}
     >
-      <LatencyHistogram
-        bins={
-          nginxState.filters.metric === "request"
-            ? props.summary.requestBins
-            : props.summary.upstreamBins
-        }
-        color={c().accent.nginx}
-        unit="timed requests"
-        height={props.height ?? 232}
-        markers={[
-          { label: "p50", ms: time().p50Ms },
-          { label: "p95", ms: time().p95Ms },
-          { label: "p99", ms: time().p99Ms },
-        ]}
-      />
+      <NginxHistogram summary={props.summary} height={props.height ?? 232} />
     </ChartCard>
   );
 }
@@ -403,7 +417,7 @@ export function TimingTable(props: { summary: NginxResult["summary"] }) {
                   {column().label}
                 </span>
                 <span class="font-normal">
-                  {share(column().time.count, props.summary.count)} timed
+                  {formatShare(column().time.count, props.summary.count)} timed
                 </span>
               </span>
             )}
@@ -471,7 +485,7 @@ export function NginxHeatmap(props: { result: NginxResult; timed: boolean }) {
   );
   const format = (value: number) => {
     if (view() === "count") return formatNum(value);
-    return view() === "errors" ? share(value, 1) : formatMs(value);
+    return view() === "errors" ? formatShare(value, 1) : formatMs(value);
   };
   return (
     <ChartCard
@@ -480,7 +494,7 @@ export function NginxHeatmap(props: { result: NginxResult; timed: boolean }) {
       controls={
         <ChartTabs
           label="Shade cells by"
-          mode="nginx"
+          kind="nginx"
           value={view()}
           onChange={setBy}
           options={[
@@ -505,7 +519,7 @@ export function NginxHeatmap(props: { result: NginxResult; timed: boolean }) {
                   { name: "requests", value: formatNum(bucket.count) },
                   {
                     name: "4xx and 5xx",
-                    value: `${formatNum(bucket.errorCount)} (${share(bucket.errorCount, bucket.count)})`,
+                    value: `${formatNum(bucket.errorCount)} (${formatShare(bucket.errorCount, bucket.count)})`,
                   },
                   ...(p95 != null ? [{ name: "p95", value: formatMs(p95) }] : []),
                 ]

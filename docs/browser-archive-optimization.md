@@ -69,7 +69,7 @@ Build once and benchmark each archive separately to preserve the single-archive 
 pnpm wasm:build
 pnpm run lint
 pnpm run build
-node scripts/bench/bench_import_batch.mjs --target browser --runs 3 --no-history --skip-build test_data/archive-perf-large/logs.tar.bz2
+pnpm bench --target browser --runs 3 --no-history --skip-build test_data/archive-perf-large/logs.tar.bz2
 ```
 
 Repeat the benchmark for `.7z`, `.tar`, `.tar.gz`, `.tar.xz`, and `.rar`. ZIP regression uses the original `methaq-api&mongodb-07-09.zip`. Large private corpora are not committed. The before build uses the starting commit; after measurements use the working tree accompanying this report.

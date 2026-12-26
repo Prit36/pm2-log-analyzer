@@ -2,22 +2,21 @@
 name = "pm2-core"
 version = "0.1.0"
 edition = "2024"
-description = "PM2 log parse + reagg kernel for browser Wasm"
+description = "Parses PM2 logs and reports on them"
 license = "MIT"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-[features]
-default = ["wasm-bindings"]
-wasm-bindings = ["dep:js-core"]
-
 [dependencies]
-js-core = { path = "../js-core", optional = true }
+json-core = { path = "../json-core" }
+pool-core = { path = "../pool-core" }
+request-core = { path = "../request-core" }
 simd-core = { path = "../simd-core" }
+wire-core = { path = "../wire-core" }
 
-[profile.release]
-opt-level = 3
-lto = true
-codegen-units = 1
-panic = "abort"
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-core = { path = "../js-core" }
+
+[lints]
+workspace = true

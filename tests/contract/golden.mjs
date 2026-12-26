@@ -1,0 +1,62 @@
+/** The options of `reports.mjs`, the files it needs, and the comparison. */
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { differences, digest } from "./digest.mjs";
+import { writeFixtures } from "./fixtures.mjs";
+
+const {
+  values,
+  positionals: [target, ...files],
+} = parseArgs({
+  allowPositionals: true,
+  options: { record: { type: "boolean" }, dump: { type: "string" } },
+});
+const fixtures = files.length === 0 ? writeFixtures() : null;
+process.once("exit", () => fixtures && rmSync(fixtures, { recursive: true, force: true }));
+
+export function options() {
+  return {
+    target,
+    files,
+    /** The path of a fixture, or of a file from the command line. */
+    folder: (file) => (fixtures ? join(fixtures, file) : resolve(file)),
+    /** The imports to run: `known` ones, or one for each file from the command line. */
+    steps: (known) =>
+      files.length === 0
+        ? known
+        : Object.fromEntries(files.map((file) => [basename(file), [{ files: [file] }]])),
+  };
+}
+
+/** Dumps the reports, then compares them with the ones in the repository. */
+export function finish(target, reports, problems = []) {
+  const text = JSON.stringify(reports);
+  if (values.dump) {
+    mkdirSync(values.dump, { recursive: true });
+    for (const [name, report] of Object.entries(reports)) {
+      const file = join(values.dump, `${target} ${name.replace(/[^\w.-]+/g, " ")}.json`);
+      writeFileSync(file, JSON.stringify(report, null, 1));
+    }
+  }
+  const actual = Object.fromEntries(
+    Object.entries(JSON.parse(text)).map(([name, report]) => [name, digest(report)]),
+  );
+  if (values.dump) {
+    writeFileSync(join(values.dump, `${target}.json`), JSON.stringify(actual, null, 2) + "\n");
+  }
+  if (problems.length > 0) process.exitCode = 1;
+  if (files.length > 0 || values.record) return;
+
+  const path = new URL("golden.json", import.meta.url);
+  const changed = differences(JSON.parse(readFileSync(path, "utf8")), actual);
+  if (changed.length === 0) {
+    console.log(`${target}: ${Object.keys(actual).length} imports give the same reports`);
+    return;
+  }
+  console.error(changed.join("\n"));
+  console.error(
+    `${changed.length} differences; run pnpm test:contract --update if they are intended`,
+  );
+  process.exitCode = 1;
+}

@@ -1,7 +1,7 @@
 /** The MongoDB report: an overview dashboard, then queries, indexes, collections, runs and people. */
+import { topBy } from "../utils/topBy";
 import {
   clientLabel,
-  collectionLabel,
   indexLabel,
   ISSUE_LABELS,
   planText,
@@ -10,11 +10,12 @@ import {
   shapeText,
   toolLabel,
   userLabel,
-  userTools,
+  opTone,
+  severityOf,
 } from "../mongo/describe";
 import {
   MONGO_ISSUES,
-  type MongoAggregationResult,
+  type MongoResult,
   type MongoCollection,
   type MongoEvent,
   type MongoFilters,
@@ -27,72 +28,49 @@ import {
   type MongoTimeBucket,
   type MongoUser,
 } from "../mongo/types";
-import { mongoStore } from "../store/mongoStore";
-import { formatDate, formatDuration, formatMs, formatNum, plural } from "../utils/format";
-import type { Chart } from "./chart";
+import { mongoStore, collectionLabel, userTools } from "../store/mongoStore";
 import {
-  chartData,
-  countAxis,
-  countChart,
-  DAY_MS,
-  days,
-  excelTime,
-  fileStamp,
-  FIRST_ROW,
-  fillTime,
-  formatPercent,
+  formatShare,
+  formatDate,
+  formatDuration,
+  formatMs,
+  formatNum,
+  plural,
+} from "../preferences/numbers";
+import type { Chart } from "./chart";
+import { DAY_MS, HOUR_MS } from "../preferences/timeBuckets";
+import { countAxis, days, INK, type Kit, MONO, MUTED, ratio, TAG } from "./kit";
+import {
+  type Fact,
   generated,
-  HOUR_MS,
-  hourlyChart,
-  INK,
-  latencyChart,
-  latencySheet,
-  MAX_TABLE_ROWS,
-  MONO,
-  MUTED,
+  type Kpi,
   overviewSheet,
   periodText,
-  ratio,
-  saveWorkbook,
-  sourceInfo,
-  TAG,
-  tableSheet,
-  timeAxis,
-  topBy,
-  type Fact,
-  type Field,
-  type Kit,
-  type Kpi,
-  type NumberField,
   type RankedItem,
+} from "./overview";
+import {
+  chartData,
+  countChart,
+  fillTime,
+  hourlyChart,
+  latencyChart,
+  latencySheet,
+  timeAxis,
+} from "./reportCharts";
+import { nothingToExport, saveReport, type SourceInfo } from "./save";
+import {
+  type Field,
+  FIRST_ROW,
+  MAX_TABLE_ROWS,
+  type NumberField,
   type TableInfo,
-  type TagTone,
-} from "./report";
-import { sheetRef, type Run } from "./xlsx";
+  tableSheet,
+} from "./table";
+import { excelTime, sheetRef, type Run } from "./xlsx";
 
 const LIST_ITEMS = 8;
 /** The dashboard's color for collection scans. */
 const COLLSCAN = "F47230";
-
-const OP_TONES = new Map<string, TagTone>([
-  ["find", "sky"],
-  ["aggregate", "violet"],
-  ["distinct", "indigo"],
-  ["getMore", "teal"],
-  ["update", "amber"],
-  ["findAndModify", "amber"],
-  ["delete", "rose"],
-]);
-const opTone = (op: string): TagTone => OP_TONES.get(op) ?? "slate";
-
-const LEVELS = new Map<string, { label: string; tone: TagTone }>([
-  ["W", { label: "Warning", tone: "amber" }],
-  ["E", { label: "Error", tone: "rose" }],
-  ["F", { label: "Fatal", tone: "rose" }],
-]);
-const levelLabel = (severity: string) => LEVELS.get(severity)?.label ?? "Info";
-const levelTone = (label: string): TagTone =>
-  [...LEVELS.values()].find((level) => level.label === label)?.tone ?? "slate";
 
 const ORDER_LABEL: Record<MongoFilters["order"], string> = {
   duration: "duration",
@@ -224,7 +202,7 @@ const operation = <R>(value: (row: R) => string): Field<R> => ({
   width: 14,
   kind: "choice",
   value,
-  tone: opTone,
+  tone: (row) => opTone(value(row)),
   mono: true,
 });
 
@@ -310,35 +288,21 @@ function timeSheet(
 }
 
 export async function exportMongoReport(): Promise<void> {
-  const state = mongoStore.getState();
-  const result = state.result;
+  const { files, filters, result } = mongoStore.getState();
   if (!result || (result.summary.count === 0 && result.events.length === 0)) {
-    state.showToast("Nothing to export yet");
+    nothingToExport();
     return;
   }
-  const from = sourceInfo(state);
-  try {
-    await saveWorkbook(
-      "mongo",
-      {
-        title: `MongoDB report · ${from.title}`,
-        subject: from.title,
-        fileName: `mongodb-report-${fileStamp()}.xlsx`,
-      },
-      (kit) => buildReport(kit, result, state.filters, from),
-    );
-    state.showToast("Excel report downloaded");
-  } catch (error) {
-    console.error(error);
-    state.showToast("Excel export failed");
-  }
+  await saveReport("mongo", "mongodb-report", files, (kit, from) =>
+    buildReport(kit, result, filters, from),
+  );
 }
 
 async function buildReport(
   kit: Kit,
-  result: MongoAggregationResult,
+  result: MongoResult,
   filters: MongoFilters,
-  from: ReturnType<typeof sourceInfo>,
+  from: SourceInfo,
 ): Promise<void> {
   await kit.book.ready;
   const { f } = kit;
@@ -713,8 +677,8 @@ async function buildReport(
           name: "Level",
           width: 9,
           kind: "choice",
-          value: (r) => levelLabel(r.severity),
-          tone: levelTone,
+          value: (r) => severityOf(r.severity).label,
+          tone: (r) => severityOf(r.severity).tone,
           total: "label",
         },
         { name: "Component", width: 14, kind: "text", value: (r) => r.component },
@@ -996,7 +960,7 @@ async function buildReport(
       value: summary.collscans,
       format: f.count,
       tone: summary.collscans > 0 ? "warn" : undefined,
-      detail: `${formatPercent(ratio(summary.collscans, summary.count))} of slow queries`,
+      detail: `${formatShare(summary.collscans, summary.count)} of slow queries`,
       trend: line?.ref("Collection scans"),
     },
     {

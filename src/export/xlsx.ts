@@ -1,5 +1,6 @@
 import XlsxWorker from "../workers/xlsxWorker.ts?worker";
-import type { XlsxChoice, XlsxColumnSpec, XlsxOp, XlsxReply } from "../workers/xlsxWorker";
+import { tell, transfer, WorkerThread } from "../workers/rpc";
+import type { XlsxChoice, XlsxColumnSpec, XlsxFile, XlsxOp } from "../workers/xlsxWorker";
 import { chartXml, trendXml, type Trend, type Chart, type ChartLook } from "./chart";
 
 /** Characters a cell can hold; Excel refuses to open a file with longer ones. */
@@ -42,7 +43,7 @@ export type Style = {
 };
 
 /** Formatting that a rule or a table style lays over a cell's own. */
-export type Dxf = {
+type Dxf = {
   color?: string;
   bold?: boolean;
   fill?: string;
@@ -52,7 +53,7 @@ export type Dxf = {
 /** A piece of a cell's text with its own font. */
 export type Run = { text: string; bold?: boolean; color?: string; size?: number; font?: string };
 
-export type Cell = {
+type Cell = {
   value: string | number | null;
   style?: number;
   /** Formula whose last computed value is `value`. */
@@ -69,7 +70,7 @@ export type Column<R> =
   | { kind: "number"; style?: number; value: (row: R) => number | null | undefined }
   | { kind: "text"; style?: number; value: (row: R) => string }
   /** A few repeated values, each with its own style. */
-  | { kind: "choice"; style: (value: string) => number; value: (row: R) => string };
+  | { kind: "choice"; style: (row: R) => number; value: (row: R) => string };
 
 export type Total =
   | { label: string }
@@ -77,7 +78,7 @@ export type Total =
   /** A formula over the table's columns, such as `SUBTOTAL(109,T[Errors])/SUBTOTAL(109,T[Requests])`. */
   | { formula: string };
 
-export type Table = {
+type Table = {
   name: string;
   /** 1-based position of the header row and first column. */
   row: number;
@@ -104,11 +105,11 @@ export type Rule =
 export type Link = { ref: string; to: string; tip?: string };
 
 /** A 1-based cell and an offset into it, in pixels. */
-export type Anchor = { column: number; row: number; dx?: number; dy?: number };
+type Anchor = { column: number; row: number; dx?: number; dy?: number };
 
 export type PlacedChart = { chart: Chart | Trend; from: Anchor; to: Anchor };
 
-export type Sheet<R> = {
+type Sheet<R> = {
   name: string;
   /** Shown as the first tab and opened with the workbook, though written after others. */
   first?: boolean;
@@ -160,7 +161,7 @@ export type BookDesign = {
   footer: string;
 };
 
-export function columnName(index: number): string {
+function columnName(index: number): string {
   let name = "";
   for (let n = index; n > 0; n = Math.floor((n - 1) / 26))
     name = String.fromCharCode(65 + ((n - 1) % 26)) + name;
@@ -451,7 +452,7 @@ function createStyles(design: BookDesign) {
 }
 
 /** Lets the page handle input, paint and take messages. */
-export function nextTask(): Promise<void> {
+function nextTask(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
@@ -499,7 +500,7 @@ async function postRows<R>(
           let id = ids.get(value);
           if (id === undefined) {
             ids.set(value, (id = ids.size));
-            choices.push({ column: c, text: value, style: column.style(value) });
+            choices.push({ column: c, text: value, style: column.style(row) });
           }
           cells[at++] = id;
         }
@@ -514,22 +515,19 @@ async function postRows<R>(
   return sums;
 }
 
-/** The worker's next message: the finished file's chunks, or none when it is ready. */
-function nextReply(worker: Worker): Promise<Uint8Array<ArrayBuffer>[]> {
-  return new Promise((resolve, reject) => {
-    worker.onmessage = (event: MessageEvent<XlsxReply>) => {
-      const reply = event.data;
-      if ("error" in reply) reject(new Error(reply.error));
-      else resolve("chunks" in reply ? reply.chunks : []);
-    };
-    worker.onerror = (event) => reject(new Error(event.message || "Excel worker failed"));
-  });
+type StartedWorker = { thread: WorkerThread<XlsxFile>; ready: Promise<void> };
+
+function startWorker(): StartedWorker {
+  const thread = new WorkerThread<XlsxFile>(new XlsxWorker());
+  // Chromium holds back what a page posts in the task that hears from a new worker until that
+  // task ends, so the first rows would reach it late without another task.
+  const ready = thread.call.ready().then(nextTask);
+  tell(ready);
+  return { thread, ready };
 }
 
-type StartedWorker = { worker: Worker; booted: Promise<unknown>; unused: number };
-
 /** A worker started by `warmXlsx` for the next `buildXlsx`. */
-let spare: StartedWorker | undefined;
+let spare: (StartedWorker & { unused: number }) | undefined;
 const SPARE_LIFETIME_MS = 20_000;
 
 /**
@@ -538,12 +536,12 @@ const SPARE_LIFETIME_MS = 20_000;
  */
 export function warmXlsx(): void {
   if (spare) return;
-  const worker = new XlsxWorker();
+  const started = startWorker();
   const unused = window.setTimeout(() => {
-    worker.terminate();
+    started.thread.end();
     spare = undefined;
   }, SPARE_LIFETIME_MS);
-  spare = { worker, booted: nextReply(worker), unused };
+  spare = { ...started, unused };
 }
 
 /**
@@ -554,22 +552,22 @@ export async function buildXlsx(
   design: BookDesign,
   build: (book: Book) => Promise<void>,
 ): Promise<Blob> {
-  const started = spare;
+  window.clearTimeout(spare?.unused);
+  const { thread, ready } = spare ?? startWorker();
   spare = undefined;
-  if (started) window.clearTimeout(started.unused);
-  const worker = started?.worker ?? new XlsxWorker();
   try {
-    // Chromium holds back what a page posts in the task that hears from a new worker until
-    // that task ends, so the first rows would reach it late without another task.
-    const ready = (started?.booted ?? nextReply(worker)).then(nextTask);
-    const done = ready.then(() => nextReply(worker));
-    // A worker failure before `build` returns is reported by the final await.
-    done.catch(() => {});
-    const post = (op: XlsxOp, transfer: Transferable[] = []) => worker.postMessage(op, transfer);
+    const added: Promise<void>[] = [];
+    const post = (op: XlsxOp, moved: Transferable[] = []) => {
+      const add = thread.call.add(transfer(op, moved));
+      // Reported at the end, where all of them are awaited.
+      tell(add);
+      added.push(add);
+    };
     await writeParts(post, ready, design, build);
-    return new Blob(await done, { type: MIME });
+    const [chunks] = await Promise.all([thread.call.finish(), ...added]);
+    return new Blob(chunks, { type: MIME });
   } finally {
-    worker.terminate();
+    thread.end();
   }
 }
 
@@ -793,7 +791,6 @@ async function writeParts(
     null,
     `${XML_HEADER}<Types xmlns="${NS_PACKAGE}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${overrides.join("")}</Types>`,
   );
-  post({ type: "finish" });
 }
 
 export function downloadXlsx(blob: Blob, fileName: string) {

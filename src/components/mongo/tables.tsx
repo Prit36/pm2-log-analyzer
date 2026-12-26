@@ -1,8 +1,15 @@
 /** The rows behind each view's table, shared with the drawer that steps through them. */
+import {
+  formatShare,
+  formatBytes,
+  formatDuration,
+  formatMs,
+  formatNum,
+  formatRatio,
+} from "../../preferences/numbers";
 import { createRoot, Show } from "solid-js";
 import {
   clientLabel,
-  collectionLabel,
   formatReads,
   indexLabel,
   planText,
@@ -10,7 +17,6 @@ import {
   shapeIssues,
   shapeText,
   userLabel,
-  userTools,
 } from "../../mongo/describe";
 import type {
   MongoClient,
@@ -21,12 +27,10 @@ import type {
   MongoSuggestion,
   MongoUser,
 } from "../../mongo/types";
-import { mongoState } from "../../store/mongoStore";
-import { formatClock, formatDay } from "../../utils/dateTime";
-import { formatBytes, formatDuration, formatMs, formatNum, formatRatio } from "../../utils/format";
-import { share } from "../charts/kit";
+import { mongoState, collectionLabel, userTools } from "../../store/mongoStore";
+import { formatClock, formatDay } from "../../preferences/dates";
 import { BarCell, createSortedRows, shared, type Column } from "../ui/DataTable";
-import { copyText } from "../ApiTable";
+import { copyText } from "../ui/copyText";
 import { CopyButton } from "../ui/Inspector";
 import { QueryLine } from "./MongoTags";
 
@@ -46,9 +50,9 @@ function timeColumn<T extends { totalMs: number }>(rows: () => readonly T[]): Co
     sort: (row) => row.totalMs,
     render: (row) => (
       <BarCell
-        mode="mongo"
+        kind="mongo"
         value={formatDuration(row.totalMs)}
-        detail={share(row.totalMs, totalMs())}
+        detail={formatShare(row.totalMs, totalMs())}
         share={row.totalMs / Math.max(1, largest())}
       />
     ),
@@ -280,7 +284,7 @@ export const collectionColumns: Column<MongoCollection>[] = [
         title={`${formatNum(row.collscans)} collection scans`}
         class={row.collscans >= row.count / 10 ? "text-amber-700 dark:text-amber-400" : undefined}
       >
-        {share(row.collscans, row.count)}
+        {formatShare(row.collscans, row.count)}
       </span>
     ),
   },

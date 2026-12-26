@@ -24,7 +24,7 @@ function sharedObserver(): ResizeObserver {
 }
 
 /** A measured element: pass `ref` to it, then read its content-box size. */
-export type ElementSize = {
+type ElementSize = {
   ref: (el: Element) => void;
   width: Accessor<number>;
   height: Accessor<number>;
@@ -75,7 +75,7 @@ export function niceTicks(max: number, count = 4, integer = true): number[] {
   return ticks;
 }
 
-export type Band = {
+type Band = {
   /** Width of one category slot. */
   step: number;
   /** Width of the bar inside a slot. */
@@ -128,43 +128,37 @@ export function barsPath(
   return d;
 }
 
-/**
- * Monotone cubic line through the points (d3's curveMonotoneX), split at nulls so
- * missing periods show as gaps.
- */
-export function linePath(xs: ArrayLike<number>, ys: ArrayLike<number | null>): string {
-  let d = "";
-  let run: [number, number][] = [];
-  const flush = () => {
-    if (run.length > 0) d += monotone(run);
-    run = [];
-  };
+type Point = [x: number, y: number];
+
+/** The points between nulls, so that missing periods show as gaps. */
+function* runsOf(xs: ArrayLike<number>, ys: ArrayLike<number | null>): Generator<Point[]> {
+  let run: Point[] = [];
   for (let i = 0; i < xs.length; i++) {
     const y = ys[i];
-    if (y == null || !Number.isFinite(y)) flush();
-    else run.push([xs[i]!, y]);
+    if (y != null && Number.isFinite(y)) run.push([xs[i]!, y]);
+    else if (run.length > 0) {
+      yield run;
+      run = [];
+    }
   }
-  flush();
+  if (run.length > 0) yield run;
+}
+
+/** Monotone cubic line through the points (d3's curveMonotoneX). */
+export function linePath(xs: ArrayLike<number>, ys: ArrayLike<number | null>): string {
+  let d = "";
+  for (const run of runsOf(xs, ys)) d += monotone(run);
   return d;
 }
 
 /** Closed area under the line down to `baseY`, with the same gaps. */
 export function areaPath(xs: ArrayLike<number>, ys: ArrayLike<number | null>, baseY: number) {
   let d = "";
-  let run: [number, number][] = [];
-  const flush = () => {
-    if (run.length > 1) {
-      const last = run[run.length - 1]!;
-      d += `${monotone(run)}L${r2(last[0])},${r2(baseY)}L${r2(run[0]![0])},${r2(baseY)}Z`;
-    }
-    run = [];
-  };
-  for (let i = 0; i < xs.length; i++) {
-    const y = ys[i];
-    if (y == null || !Number.isFinite(y)) flush();
-    else run.push([xs[i]!, y]);
+  for (const run of runsOf(xs, ys)) {
+    if (run.length < 2) continue;
+    const [first, last] = [run[0]!, run.at(-1)!];
+    d += `${monotone(run)}L${r2(last[0])},${r2(baseY)}L${r2(first[0])},${r2(baseY)}Z`;
   }
-  flush();
   return d;
 }
 
@@ -172,7 +166,7 @@ function sign(x: number) {
   return x < 0 ? -1 : 1;
 }
 
-function monotone(points: [number, number][]): string {
+function monotone(points: Point[]): string {
   const n = points.length;
   const [x0, y0] = points[0]!;
   let d = `M${r2(x0)},${r2(y0)}`;

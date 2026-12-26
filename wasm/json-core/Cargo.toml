@@ -7,3 +7,6 @@ license = "MIT"
 
 [dependencies]
 simd-core = { path = "../simd-core" }
+
+[lints]
+workspace = true

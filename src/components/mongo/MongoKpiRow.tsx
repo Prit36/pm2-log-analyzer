@@ -1,10 +1,15 @@
+import {
+  formatShare,
+  formatCompact,
+  formatDuration,
+  formatMs,
+  formatNum,
+} from "../../preferences/numbers";
 import { Show } from "solid-js";
 import { formatReads, readsPerResult } from "../../mongo/describe";
-import type { MongoAggregationResult } from "../../mongo/types";
+import type { MongoResult } from "../../mongo/types";
 import { mongoState } from "../../store/mongoStore";
-import { formatCompact, formatDuration, formatMs, formatNum } from "../../utils/format";
-import { share } from "../charts/kit";
-import { HOUR_MS } from "../charts/time";
+import { HOUR_MS } from "../../preferences/timeBuckets";
 import { KpiCard, type KpiItem } from "../ui/KpiCard";
 
 const WARN = "text-amber-600 dark:text-amber-400";
@@ -15,7 +20,7 @@ export function MongoKpiRow() {
     <Show when={mongoState.result}>
       {(result) => (
         <KpiCard
-          mode="mongo"
+          kind="mongo"
           label="MongoDB key metrics"
           testId="mongo-kpi-row"
           lead={{
@@ -32,7 +37,7 @@ export function MongoKpiRow() {
   );
 }
 
-function itemsFor({ summary }: MongoAggregationResult): KpiItem[] {
+function itemsFor({ summary }: MongoResult): KpiItem[] {
   const items: KpiItem[] = [
     {
       label: "Total time",
@@ -55,14 +60,14 @@ function itemsFor({ summary }: MongoAggregationResult): KpiItem[] {
   if (summary.planningMs > 0)
     items.push({
       label: "Choosing plans",
-      value: share(summary.planningMs, summary.totalMs),
+      value: formatShare(summary.planningMs, summary.totalMs),
       detail: `${formatDuration(summary.planningMs)} of total time`,
       tone: summary.planningMs > summary.totalMs / 5 ? WARN : undefined,
     });
   if (summary.readMs > 0)
     items.push({
       label: "Waiting on storage",
-      value: share(summary.readMs, summary.totalMs),
+      value: formatShare(summary.readMs, summary.totalMs),
       detail: `${formatDuration(summary.readMs)} of total time`,
     });
   return items;

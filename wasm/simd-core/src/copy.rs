@@ -21,14 +21,16 @@ pub fn shuffle(bytes: [u8; 16], indexes: &[u8; 16]) -> [u8; 16] {
     #[cfg(all(target_arch = "x86_64", target_feature = "ssse3"))]
     // SAFETY: the build targets the instruction, and the types have the same size.
     unsafe {
-        use std::{arch::x86_64::_mm_shuffle_epi8, mem::transmute};
-        transmute(_mm_shuffle_epi8(transmute(bytes), transmute(*indexes)))
+        use std::arch::x86_64::{__m128i, _mm_shuffle_epi8};
+        let vector = |bytes| std::mem::transmute::<[u8; 16], __m128i>(bytes);
+        std::mem::transmute(_mm_shuffle_epi8(vector(bytes), vector(*indexes)))
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     // SAFETY: the types have the same size.
     unsafe {
-        use std::{arch::wasm32::u8x16_swizzle, mem::transmute};
-        transmute(u8x16_swizzle(transmute(bytes), transmute(*indexes)))
+        use std::arch::wasm32::{u8x16_swizzle, v128};
+        let vector = |bytes| std::mem::transmute::<[u8; 16], v128>(bytes);
+        std::mem::transmute(u8x16_swizzle(vector(bytes), vector(*indexes)))
     }
     #[cfg(not(any(
         all(target_arch = "x86_64", target_feature = "ssse3"),

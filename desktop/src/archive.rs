@@ -1,313 +1,282 @@
-use std::borrow::Cow;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+//! Reading RAR, 7z and TAR archives, compressed or not.
 
-use inflate_core::{gunzip, header_length, inflate, Inflater};
-use simd_core::Needle;
+use std::io::{self, BufRead, Write};
 
-#[derive(Debug, Clone)]
-pub struct ZipEntryMeta {
-    pub name: String,
-    pub compression_method: u16,
-    pub encrypted: bool,
-    /// CRC-32 of the uncompressed bytes, as stored in the central directory.
-    pub crc32: u32,
-    pub compressed_size: usize,
-    pub uncompressed_size: usize,
-    pub data_start: usize,
+use archive_core::sevenz::{self, Archive, Method};
+use archive_core::tar::{self, Tar};
+use archive_core::{has_archive_name, Reader};
+use inflate_core::Gunzip;
+
+use crate::blocks;
+use crate::file_map::FileMap;
+use crate::gzip;
+
+const RAR: &[u8] = b"Rar!\x1a\x07";
+const BZIP2: &[u8] = b"BZh";
+const XZ: &[u8] = b"\xfd7zXZ\0";
+
+/// Owning the mmap lets RAR keep a seekable source without copying compressed bytes.
+pub enum Source {
+    Mmap(FileMap),
+    Buffer(Vec<u8>),
 }
 
-impl ZipEntryMeta {
-    /// Whether `extract_zip_entry` knows how to read the entry.
-    pub fn is_readable(&self) -> bool {
-        !self.encrypted && matches!(self.compression_method, 0 | 8)
-    }
-}
-
-/// Parse Central Directory entries from a ZIP archive byte slice (e.g. mmap).
-pub fn parse_zip_entries(zip_bytes: &[u8]) -> Result<Vec<ZipEntryMeta>, String> {
-    let eocd_offset = find_eocd(zip_bytes)?;
-    let eocd = &zip_bytes[eocd_offset..];
-    let (total_entries, cd_size, cd_offset) =
-        zip64_directory(zip_bytes, eocd_offset).unwrap_or_else(|| {
-            (
-                little_endian_u16(eocd, 10) as usize,
-                little_endian_u32(eocd, 12) as usize,
-                little_endian_u32(eocd, 16) as usize,
-            )
-        });
-    if cd_offset.saturating_add(cd_size) > zip_bytes.len() {
-        return Err("Invalid Central Directory offset in ZIP archive".into());
-    }
-
-    let mut entries = Vec::with_capacity(total_entries.min(1024));
-    let mut cursor = cd_offset;
-    for _ in 0..total_entries {
-        let Some(entry) = parse_central_entry(zip_bytes, cursor) else {
-            break;
-        };
-        cursor = entry.next_cursor;
-        if let Some(meta) = entry.meta {
-            entries.push(meta);
+impl AsRef<[u8]> for Source {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            Self::Mmap(data) => data,
+            Self::Buffer(data) => data,
         }
     }
-    Ok(entries)
 }
 
-/// The offset of the End of Central Directory record, searched from the file tail.
-fn find_eocd(zip_bytes: &[u8]) -> Result<usize, String> {
-    if zip_bytes.len() < 22 {
-        return Err("File too small to be a valid ZIP archive".into());
-    }
-    // EOCD is within the last 65557 bytes (22 min + 65535 max comment).
-    let search_start = zip_bytes.len().saturating_sub(65_557);
-    let tail = &zip_bytes[search_start..];
-    for index in (0..=tail.len().saturating_sub(22)).rev() {
-        if &tail[index..index + 4] == b"PK\x05\x06" {
-            return Ok(search_start + index);
+/// Whether a file is an archive by its content. A GZIP file can hold a TAR or a log.
+pub fn has_archive_content(data: &[u8]) -> bool {
+    !data.starts_with(gzip::MAGIC) && is_packed(data) || is_tar_header(data)
+}
+
+/// Whether an archive has to be decoded. A plain TAR has its files as they are.
+pub fn is_packed(data: &[u8]) -> bool {
+    [RAR, sevenz::MAGIC, BZIP2, XZ, gzip::MAGIC]
+        .iter()
+        .any(|magic| data.starts_with(magic))
+}
+
+fn is_tar_header(data: &[u8]) -> bool {
+    data.first_chunk().is_some_and(tar::is_header)
+}
+
+/// What an archive says about one entry.
+pub struct EntryInfo<'a> {
+    pub name: &'a str,
+    pub size: Option<u64>,
+    /// CRC-32 of the unpacked bytes; TAR stores none.
+    pub crc32: Option<u32>,
+}
+
+/// Entry streams stay on the decoder thread; RAR's `Read` adapter would spool the
+/// whole entry, whereas `copy_to` sends decoded bytes directly to the consumer.
+pub enum EntryData<'a> {
+    Borrowed(&'a [u8]),
+    Reader(&'a mut dyn BufRead),
+    Rar(unrar_rs::Entry<'a>),
+}
+
+impl EntryData<'_> {
+    /// Lets the writer keep what it gets without copying it, as far as the format can.
+    pub fn keeper(&self) -> Option<unrar_rs::Keeper> {
+        match self {
+            Self::Rar(entry) => entry.keeper(),
+            _ => None,
         }
     }
-    Err("End of Central Directory record not found".into())
-}
 
-/// Entry count, size and offset of the central directory from the ZIP64 record, which an
-/// archive has when one of them does not fit the plain end record.
-fn zip64_directory(zip_bytes: &[u8], eocd_offset: usize) -> Option<(usize, usize, usize)> {
-    let locator = zip_bytes.get(eocd_offset.checked_sub(20)?..eocd_offset)?;
-    if !locator.starts_with(b"PK\x06\x07") {
-        return None;
-    }
-    let record = zip_bytes.get(little_endian_u64(locator, 8)..)?.get(..56)?;
-    record.starts_with(b"PK\x06\x06").then(|| {
-        (little_endian_u64(record, 32), little_endian_u64(record, 40), little_endian_u64(record, 48))
-    })
-}
-
-/// Replaces the sizes and the offset that do not fit their 32-bit fields with the ones in
-/// the entry's ZIP64 extra field, which holds only those, in this order.
-fn read_zip64_extra(mut extra: &[u8], values: [&mut usize; 3]) {
-    while extra.len() >= 4 {
-        let length = little_endian_u16(extra, 2) as usize;
-        let Some((field, rest)) = extra[4..].split_at_checked(length) else {
-            return;
-        };
-        if little_endian_u16(extra, 0) == 1 {
-            let large = values.into_iter().filter(|value| **value == u32::MAX as usize);
-            for (value, bytes) in large.zip(field.chunks_exact(8)) {
-                *value = little_endian_u64(bytes, 0);
+    pub fn copy_to(self, writer: &mut dyn Write) -> Result<u64, String> {
+        match self {
+            Self::Borrowed(bytes) => {
+                writer.write_all(bytes).map_err(|error| error.to_string())?;
+                Ok(bytes.len() as u64)
             }
-            return;
-        }
-        extra = rest;
-    }
-}
-
-/// One central-directory record: its metadata (when the local header checks out)
-/// and the cursor position of the next record.
-struct CentralEntry {
-    meta: Option<ZipEntryMeta>,
-    next_cursor: usize,
-}
-
-/// Read one central-directory record, or `None` at the end of the directory.
-fn parse_central_entry(zip_bytes: &[u8], cursor: usize) -> Option<CentralEntry> {
-    if cursor + 46 > zip_bytes.len() || &zip_bytes[cursor..cursor + 4] != b"PK\x01\x02" {
-        return None;
-    }
-    let record = &zip_bytes[cursor..];
-    let compression_method = little_endian_u16(record, 10);
-    let crc32 = little_endian_u32(record, 16);
-    let mut compressed_size = little_endian_u32(record, 20) as usize;
-    let mut uncompressed_size = little_endian_u32(record, 24) as usize;
-    let name_len = little_endian_u16(record, 28) as usize;
-    let extra_len = little_endian_u16(record, 30) as usize;
-    let comment_len = little_endian_u16(record, 32) as usize;
-    let mut local_header_offset = little_endian_u32(record, 42) as usize;
-    let next_cursor = cursor + 46 + name_len + extra_len + comment_len;
-
-    let name_start = cursor + 46;
-    let name_end = name_start + name_len;
-    if name_end > zip_bytes.len() {
-        return None;
-    }
-    let name = String::from_utf8_lossy(&zip_bytes[name_start..name_end]).to_string();
-    if let Some(extra) = zip_bytes.get(name_end..name_end + extra_len) {
-        read_zip64_extra(
-            extra,
-            [&mut uncompressed_size, &mut compressed_size, &mut local_header_offset],
-        );
-    }
-    let meta = local_header_data_start(zip_bytes, local_header_offset, compressed_size).map(
-        |data_start| ZipEntryMeta {
-            name,
-            compression_method,
-            encrypted: little_endian_u16(record, 8) & 1 != 0,
-            crc32,
-            compressed_size,
-            uncompressed_size,
-            data_start,
-        },
-    );
-    Some(CentralEntry { meta, next_cursor })
-}
-
-/// The offset of the entry's data, read from its local header.
-fn local_header_data_start(
-    zip_bytes: &[u8],
-    local_header_offset: usize,
-    compressed_size: usize,
-) -> Option<usize> {
-    if local_header_offset.saturating_add(30) > zip_bytes.len() {
-        return None;
-    }
-    if &zip_bytes[local_header_offset..local_header_offset + 4] != b"PK\x03\x04" {
-        return None;
-    }
-    let header = &zip_bytes[local_header_offset..];
-    let name_len = little_endian_u16(header, 26) as usize;
-    let extra_len = little_endian_u16(header, 28) as usize;
-    let data_start = local_header_offset + 30 + name_len + extra_len;
-    (data_start.saturating_add(compressed_size) <= zip_bytes.len()).then_some(data_start)
-}
-
-/// A little-endian `u16` at `offset`.
-fn little_endian_u16(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
-}
-
-/// A little-endian `u32` at `offset`.
-fn little_endian_u32(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes([
-        bytes[offset],
-        bytes[offset + 1],
-        bytes[offset + 2],
-        bytes[offset + 3],
-    ])
-}
-
-
-/// A little-endian `u64` at `offset`.
-fn little_endian_u64(bytes: &[u8], offset: usize) -> usize {
-    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap()) as usize
-}
-
-/// Decompress or slice a single ZIP entry.
-/// Handles Method 0 (Stored) and Method 8 (Deflated); a nested GZIP stays packed.
-pub fn extract_zip_entry<'a>(
-    zip_bytes: &'a [u8],
-    entry: &ZipEntryMeta,
-) -> Result<Cow<'a, [u8]>, String> {
-    if entry.encrypted {
-        return Err(format!("'{}' is encrypted", entry.name));
-    }
-    let raw_slice = &zip_bytes[entry.data_start..entry.data_start + entry.compressed_size];
-
-    let decompressed = match entry.compression_method {
-        0 => Cow::Borrowed(raw_slice),
-        8 => {
-            // Large entries decode on all threads, the rest and any stream that cannot be
-            // split on this one.
-            let out = match crate::par_inflate::inflate_verified(
-                raw_slice,
-                entry.uncompressed_size,
-                entry.crc32,
-            ) {
-                Some(out) => out,
-                None => {
-                    let mut out = vec![0u8; entry.uncompressed_size];
-                    let written = inflate(&mut Inflater::new(), raw_slice, &mut out);
-                    if !matches!(written, Some((_, len)) if len == entry.uncompressed_size) {
-                        return Err(format!("'{}' is damaged", entry.name));
+            Self::Reader(reader) => {
+                let mut written = 0u64;
+                loop {
+                    let bytes = reader.fill_buf().map_err(|error| error.to_string())?;
+                    let len = bytes.len();
+                    if len == 0 {
+                        return Ok(written);
                     }
-                    out
+                    writer.write_all(bytes).map_err(|error| error.to_string())?;
+                    reader.consume(len);
+                    written += len as u64;
                 }
-            };
+            }
+            Self::Rar(entry) => entry.copy_to(writer).map_err(|error| error.to_string()),
+        }
+    }
 
-            Cow::Owned(out)
+    /// [`Self::copy_to`], but may return a CRC-32 that the caller has to compare.
+    pub fn copy_unchecked(self, writer: &mut dyn Write) -> Result<(u64, Option<u32>), String> {
+        match self {
+            Self::Rar(entry) => entry
+                .copy_unchecked(writer)
+                .map_err(|error| error.to_string()),
+            data => Ok((data.copy_to(writer)?, None)),
         }
-        other => {
-            return Err(format!(
-                "Unsupported ZIP compression method {} for '{}'",
-                other, entry.name,
-            ));
+    }
+
+    /// Pass over an entry nobody needs; solid archives still have to decode it.
+    pub fn skip(self) -> Result<(), String> {
+        match self {
+            // A reader passes over what is left of an entry.
+            Self::Borrowed(_) | Self::Reader(_) => Ok(()),
+            Self::Rar(entry) => entry.skip().map(|_| ()).map_err(|error| error.to_string()),
         }
+    }
+}
+
+/// Calls `consume` with each file that can be a log or an archive, and with its position. A RAR
+/// that is not solid passes its nested archives first, so that they decode while the rest of it
+/// does; the caller restores the order.
+pub fn for_each_entry(
+    name: &str,
+    source: Source,
+    threads: usize,
+    mut consume: impl FnMut(usize, EntryInfo<'_>, EntryData<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    let data = source.as_ref();
+    if data.starts_with(RAR) {
+        return visit_rar(source, consume);
+    }
+    let mut order = 0;
+    let consume = |entry: EntryInfo<'_>, data: EntryData<'_>| {
+        order += 1;
+        consume(order, entry, data)
     };
-
-    Ok(decompressed)
-}
-
-/// The first bytes of a ZIP entry, enough to classify it; empty when it cannot be read.
-pub fn zip_entry_head(zip_bytes: &[u8], entry: &ZipEntryMeta) -> Vec<u8> {
-    let raw_slice = &zip_bytes[entry.data_start..entry.data_start + entry.compressed_size];
-    let mut head = Vec::new();
-    match entry.compression_method {
-        0 => head.extend_from_slice(&raw_slice[..raw_slice.len().min(4096)]),
-        8 => head = deflate_head(raw_slice),
-        _ => {}
+    if data.starts_with(sevenz::MAGIC) {
+        visit_7z(data, threads, consume)
+    } else if data.starts_with(gzip::MAGIC) {
+        visit_tar(Reader::new(data, Gunzip::new(), u64::MAX), consume)
+    } else if data.starts_with(BZIP2) {
+        pool_core::scope(|scope| {
+            let reader = blocks::bzip2(scope, data, threads).map_err(|error| error.to_string())?;
+            visit_tar(reader, consume)
+        })
+    } else if data.starts_with(XZ) {
+        pool_core::scope(|scope| visit_tar(blocks::xz(scope, data, threads), consume))
+    } else if is_tar_header(data) || name.to_ascii_lowercase().ends_with(".tar") {
+        visit_tar_slice(data, consume)
+    } else {
+        Err(format!("Invalid or unsupported archive: {name}"))
     }
-    head
 }
 
-/// The first bytes of a raw deflate stream. Damage is reported when all of it is decoded.
-pub fn deflate_head(data: &[u8]) -> Vec<u8> {
-    let (mut head, mut written) = (vec![0; 4096], 0);
-    let _ = Inflater::new().run(data, false, &mut head, &mut written);
-    head.truncate(written);
-    head
+fn usable_entry(name: &str, size: u64) -> bool {
+    size > 0 && !archive_core::is_ignored_file(name)
 }
 
-/// The CRC-32 and size (mod 2^32) of a GZIP file's decompressed bytes, read from
-/// its 8-byte trailer without inflating anything. `None` when the file joins
-/// several members, whose last trailer describes the last member only.
-pub fn gzip_trailer(gz_bytes: &[u8]) -> Option<(u32, u64)> {
-    if gz_bytes.len() < 18 || !gz_bytes.starts_with(&[0x1f, 0x8b]) || has_later_member(gz_bytes) {
-        return None;
-    }
-    let trailer = &gz_bytes[gz_bytes.len() - 8..];
-    Some((little_endian_u32(trailer, 0), u64::from(little_endian_u32(trailer, 4))))
+fn visit_7z(
+    data: &[u8],
+    threads: usize,
+    mut consume: impl FnMut(EntryInfo<'_>, EntryData<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    let archive = Archive::read(data.len() as u64, |at, bytes| {
+        bytes.copy_from_slice(&data[at as usize..][..bytes.len()]);
+        Ok(())
+    })
+    .map_err(|error| error.to_string())?;
+    pool_core::scope(|scope| {
+        archive.visit(
+            |file| usable_entry(&file.name, file.size) && !archive.is_executable(file),
+            |folder| {
+                let packed = &data[folder.start as usize..][..folder.packed as usize];
+                match folder.method {
+                    Method::Lzma2 { .. } => blocks::lzma2(scope, packed, threads),
+                    _ => None,
+                }
+                .map_or_else(|| folder.decode(packed), Ok)
+            },
+            |_, file, reader| {
+                let info = EntryInfo {
+                    name: &file.name,
+                    size: Some(file.size),
+                    crc32: file.crc,
+                };
+                consume(info, EntryData::Reader(reader)).map_err(io::Error::other)
+            },
+        )
+    })
+    .map_err(|error| error.to_string())
 }
 
-/// Whether another GZIP member header follows the first one. Compressed data matches
-/// all the checked header fields by chance about once in 200 GB. Runs on all threads,
-/// because this is often the first read of a memory-mapped file.
-fn has_later_member(gz_bytes: &[u8]) -> bool {
-    const BLOCK: usize = 1024 * 1024;
-    let rest = &gz_bytes[1..];
-    let needle = Needle::new(b"\x1f\x8b\x08");
-    let found = AtomicBool::new(false);
-    pool_core::map((0..rest.len()).step_by(BLOCK), |start| {
-        // A header starting in this block may end in the next one.
-        let mut bytes = &rest[start..rest.len().min(start + BLOCK + 9)];
-        while !found.load(Relaxed) {
-            let Some(at) = needle.find(bytes) else { break };
-            // Flags, then 4 bytes of time, extra flags and the operating system.
-            let is_header = bytes[at..].get(3..10).is_some_and(|header| {
-                header[0] < 0x20 && matches!(header[5], 0 | 2 | 4) && matches!(header[6], 0..=13 | 255)
-            });
-            found.fetch_or(is_header, Relaxed);
-            bytes = &bytes[at + 1..];
+fn visit_tar_slice(
+    data: &[u8],
+    mut consume: impl FnMut(EntryInfo<'_>, EntryData<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    let entries = tar::list(data.len() as u64, |at, bytes| {
+        bytes.copy_from_slice(&data[at as usize..][..bytes.len()]);
+        Ok(())
+    })
+    .map_err(|error| error.to_string())?;
+    for (entry, start) in entries {
+        if entry.is_file && usable_entry(&entry.name, entry.size) {
+            let info = EntryInfo {
+                name: &entry.name,
+                size: Some(entry.size),
+                crc32: None,
+            };
+            consume(
+                info,
+                EntryData::Borrowed(&data[start as usize..][..entry.size as usize]),
+            )?;
         }
-    });
-    found.into_inner()
+    }
+    Ok(())
 }
 
-/// The raw deflate stream between a GZIP member's header and its 8-byte trailer.
-pub fn gzip_deflate_body(gz_bytes: &[u8]) -> Option<&[u8]> {
-    let header = header_length(gz_bytes).ok()??;
-    gz_bytes.get(header..gz_bytes.len().checked_sub(8)?)
-}
-
-/// Decompress every member of a GZIP file into `output`.
-pub fn decompress_gzip(gz_bytes: &[u8], output: &mut Vec<u8>) -> Result<(), String> {
-    const MAX_OUTPUT: u64 = 2 * 1024 * 1024 * 1024;
-
-    // A single member decodes to exactly the trailer's size.
-    if let Some((crc, size)) = gzip_trailer(gz_bytes).filter(|&(_, size)| size > 0 && size < MAX_OUTPUT) {
-        let decoded = gzip_deflate_body(gz_bytes)
-            .and_then(|body| crate::par_inflate::inflate_verified(body, size as usize, crc));
-        if let Some(decoded) = decoded {
-            *output = decoded;
-            return Ok(());
+fn visit_tar(
+    reader: impl BufRead,
+    mut consume: impl FnMut(EntryInfo<'_>, EntryData<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut archive = Tar::new(reader);
+    while let Some(entry) = archive.next_entry().map_err(|error| error.to_string())? {
+        if entry.is_file && usable_entry(&entry.name, entry.size) {
+            let info = EntryInfo {
+                name: &entry.name,
+                size: Some(entry.size),
+                crc32: None,
+            };
+            consume(info, EntryData::Reader(&mut archive))?;
         }
     }
-    gunzip(gz_bytes, output).map_err(|error| format!("GZIP decompression failed: {error}"))
+    Ok(())
+}
+
+/// How much of a RAR entry its writer may keep at once.
+const KEPT_BYTES: usize = 8 << 20;
+
+fn visit_rar(
+    source: Source,
+    mut consume: impl FnMut(usize, EntryInfo<'_>, EntryData<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut archive =
+        unrar_rs::RarArchive::open_bytes(source).map_err(|error| error.to_string())?;
+    archive.keep_output(KEPT_BYTES);
+    let entries: Vec<_> = archive.entries().collect();
+    if archive.more_volumes()
+        || entries
+            .iter()
+            .any(|info| !archive.is_extractable(&info.raw_name))
+    {
+        return Err("Split RAR archives are not supported; use a single-volume archive".into());
+    }
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    // Members of a non-solid archive decode independently, in any order.
+    if !archive.is_solid() && !entries.iter().any(|info| info.compression.solid) {
+        order.sort_by_key(|&index| {
+            let name = entries[index].name.to_ascii_lowercase();
+            !(name.ends_with(".gz") || name.ends_with(".zip") || has_archive_name(&name))
+        });
+    }
+    for index in order {
+        let info = &entries[index];
+        if info.is_encrypted {
+            return Err("Password-protected RAR archives are not supported".into());
+        }
+        let entry = archive.by_index(index).map_err(|error| error.to_string())?;
+        if info.is_directory
+            || info.is_symlink
+            || info.is_hardlink
+            || !usable_entry(&info.name, info.unpacked_size.unwrap_or(1))
+        {
+            entry.skip().map_err(|error| error.to_string())?;
+            continue;
+        }
+        let entry_info = EntryInfo {
+            name: &info.name,
+            size: info.unpacked_size,
+            crc32: info.crc32,
+        };
+        consume(index, entry_info, EntryData::Rar(entry))?;
+    }
+    Ok(())
 }

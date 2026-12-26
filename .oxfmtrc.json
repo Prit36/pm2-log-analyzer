@@ -15,12 +15,13 @@
     ".roo/**",
     ".vscode/**",
     ".windsurf/**",
-    "wasm/*/target/**",
+    "**/target/**",
     "*.md",
     "scripts/bench/history.json",
     "scripts/bench/mongo_history.json",
     "scripts/bench/native_mongo_history.json",
     "scripts/bench/zip_history.json",
-    "docs/performance-journey.html"
+    "docs/performance-journey.html",
+    "tests/contract/golden.json"
   ]
 }

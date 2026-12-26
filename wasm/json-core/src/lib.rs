@@ -1,8 +1,10 @@
 //! JSON writing and reading, and number formatting, shared by all cores.
 
+mod columns;
 mod number;
 mod read;
 
+pub use columns::Columns;
 pub use number::{ROOM, Room, put_float, put_float32, put_integer, put_unsigned};
 pub use read::{FromJson, Object, Value, parse};
 

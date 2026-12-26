@@ -17,6 +17,28 @@ pub use xz::XzDecoder;
 use inflate_core::{Gunzip, Inflater, WINDOW};
 use std::io;
 
+/// Whether a file is an archive by its name.
+pub fn has_archive_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        ".rar", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz", ".tbz2", ".tar.xz", ".txz",
+    ]
+    .iter()
+    .any(|suffix| lower.ends_with(suffix))
+}
+
+/// Whether a file cannot hold a log to show: hidden files, macOS metadata and error logs.
+/// The browser decides the same in `isIgnoredFile`.
+pub fn is_ignored_file(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(&path);
+    name.starts_with('.')
+        || name.starts_with("__macosx")
+        || path.starts_with("__macosx/")
+        || path.starts_with("__macosx\\")
+        || (name.contains("error") && !name.ends_with(".zip") && !has_archive_name(name))
+}
+
 fn damaged(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what)
 }
