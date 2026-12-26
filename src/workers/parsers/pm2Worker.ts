@@ -14,6 +14,9 @@ export class Pm2Parser extends LogParser<PartResults> {
     this.#reporter = new core.Pm2Reporter();
   }
 
+  // A few MiB can already hold over 100,000 distinct endpoints to group.
+  protected override readonly smallImportBytes = 4 * 1024 * 1024;
+
   protected another(): Pm2Parser {
     return new Pm2Parser(this.#core, this.module);
   }

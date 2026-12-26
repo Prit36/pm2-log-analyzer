@@ -9,8 +9,6 @@ import type { Question } from "./shard";
 import { type Member, ShardPool } from "./shardPool";
 
 const CORES = navigator.hardwareConcurrency || 4;
-/** Up to this size, an import is done before another thread has started. */
-const SMALL_IMPORT = 8 * 1024 * 1024;
 /** Smaller parts of a file are not worth another thread. */
 const MIN_FILE_PART = 2 * 1024 * 1024;
 const WARM_UP_MS = 250;
@@ -131,6 +129,9 @@ export abstract class LogParser<Content extends LogContent> {
     const report = await this.makeReport(filters);
     return transfer(report, [report.buffer]);
   }
+
+  /** Imports at or below this size stay on the parser thread. */
+  protected readonly smallImportBytes: number = 8 * 1024 * 1024;
 
   /** How many threads parse an import of this size. */
   protected threadsFor(_bytes: number): number {
@@ -291,7 +292,8 @@ export abstract class LogParser<Content extends LogContent> {
     if (this.#import || !this.#pool.isEmpty) return;
     // Start the first PM2 and MongoDB shards while idle. Opening them alongside the ZIP
     // decoders delays the first chunks. A small import still runs on this thread.
-    if (CORES > 1 && this.#kind !== "nginx") this.#pool.prepare(this.threadsFor(SMALL_IMPORT));
+    if (CORES > 1 && this.#kind !== "nginx")
+      this.#pool.prepare(this.threadsFor(this.smallImportBytes));
     const log = sampleLog(this.#kind);
     const end = performance.now() + WARM_UP_MS;
     while (!this.#import && performance.now() < end) {
@@ -334,7 +336,7 @@ export abstract class LogParser<Content extends LogContent> {
 
   #threads({ bytes, expectedBytes }: Import<Content>): number {
     const size = Math.max(bytes, expectedBytes);
-    return size > SMALL_IMPORT ? this.threadsFor(size) : 1;
+    return size > this.smallImportBytes ? this.threadsFor(size) : 1;
   }
 
   #newStretch(log: Log<Content>): Stretch {

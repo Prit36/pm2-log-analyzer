@@ -13,7 +13,8 @@ export function readPm2Report({ buffer }: Bytes): Pm2Result {
   const numbers = columns.floats();
   const latencyBins = columns.integers();
   // Each path ends with a newline.
-  const paths = columns.text().split("\n").slice(0, -1);
+  const paths = columns.text().split("\n");
+  paths.pop();
   const api = paths.map((path, row) => {
     const at = row * NUMBERS;
     const method = METHODS[numbers[at]!]!;

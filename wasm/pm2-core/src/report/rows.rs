@@ -12,7 +12,6 @@ const PARTS: usize = 64;
 /// Numbers per row: `readPm2Report` in `src/engine/pm2Report.ts` reads them.
 const NUMBERS: usize = 10;
 
-#[derive(Default)]
 pub(super) struct Rows {
     /// Method, requests, errors, average, p50, p90, p95, p99, maximum and minimum of each row.
     pub numbers: Vec<f64>,
@@ -55,7 +54,18 @@ pub(super) fn merge(engines: &[Endpoints]) -> Vec<Rows> {
     pool_core::map(0..PARTS, |part| {
         let mut endpoints: Vec<&Endpoint> = split.iter().flat_map(|parts| &parts[part]).collect();
         endpoints.sort_unstable_by(|a, b| a.key().cmp(&b.key()));
-        let mut rows = Rows::default();
+        // Estimate from the largest engine in this partition. Summing the sizes
+        // would reserve many rows for the same endpoint when logs overlap.
+        let capacity = split
+            .iter()
+            .map(|parts| parts[part].len())
+            .max()
+            .unwrap_or(0);
+        let mut rows = Rows {
+            numbers: Vec::with_capacity(capacity * NUMBERS),
+            latency_bins: Vec::with_capacity(capacity * LATENCY_BINS),
+            paths: String::new(),
+        };
         let mut scratch = Vec::new();
         for same in endpoints.chunk_by(|a, b| a.key() == b.key()) {
             rows.push(same, &mut scratch);
@@ -67,38 +77,41 @@ pub(super) fn merge(engines: &[Endpoints]) -> Vec<Rows> {
 impl Rows {
     /// Adds the row of an endpoint. `scratch` is for its buckets.
     fn push(&mut self, engines: &[&Endpoint], scratch: &mut Vec<(i16, u32)>) {
-        let rows = || engines.iter().map(|endpoint| endpoint.row);
-        let count = rows().map(|row| row.count).sum();
-        let errors: u32 = rows().map(|row| row.errors).sum();
-        let sum = rows().map(|row| row.sum).sum();
-        let max = rows().map(|row| row.max).fold(0.0, f32::max);
-        let min = rows().map(|row| row.min).fold(f32::INFINITY, f32::min);
-        let buckets = match engines {
-            [only] => only.buckets,
-            _ => {
-                scratch.clear();
-                scratch.extend(engines.iter().flat_map(|endpoint| endpoint.buckets));
-                scratch.sort_unstable_by_key(|&(key, _)| key);
-                scratch
+        let first = engines[0];
+        let mut total = *first.row;
+        let mut buckets = first.buckets;
+        if engines.len() > 1 {
+            scratch.clear();
+            scratch.extend_from_slice(first.buckets);
+            for endpoint in &engines[1..] {
+                let row = endpoint.row;
+                total.count += row.count;
+                total.errors += row.errors;
+                total.sum += row.sum;
+                total.max = total.max.max(row.max);
+                total.min = total.min.min(row.min);
+                scratch.extend_from_slice(endpoint.buckets);
             }
-        };
+            scratch.sort_unstable_by_key(|&(key, _)| key);
+            buckets = scratch;
+        }
         let [p50, p90, p95, p99] = quantiles_ms(buckets).map(f64::from);
         let numbers: [f64; NUMBERS] = [
-            engines[0].row.method.into(),
-            f64::from(count),
-            errors.into(),
-            average(sum, count),
+            total.method.into(),
+            f64::from(total.count),
+            total.errors.into(),
+            average(total.sum, total.count),
             p50,
             p90,
             p95,
             p99,
-            max.into(),
-            min.into(),
+            total.max.into(),
+            total.min.into(),
         ];
         self.numbers.extend(numbers);
         let bins: [u32; LATENCY_BINS] = latency_bins(buckets);
         self.latency_bins.extend(bins);
-        self.paths.push_str(engines[0].path);
+        self.paths.push_str(first.path);
         self.paths.push('\n');
     }
 }

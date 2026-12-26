@@ -3,6 +3,16 @@
 Newest first. Every entry is one or more commits, checked with what is now
 `pnpm check`, and names what was found on the way.
 
+## 20. Reports with many PM2 endpoints
+
+- A 7 MiB synthetic log with 130,000 distinct endpoints took 180 ms in the browser, versus
+  154 ms on main. The 8 MiB cutoff kept the whole import on one worker.
+- Give PM2 imports above 4 MiB to the existing worker pool. Leave the other parsers alone.
+  Reserve report space from the largest contributing partition, sum an endpoint in one pass
+  and avoid copying the JavaScript array of paths.
+- A repeat of five alternating runs measured 149 ms versus 151 ms on main. Peak working set
+  was 594 versus 583 MiB. Both reported 130,000 endpoints. All 63 browser scenarios passed.
+
 ## 19. Local and portable Windows builds
 
 - Added `pnpm build:exe:portable` and a CI build with a separate output directory. Kept the
