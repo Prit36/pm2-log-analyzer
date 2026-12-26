@@ -181,6 +181,32 @@ mod blocks {
     /// Which of 64 bytes are one of `wanted`.
     #[inline(always)]
     pub fn any_mask<const N: usize>(block: &[u8; 64], wanted: [u8; N]) -> u64 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut candidates = [0u8; 16];
+            // No byte with low nibble 0 equals 1, and no other slot can match 0.
+            candidates[0] = 1;
+            let mut used = 0u16;
+            let mut distinct = true;
+            for byte in wanted {
+                let bit = 1u16 << (byte & 15);
+                if used & bit != 0 || byte == 0 {
+                    distinct = false;
+                    break;
+                }
+                used |= bit;
+                candidates[usize::from(byte & 15)] = byte;
+            }
+            if distinct {
+                use std::arch::wasm32::{u8x16_swizzle, v128_and};
+                let table = load(&candidates);
+                let mask_0f = splat(0x0F);
+                return bits(block, |bytes| {
+                    let picked = u8x16_swizzle(table, v128_and(bytes, mask_0f));
+                    equal(picked, bytes)
+                });
+            }
+        }
         bits(block, |bytes| equal_any(bytes, wanted))
     }
 
@@ -407,6 +433,12 @@ pub fn same_bytes(a: &[u8], b: &[u8]) -> bool {
     let (Some(a_end), Some(b_end)) = (a.last_chunk::<16>(), b.last_chunk()) else {
         return same_short(a, b);
     };
+    #[cfg(target_arch = "wasm32")]
+    let same = |a: &[u8; 16], b: &[u8; 16]| {
+        use std::arch::wasm32::{v128_any_true, v128_xor};
+        !v128_any_true(v128_xor(load(a), load(b)))
+    };
+    #[cfg(not(target_arch = "wasm32"))]
     let same = |a: &[u8; 16], b: &[u8; 16]| equal(load(a), load(b)) == u16::MAX;
     let (a_parts, b_parts) = (a.as_chunks().0, b.as_chunks().0);
     a_parts.iter().zip(b_parts).all(|(a, b)| same(a, b)) && same(a_end, b_end)

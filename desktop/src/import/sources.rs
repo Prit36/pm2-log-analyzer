@@ -1,6 +1,6 @@
 //! The files an import reads, without those that are copies.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -129,16 +129,25 @@ pub fn plan(files: Vec<Source>, claims: &ContentClaims, broken: &mut HashSet<Str
         .into_iter()
         .filter(|file| !broken.contains(&file.path))
         .collect();
+    let mut size_counts: HashMap<u64, usize> = HashMap::new();
+    let mut gzip_sizes: Vec<Option<(u32, u64)>> = Vec::with_capacity(sources.len());
     sources.retain_mut(|source| {
         if source.kind == FileKind::Archive {
             // Its entries are claimed as they decode.
+            gzip_sizes.push(None);
         } else if source.map.starts_with(zip::MAGIC) {
             match zip::entries(&source.map) {
                 Ok(entries) => {
                     let is_read =
                         |entry: &zip::Entry| !broken.contains(&entry_path(&source.path, entry));
-                    let logs = zip_logs(entries).filter(|(entry, _)| is_read(entry));
-                    source.zip = Some(logs.collect());
+                    let logs: Vec<_> = zip_logs(entries)
+                        .filter(|(entry, _)| is_read(entry))
+                        .collect();
+                    for (_, content) in &logs {
+                        *size_counts.entry(content.size()).or_default() += 1;
+                    }
+                    source.zip = Some(logs);
+                    gzip_sizes.push(None);
                 }
                 Err(error) => {
                     broken.insert(source.path.clone());
@@ -149,11 +158,29 @@ pub fn plan(files: Vec<Source>, claims: &ContentClaims, broken: &mut HashSet<Str
                     return false;
                 }
             }
-        } else if let Some((crc32, size)) = gzip::trailer(&source.map) {
-            source.content = LogContent::known(crc32, size);
+        } else if let Some(trailer) = gzip::quick_trailer(&source.map) {
+            // Track both compressed and trailer sizes so colliding files trigger the member scan.
+            *size_counts.entry(source.content.size()).or_default() += 1;
+            *size_counts.entry(trailer.1).or_default() += 1;
+            gzip_sizes.push(Some(trailer));
+        } else {
+            *size_counts.entry(source.content.size()).or_default() += 1;
+            gzip_sizes.push(None);
         }
         true
     });
+
+    // Only scan for concatenated gzip members when another source shares the trailer size;
+    // otherwise single-member integrity is proven during parallel decompression.
+    for (source, trailer) in sources.iter_mut().zip(gzip_sizes) {
+        if let Some((_, size)) = trailer {
+            if size_counts.get(&size).copied().unwrap_or(0) > 1 || claims.has_size(size) {
+                if let Some((crc32, size)) = gzip::trailer(&source.map) {
+                    source.content = LogContent::known(crc32, size);
+                }
+            }
+        }
+    }
 
     claims.checksum_files(sources.iter().flat_map(|source| match &source.zip {
         Some(logs) => logs.iter().map(|(_, content)| content).collect(),

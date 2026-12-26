@@ -31,7 +31,7 @@ mod signature;
 mod types;
 mod vint;
 
-pub use archive::{Entry, RarArchive, SplitRange};
+pub use archive::{Entry, RarArchive, SplitRange, StoredRange};
 pub use decompress::lz::ring::{Keeper, Span};
 pub use decompress::lz::split::{SEGMENT_PADDING, SegmentDecoder, SplitMember};
 pub use decompress::policy::DecodeMode;

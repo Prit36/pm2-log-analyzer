@@ -9,16 +9,24 @@ use crate::par_inflate::inflate_verified;
 
 pub const MAGIC: &[u8] = b"\x1f\x8b";
 
-/// The CRC-32 and size (mod 2^32) of a GZIP file's decompressed bytes, read from
-/// its 8-byte trailer without inflating anything. `None` when the file joins
-/// several members, whose last trailer describes the last member only.
-pub fn trailer(gz_bytes: &[u8]) -> Option<(u32, u64)> {
-    if gz_bytes.len() < 18 || !gz_bytes.starts_with(MAGIC) || has_later_member(gz_bytes) {
+/// The CRC-32 and size (mod 2^32) from a GZIP file's 8-byte trailer, without scanning
+/// for concatenated members. Callers must verify that a single deflate member covers the
+/// whole file (as `inflate_into` does) or confirm with [`has_later_member`].
+pub fn quick_trailer(gz_bytes: &[u8]) -> Option<(u32, u64)> {
+    if gz_bytes.len() < 18 || !gz_bytes.starts_with(MAGIC) {
         return None;
     }
     let trailer = &gz_bytes[gz_bytes.len() - 8..];
     let number = |at| u32::from_le_bytes(trailer[at..at + 4].try_into().unwrap());
     Some((number(0), u64::from(number(4))))
+}
+
+/// The CRC-32 and size (mod 2^32) of a GZIP file's decompressed bytes, read from
+/// its 8-byte trailer without inflating anything. `None` when the file joins
+/// several members, whose last trailer describes the last member only.
+pub fn trailer(gz_bytes: &[u8]) -> Option<(u32, u64)> {
+    let trailer = quick_trailer(gz_bytes)?;
+    (!has_later_member(gz_bytes)).then_some(trailer)
 }
 
 /// Whether another GZIP member header follows the first one. Compressed data matches

@@ -3,7 +3,7 @@ import type { DecodedLog, DecoderEvent } from "../../workers/decoders/decoderEve
 import { transfer } from "../../workers/rpc";
 import { decodeArchive } from "./archives";
 import { type ContentClaims, knownContent, type LogContent, unreadContent } from "./contentClaims";
-import type { EntryThread } from "./decoders";
+import { type EntryThread, fileCrc32 } from "./decoders";
 import type { LogStream } from "./kindImport";
 import { inflateParallel } from "./parallelInflate";
 import type { ArchiveTask, EntryTask, Place } from "./tasks";
@@ -19,9 +19,10 @@ export type Host = {
   /** Adds the files in an archive that was in another one. */
   addArchive: (
     name: string,
-    buffer: ArrayBuffer,
+    buffer: ArrayBuffer | File,
     place: Place,
     content: LogContent,
+    verifyRawCrc32?: number,
   ) => Promise<void>;
 };
 
@@ -56,10 +57,18 @@ class Finds {
     { name, buffer }: Extract<DecoderEvent, { type: "archive" }>,
     content: LogContent,
     isNew: boolean | Promise<boolean> = true,
+    verify?: Promise<void>,
+    verifyRawCrc32?: number,
   ): void {
     const place = { order, depth: this.#task.depth + 1 };
+    const source = buffer instanceof Blob ? new File([buffer], name) : buffer;
     const add = async () => {
-      if (await isNew) await this.#host.addArchive(name, buffer, place, content);
+      verify?.catch(() => {});
+      const checks: Promise<unknown>[] = [];
+      if (verify) checks.push(verify);
+      if (await isNew)
+        checks.push(this.#host.addArchive(name, source, place, content, verifyRawCrc32));
+      await Promise.all(checks);
     };
     this.#archives.push(add());
   }
@@ -180,8 +189,36 @@ export async function decodeArchiveTask(
     const place = [...order, id];
     if (host.isReplaced(place)) return;
     if (event.type === "archive") {
-      const content = contentOf(id, event.buffer.byteLength, event.crc32);
-      return finds.archive(place, event, content, claims.claim(content));
+      const size = event.buffer instanceof Blob ? event.buffer.size : event.buffer.byteLength;
+      const content = contentOf(id, size, event.crc32);
+      const expected = event.verifyCrc32;
+      const isGzipBlob =
+        event.buffer instanceof Blob &&
+        expected !== undefined &&
+        /\.gz$/i.test(event.name) &&
+        !/\.tar\.gz$/i.test(event.name);
+      // Gzip entries hash their raw bytes inline inside the decoder worker (zero extra reads/workers).
+      const verify =
+        !isGzipBlob && event.buffer instanceof Blob && expected !== undefined
+          ? fileCrc32(event.buffer).then((actual) => {
+              if (actual !== expected) {
+                throw new Error(
+                  `data CRC mismatch for ${event.name}: expected 0x${expected.toString(16).padStart(8, "0")}, got 0x${actual.toString(16).padStart(8, "0")}`,
+                );
+              }
+            })
+          : undefined;
+      return finds.archive(
+        place,
+        event,
+        content,
+        // Defer claiming stored gzip blobs until gzipTask builds their [uncompressed, compressed] claim,
+        // otherwise claiming `content` here makes the task collide with its own compressed size and
+        // read the entire blob onto the main thread for member scanning.
+        isGzipBlob ? true : claims.claim(content),
+        verify,
+        isGzipBlob ? expected : undefined,
+      );
     }
     const content = contentOf(id, event.log.size, event.log.crc32);
     const isNew = claims.claim(content);

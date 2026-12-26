@@ -493,10 +493,19 @@ impl BlockDecoder {
             self.at = (self.at + 5).min(self.plain.len());
         }
         // bzip2 takes the bits of each byte in the other order.
-        let mut reversed = [0; 4096];
+        static REVERSE_BITS: [u8; 256] = {
+            let mut table = [0u8; 256];
+            let mut i = 0;
+            while i < 256 {
+                table[i] = (i as u8).reverse_bits();
+                i += 1;
+            }
+            table
+        };
+        let mut reversed = [0u8; 4096];
         for part in out[..written].chunks(reversed.len()) {
-            for (to, from) in reversed.iter_mut().zip(part) {
-                *to = from.reverse_bits();
+            for (to, &from) in reversed.iter_mut().zip(part) {
+                *to = REVERSE_BITS[usize::from(from)];
             }
             self.crc = crc32(&reversed[..part.len()], self.crc);
         }

@@ -496,7 +496,13 @@ unsafe fn decode_chunk(
         cache: tape_cache,
         last_length: tape_length,
     } = tape;
-    let (mut cache, mut last_length) = (*tape_cache, *tape_length);
+    let (mut cache_0, mut cache_1, mut cache_2, mut cache_3) = (
+        *tape_cache as u32,
+        (*tape_cache >> 32) as u32,
+        (*tape_cache >> 64) as u32,
+        (*tape_cache >> 96) as u32,
+    );
+    let mut last_length = *tape_length;
     let first_op = ops.as_mut_ptr();
     let first_literal = literals.as_mut_ptr();
     // SAFETY: both stay within the reserved room, as every step takes a bit or more.
@@ -564,7 +570,10 @@ unsafe fn decode_chunk(
                 let distance = distance.min(u64::from(UNKNOWN - 1)) as u32;
                 op.write([lits | length << 16, distance]);
                 op = op.add(1);
-                cache = cache << 32 | u128::from(distance);
+                cache_3 = cache_2;
+                cache_2 = cache_1;
+                cache_1 = cache_0;
+                cache_0 = distance;
                 last_length = length;
                 continue;
             }
@@ -577,11 +586,30 @@ unsafe fn decode_chunk(
                 let length = (entry >> SYMBOL_SHIFT) + top(window, extra) as u32;
                 position += ((entry & 15) + extra) as usize;
                 // Moves the distance to the front of the cache.
-                let shift = (symbol - 258) * 32;
-                let distance = (cache >> shift) as u32;
-                let before = cache & !(u128::MAX << shift);
-                let after = cache & (!0xFFFF_FFFF << shift);
-                cache = after | before << 32 | u128::from(distance);
+                let distance = match symbol - 258 {
+                    0 => cache_0,
+                    1 => {
+                        let d = cache_1;
+                        cache_1 = cache_0;
+                        cache_0 = d;
+                        d
+                    }
+                    2 => {
+                        let d = cache_2;
+                        cache_2 = cache_1;
+                        cache_1 = cache_0;
+                        cache_0 = d;
+                        d
+                    }
+                    _ => {
+                        let d = cache_3;
+                        cache_3 = cache_2;
+                        cache_2 = cache_1;
+                        cache_1 = cache_0;
+                        cache_0 = d;
+                        d
+                    }
+                };
                 op.write([lits | length << 16, distance]);
                 op = op.add(1);
                 last_length = length;
@@ -589,7 +617,7 @@ unsafe fn decode_chunk(
                 let repeat = if last_length == UNKNOWN_LENGTH {
                     [lits | (REPEAT as u32) << 16, 0]
                 } else {
-                    [lits | last_length << 16, cache as u32]
+                    [lits | last_length << 16, cache_0]
                 };
                 op.write(repeat);
                 op = op.add(1);
@@ -615,7 +643,10 @@ unsafe fn decode_chunk(
         literals.set_len(literal.offset_from(first_literal) as usize);
         *pending = run.offset_from(first_literal) as usize;
     }
-    *tape_cache = cache;
+    *tape_cache = u128::from(cache_0)
+        | u128::from(cache_1) << 32
+        | u128::from(cache_2) << 64
+        | u128::from(cache_3) << 96;
     *tape_length = last_length;
     position
 }

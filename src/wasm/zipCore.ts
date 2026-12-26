@@ -28,6 +28,7 @@ type InflateStream = WasmObject & {
 /** See `wasm/zip-core/src/chunk_inflate.rs`. */
 export type ChunkInflater = WasmObject & {
   input_ptr(length: number): number;
+  input_crc32(length: number): number;
   window_ptr(): number;
   speculate(stopBit: number, hint: number): boolean;
   decode(first: boolean, fromBit: number, stopBit: number, hint: number, limit: number): boolean;
@@ -80,6 +81,8 @@ export type ZipCore = WasmCore & {
 
   /** The CRC-32 of the bytes after those that `previous` is the CRC-32 of. */
   crc32(bytes: Uint8Array, previous: number): number;
+  /** CRC-32 of bytes already inside this module's linear memory. */
+  crc32_at(ptr: number, length: number, previous: number): number;
   extract_archive_stream(
     length: number,
     format: string,

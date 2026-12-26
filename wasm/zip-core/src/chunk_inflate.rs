@@ -66,6 +66,11 @@ js_core::export! {
             self.input.as_mut_ptr() as usize
         }
 
+        /// CRC-32 of the first `len` bytes of the loaded input buffer, without copying.
+        pub fn input_crc32(&self, len: usize) -> u32 {
+            simd_core::crc32(&self.input[..len.min(self.input.len())], 0)
+        }
+
         pub fn window_ptr(&mut self) -> usize {
             self.window.as_mut_ptr() as usize
         }

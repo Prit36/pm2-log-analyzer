@@ -19,6 +19,8 @@ export type EntryJob = {
   compressedSize?: number | undefined;
   /** Decoded size, which the end of a gzip file only gives modulo 2^32. */
   size: number;
+  /** Expected CRC-32 of the raw compressed source (for stored gzip entries inside RAR). */
+  verifyRawCrc32?: number | undefined;
 };
 
 /** What a decoder tells while it decodes some of the chunks of a log. */
@@ -90,7 +92,7 @@ class SpareWindows {
     this.port = port2;
     this.#own = port1;
     port1.onmessage = ({ data }: MessageEvent<ArrayBuffer>) => {
-      if (data.byteLength === OUTPUT_WINDOW && this.#buffers.length < 8) this.#buffers.push(data);
+      if (data.byteLength === OUTPUT_WINDOW && this.#buffers.length < 4) this.#buffers.push(data);
     };
   }
 
@@ -122,12 +124,14 @@ export class EntryDecoder {
 
   /** Decodes a file, and tells what it is while it does. */
   async decode(job: EntryJob): Promise<void> {
+    const zip = await this.#zip;
     const windows = new SpareWindows();
     let archive: ByteCollector | undefined;
     let file: ReturnType<typeof identifyFile> | undefined;
     let size = 0;
+    const rawCrc = job.verifyRawCrc32 !== undefined ? { value: 0 } : undefined;
     try {
-      for await (const view of this.#decodedWindows(job)) {
+      for await (const view of this.#decodedWindows(job, rawCrc)) {
         if (!file) {
           file = identifyFile(job.name, view);
           if (file.kind === "archive") archive = new ByteCollector(job.size);
@@ -148,6 +152,11 @@ export class EntryDecoder {
     } finally {
       windows.close();
     }
+    if (rawCrc && rawCrc.value !== job.verifyRawCrc32) {
+      throw new Error(
+        `data CRC mismatch for ${job.name}: expected 0x${job.verifyRawCrc32!.toString(16).padStart(8, "0")}, got 0x${rawCrc.value.toString(16).padStart(8, "0")}`,
+      );
+    }
     if (job.format !== "gzip" && size !== job.size) {
       throw new Error(`Decoded size mismatch for ${job.name}`);
     }
@@ -155,6 +164,7 @@ export class EntryDecoder {
       const buffer = archive.finish();
       tell({ type: "archive", id: 0, name: file.name, buffer }, [buffer]);
     } else if (file && file.kind !== "unknown") tell({ type: "end", id: 0, size }, []);
+    void zip;
   }
 
   /** Decodes this worker's chunks of a log that several workers share. */
@@ -189,14 +199,15 @@ export class EntryDecoder {
   }
 
   /** The decoded bytes. Each piece can be used until the next one is asked for. */
-  #decodedWindows(job: EntryJob): AsyncGenerator<Uint8Array, void> {
+  #decodedWindows(job: EntryJob, rawCrc?: { value: number }): AsyncGenerator<Uint8Array, void> {
     const pieces = compressedPieces(job);
-    return job.format === "stored" ? windowsOf(pieces) : this.#inflate(job, pieces);
+    return job.format === "stored" ? windowsOf(pieces) : this.#inflate(job, pieces, rawCrc);
   }
 
   async *#inflate(
     job: EntryJob,
     pieces: AsyncGenerator<Uint8Array, void>,
+    rawCrc?: { value: number },
   ): AsyncGenerator<Uint8Array, void> {
     const zip = await this.#zip;
     const stream = new zip.InflateStream(job.format === "gzip", OUTPUT_WINDOW);
@@ -209,7 +220,17 @@ export class EntryDecoder {
           const length = stream.output_len();
           if (length > 0) yield new Uint8Array(zip.memory.buffer, stream.output_ptr(), length);
           stream.reset_output();
-          if (status === 2) return;
+          if (status === 2) {
+            if (rawCrc) {
+              if (offset < input.length) {
+                rawCrc.value = zip.crc32(input.subarray(offset), rawCrc.value);
+              }
+              for await (const rest of pieces) {
+                rawCrc.value = zip.crc32(rest, rawCrc.value);
+              }
+            }
+            return;
+          }
           continue;
         }
         if (offset >= input.length) {
@@ -225,6 +246,8 @@ export class EntryDecoder {
         // Before the view, as room for the input can move the memory.
         const target = stream.input_ptr(taken.length);
         new Uint8Array(zip.memory.buffer, target, taken.length).set(taken);
+        // Hash bytes already in Wasm linear memory to avoid re-reading or extra copies.
+        if (rawCrc) rawCrc.value = zip.crc32_at(target, taken.length, rawCrc.value);
         offset += taken.length;
       }
     } finally {

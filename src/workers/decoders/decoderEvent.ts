@@ -10,8 +10,16 @@ export type DecoderEvent =
   | { type: "chunk"; id: number; buffer: ArrayBuffer }
   /** All bytes of the log were sent. */
   | { type: "end"; id: number; size: number }
-  /** An archive in this one, decoded as a whole. */
-  | { type: "archive"; id: number; name: string; buffer: ArrayBuffer; crc32?: number | undefined };
+  /** An archive in this one, decoded as a whole or sliced without copying. */
+  | {
+      type: "archive";
+      id: number;
+      name: string;
+      buffer: ArrayBuffer | Blob;
+      crc32?: number | undefined;
+      /** Set when `buffer` is an unchecked slice whose CRC-32 must match this value. */
+      verifyCrc32?: number | undefined;
+    };
 
 export type DecodedLog = {
   /** Without a folder or the suffix of a gzip file. */

@@ -79,7 +79,11 @@ export class ArchiveDecoder {
       },
       onSplit: (groups) => tell({ type: "split", groups }),
     };
-    await this.#extract(extraction, new Uint8Array(header));
+    try {
+      await this.#extract(extraction, new Uint8Array(header));
+    } finally {
+      sink.close();
+    }
     return sink.checksums;
   }
 

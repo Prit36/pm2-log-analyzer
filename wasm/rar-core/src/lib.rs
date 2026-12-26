@@ -180,6 +180,13 @@ js_core::export! {
             Ok(size as f64)
         }
 
+        /// `[offset, length]` of a plain stored member's raw bytes, or nothing.
+        pub fn stored_range(&self, index: usize) -> Vec<f64> {
+            self.archive
+                .stored_range(index)
+                .map_or_else(Vec::new, |range| vec![range.offset as f64, range.len as f64])
+        }
+
         /// `[offset, length, version]` of a member's packed data when other workers can
         /// decode its blocks (`RarSegmentDecoder`), else nothing.
         pub fn split_range(&self, index: usize) -> Vec<f64> {

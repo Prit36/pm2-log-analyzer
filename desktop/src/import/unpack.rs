@@ -88,10 +88,61 @@ pub fn read_bytes(item: Item, data: Cow<'_, [u8]>, import: &Import) -> Outcome {
 }
 
 fn read_gzip(item: Item, data: &[u8], import: &Import) -> Outcome {
-    let trailer = gzip::trailer(data);
-    // The trailer identifies the log inside, which `sources::plan` already claimed for a file.
-    // Several members are identified by their compressed bytes.
-    let content = match trailer {
+    // Only scan for concatenated members when deduplication might care; `parse_deflated`
+    // independently requires a single member ending right at the trailer with matching CRC.
+    let trailer = gzip::quick_trailer(data);
+    let item_name = item.name.strip_suffix(".gz").unwrap_or(item.name);
+    if let Some((crc32, size)) = trailer {
+        let needs_check = !item.content.is(crc32, size) && import.claims.has_size(size);
+        let content = if needs_check {
+            match gzip::trailer(data) {
+                Some((crc32, size)) => {
+                    let content = LogContent::known(crc32, size);
+                    if !import.claims.claim_ready(&content) {
+                        return Outcome::default();
+                    }
+                    content
+                }
+                None => item.content.clone(),
+            }
+        } else if item.content.is(crc32, size) {
+            item.content.clone()
+        } else {
+            LogContent::known(crc32, size)
+        };
+        let inner = Item {
+            name: item_name,
+            content: &content,
+            depth: item.depth + 1,
+            ..item
+        };
+        let body = gzip::body(data).filter(|body| is_large(body.len()));
+        let parsed = body.and_then(|body| {
+            let FileKind::Log(kind) = file_kind(inner.name, &zip::deflate_head(body)) else {
+                return None;
+            };
+            chunks::parse_deflated(body, size as usize, crc32, kind, import)
+        });
+        if let Some(shards) = parsed {
+            if !needs_check && !item.content.is(crc32, size) && !import.claims.claim_ready(&content)
+            {
+                return Outcome::default();
+            }
+            return Outcome::log(inner.name, size, content.clone(), shards);
+        }
+        // Several members of an archive can unpack at once. Only trust `quick_trailer` here
+        // after confirming it is a single member.
+        if inner.depth > 1
+            && (STREAM_MIN_BYTES..2 << 30).contains(&size)
+            && gzip::trailer(data).is_some()
+        {
+            let streamed = stream::read_gzip(inner, data, import);
+            if streamed.failures.is_empty() || !streamed.logs.is_empty() {
+                return streamed;
+            }
+        }
+    }
+    let content = match gzip::trailer(data) {
         Some((crc32, size)) if !item.content.is(crc32, size) => {
             let content = LogContent::known(crc32, size);
             if !import.claims.claim_ready(&content) {
@@ -101,36 +152,15 @@ fn read_gzip(item: Item, data: &[u8], import: &Import) -> Outcome {
         }
         _ => item.content.clone(),
     };
-    let item = Item {
-        name: item.name.strip_suffix(".gz").unwrap_or(item.name),
+    let inner = Item {
+        name: item_name,
         content: &content,
         depth: item.depth + 1,
         ..item
     };
-
-    if let Some((crc32, size)) = trailer {
-        let body = gzip::body(data).filter(|body| is_large(body.len()));
-        let parsed = body.and_then(|body| {
-            let FileKind::Log(kind) = file_kind(item.name, &zip::deflate_head(body)) else {
-                return None;
-            };
-            chunks::parse_deflated(body, size as usize, crc32, kind, import)
-        });
-        if let Some(shards) = parsed {
-            return Outcome::log(item.name, size, content.clone(), shards);
-        }
-        // Several members of an archive can unpack at once.
-        if item.depth > 1 && (STREAM_MIN_BYTES..2 << 30).contains(&size) {
-            let streamed = stream::read_gzip(item, data, import);
-            // One that does not match its trailer fails there, and is unpacked as a whole.
-            if streamed.failures.is_empty() || !streamed.logs.is_empty() {
-                return streamed;
-            }
-        }
-    }
     match gzip::unpack(data) {
-        Ok(data) => read_bytes(item, Cow::Owned(data), import),
-        Err(error) => Outcome::failed(item.path, error),
+        Ok(data) => read_bytes(inner, Cow::Owned(data), import),
+        Err(error) => Outcome::failed(inner.path, error),
     }
 }
 

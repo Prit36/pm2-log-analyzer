@@ -3,7 +3,8 @@ import type { ZipCore } from "../../wasm/zipCore";
 import { notify, transfer } from "../rpc";
 import type { DecoderEvent } from "./decoderEvent";
 
-const WINDOW = 8 * 1024 * 1024;
+const WINDOW = 4 * 1024 * 1024;
+const MAX_SPARE_WINDOWS = 4;
 /** Entries up to this size always get a CRC-32, which costs less than another pass. */
 const SMALL_ENTRY = 1024 * 1024;
 
@@ -23,12 +24,21 @@ export class EntrySink {
   readonly checksums: [id: number, crc32: number][] | undefined;
   readonly #zip: ZipCore;
   readonly #only: Set<number> | undefined;
+  readonly #spare: ArrayBuffer[] = [];
+  readonly #ports: MessagePort[] = [];
   #lastId = 0;
 
   constructor(zip: ZipCore, pass: ArchivePass | undefined) {
     this.#zip = zip;
     this.#only = pass?.only && new Set(pass.only);
     this.checksums = pass?.checksums ? [] : undefined;
+  }
+
+  /** Closes recycle channels opened for streamed entries. */
+  close(): void {
+    for (const port of this.#ports) port.close();
+    this.#ports.length = 0;
+    this.#spare.length = 0;
   }
 
   /** The id of the next entry, in archive order. */
@@ -44,6 +54,27 @@ export class EntrySink {
   /** Whether this pass goes over all entries for the first time. */
   get isFullPass(): boolean {
     return !this.#only && !this.checksums;
+  }
+
+  /** Emits a nested archive backed directly by a file slice without copying its bytes. */
+  archiveBlob(
+    path: string,
+    head: Uint8Array,
+    blob: Blob,
+    storedCrc: number | null,
+    verifyCrc32: number | undefined,
+    id = this.nextId(),
+  ): boolean {
+    const { name, kind } = identifyFile(baseName(path), head);
+    if (kind !== "archive") return false;
+    if (!this.needs(id)) return true;
+    if (this.checksums) {
+      if (storedCrc !== null) this.checksums.push([id, storedCrc]);
+      return storedCrc !== null;
+    }
+    const crc32 = storedCrc ?? undefined;
+    tell({ type: "archive", id, name, buffer: blob, crc32, verifyCrc32 }, []);
+    return true;
   }
 
   /** Takes an entry that was decoded as a whole, in an array of its own. */
@@ -75,6 +106,25 @@ export class EntrySink {
     return this.#writer(path, size, storedCrc, id);
   }
 
+  #allocWindow(length: number): Uint8Array<ArrayBuffer> {
+    if (length === WINDOW) {
+      const reused = this.#spare.pop();
+      if (reused) return new Uint8Array(reused);
+    }
+    return new Uint8Array(length);
+  }
+
+  #openRecyclePort(): MessagePort {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = ({ data }: MessageEvent<ArrayBuffer>) => {
+      if (data.byteLength === WINDOW && this.#spare.length < MAX_SPARE_WINDOWS) {
+        this.#spare.push(data);
+      }
+    };
+    this.#ports.push(port1);
+    return port2;
+  }
+
   #smallCrc(data: Uint8Array, size: number): number | undefined {
     return data.length === size && size <= SMALL_ENTRY ? this.#zip.crc32(data, 0) : undefined;
   }
@@ -83,8 +133,11 @@ export class EntrySink {
     let crc32 = 0;
     return {
       write: (view) => {
-        // Copied first: the view may be in the memory that this call can grow.
-        crc32 = this.#zip.crc32(view.slice(), crc32);
+        // Views inside zip's linear memory are hashed in place; other buffers cannot be detached by zip.alloc.
+        crc32 =
+          view.buffer === this.#zip.memory.buffer
+            ? this.#zip.crc32_at(view.byteOffset, view.byteLength, crc32)
+            : this.#zip.crc32(view, crc32);
       },
       end: () => void checksums.push([id, crc32]),
     };
@@ -94,7 +147,7 @@ export class EntrySink {
   #writer(path: string, size: number, storedCrc: number | null, id: number): EntryWriter {
     let skip = false;
     let written = 0;
-    let window = new Uint8Array(Math.min(WINDOW, size));
+    let window = this.#allocWindow(Math.min(WINDOW, size));
     let filled = 0;
     /** Set for an archive, which is sent as a whole. */
     let whole: { name: string; crc32: number | undefined } | undefined;
@@ -109,8 +162,10 @@ export class EntrySink {
         return;
       }
       const crc32 = storedCrc ?? this.#smallCrc(head, size);
-      if (kind !== "archive") tell({ type: "log", id, log: { name, kind, size, crc32 } }, []);
-      else {
+      if (kind !== "archive") {
+        const recycle = this.#openRecyclePort();
+        tell({ type: "log", id, log: { name, kind, size, crc32, recycle } }, [recycle]);
+      } else {
         whole = { name, crc32 };
         const bytes = new Uint8Array(size);
         bytes.set(head);
@@ -123,7 +178,7 @@ export class EntrySink {
         tell({ type: "chunk", id, buffer }, [buffer]);
       }
       written += filled;
-      window = new Uint8Array(Math.min(WINDOW, size - written));
+      window = this.#allocWindow(Math.min(WINDOW, size - written));
       filled = 0;
     };
 

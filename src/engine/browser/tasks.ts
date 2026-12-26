@@ -64,10 +64,14 @@ export async function listArchive(
   place: Place,
   /** What the archive itself is, if it was compared with other files. */
   own?: LogContent,
+  /** Expected CRC-32 of the raw archive bytes when sliced from a stored RAR entry. */
+  verifyRawCrc32?: number,
 ): Promise<Listing> {
   if (/\.zip$/i.test(name)) return listZip(source, place);
   const isGzip = /\.gz$/i.test(name) && !isMultiFormatArchive(name);
-  const task = isGzip ? await gzipTask(name, source, place, own) : archiveTask(name, source, place);
+  const task = isGzip
+    ? await gzipTask(name, source, place, own, verifyRawCrc32)
+    : archiveTask(name, source, place);
   return { tasks: [task], unread: [] };
 }
 
@@ -121,6 +125,7 @@ async function gzipTask(
   source: File | ArrayBuffer,
   place: Place,
   own: LogContent | undefined,
+  verifyRawCrc32?: number,
 ): Promise<EntryTask> {
   const name = nameOfLog(path);
   const weight = sizeOf(source);
@@ -133,7 +138,7 @@ async function gzipTask(
   } as const;
   const decode = (size: number) => ({
     bytes: () => source,
-    job: { name, format: "gzip" as const, size },
+    job: { name, format: "gzip" as const, size, verifyRawCrc32 },
   });
   if (weight < 18) return { ...task, content: UNIQUE, ...decode(0) };
   const trailer = new DataView(await readBytes(source, -8));
@@ -144,7 +149,7 @@ async function gzipTask(
     // Telling several members apart reads the whole file, so that waits for a matching size.
     const find = async () =>
       hasLaterGzipMember(new Uint8Array(await source.arrayBuffer()))
-        ? fileContent(source)
+        ? (own ?? fileContent(source))
         : content;
     return { ...task, content: unreadContent([size, weight], find), ...decode(size) };
   }

@@ -6,7 +6,7 @@ import { tell } from "../../workers/rpc";
 import type { ImportOptions, ImportSummary } from "../engine";
 import { ContentClaims, fileContent, type LogContent } from "./contentClaims";
 import { decodeArchiveTask, decodeEntryTask, type Host } from "./decodeTask";
-import { EntryDecoders, MAX_DECODERS } from "./decoders";
+import { EntryDecoders, fileCrc32, MAX_DECODERS } from "./decoders";
 import { KindImport } from "./kindImport";
 import { splitsWell } from "./parallelInflate";
 import { parserOf } from "./parsers";
@@ -75,9 +75,11 @@ export class FileImport {
       signal: this.#abort.signal,
       isReplaced: (order) => this.#excluded.has(String(order)),
       openLog: (order, log, content) => this.#kinds[log.kind].open(order, log, content),
-      addArchive: async (name, buffer, place, content) => {
+      addArchive: async (name, buffer, place, content, verifyRawCrc32) => {
         if (place.depth >= MAX_ARCHIVE_DEPTH) return;
-        this.#enqueue(await this.#newTasks(await this.#list(name, buffer, place, content)));
+        this.#enqueue(
+          await this.#newTasks(await this.#list(name, buffer, place, content, verifyRawCrc32)),
+        );
       },
     };
   }
@@ -208,9 +210,10 @@ export class FileImport {
     source: File | ArrayBuffer,
     place: Place,
     own?: LogContent,
+    verifyRawCrc32?: number,
   ): Promise<Task[]> {
     try {
-      const { tasks, unread } = await listArchive(name, source, place, own);
+      const { tasks, unread } = await listArchive(name, source, place, own, verifyRawCrc32);
       for (const entry of unread)
         this.#fail(entry, "The entry is encrypted or of an unknown format");
       return tasks;
@@ -226,7 +229,28 @@ export class FileImport {
     const isNew = await Promise.all(
       tasks.map((task) => task.isNew ?? this.#claims.claim(task.content)),
     );
-    return tasks.filter((_, index) => isNew[index]);
+    const checks: Promise<void>[] = [];
+    const kept = tasks.filter((task, index) => {
+      if (isNew[index]) return true;
+      // Verify skipped duplicate stored gzip blobs so corruption is never silently dropped.
+      if (task.type === "entry" && task.job.verifyRawCrc32 !== undefined) {
+        const expected = task.job.verifyRawCrc32;
+        const bytes = task.bytes();
+        const blob = bytes instanceof Blob ? bytes : new Blob([bytes]);
+        checks.push(
+          fileCrc32(blob).then((actual) => {
+            if (actual !== expected) {
+              throw new Error(
+                `data CRC mismatch for ${task.name}: expected 0x${expected.toString(16).padStart(8, "0")}, got 0x${actual.toString(16).padStart(8, "0")}`,
+              );
+            }
+          }),
+        );
+      }
+      return false;
+    });
+    if (checks.length > 0) await Promise.all(checks);
+    return kept;
   }
 
   #enqueue(tasks: Task[]) {

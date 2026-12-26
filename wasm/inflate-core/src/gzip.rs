@@ -109,15 +109,24 @@ impl Gunzip {
                     None => return Err(()),
                 },
                 Part::Data => {
+                    // Hash in 256 KiB slices so CRC-32 runs on L1/L2-hot bytes instead of DRAM,
+                    // without shrinking the JS output window.
+                    const CRC_STEP: usize = 256 * 1024;
                     let start = *written;
-                    let (count, status) = self.inflater.run(left, more, out, written)?;
+                    let step_end = out.len().min(start + CRC_STEP);
+                    let (count, status) =
+                        self.inflater
+                            .run(left, more, &mut out[..step_end], written)?;
                     used += count;
                     self.crc = crc32(&out[start..*written], self.crc);
                     self.length = self.length.wrapping_add((*written - start) as u32);
-                    if status != Status::Done {
-                        return Ok((used, status));
+                    match status {
+                        Status::NeedRoom if *written < out.len() && step_end < out.len() => {
+                            continue;
+                        }
+                        Status::Done => self.part = Part::Trailer,
+                        _ => return Ok((used, status)),
                     }
-                    self.part = Part::Trailer;
                 }
                 Part::Trailer => match left.as_chunks().0 {
                     [crc, length, ..] => {

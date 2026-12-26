@@ -92,6 +92,133 @@ fn run(
     let result = pool_core::scope(|archives| {
         pool_core::scope(|scope| {
             produce(&mut |order, item, size, data| {
+                if let EntryData::Shared {
+                    source,
+                    range,
+                    crc32,
+                } = data
+                {
+                    let bytes = &source.as_ref().as_ref()[range.clone()];
+                    let head = &bytes[..bytes.len().min(HEAD_BYTES)];
+                    match file_kind(item.name, head) {
+                        FileKind::Zip | FileKind::Gzip | FileKind::Archive => {
+                            if !import.progress.add(bytes.len() as u64) {
+                                return Err(CANCELLED.to_string());
+                            }
+                            let mut content = item.content.clone();
+                            if content.needs_checksum() {
+                                if let Some(crc) = crc32 {
+                                    if size.is_some() {
+                                        content.set_crc32(crc);
+                                    } else {
+                                        content = LogContent::known(crc, bytes.len() as u64);
+                                    }
+                                }
+                            }
+                            let (name, path, depth) =
+                                (item.name.to_string(), item.path.to_string(), item.depth);
+                            let (archives_left, nested) = (pipeline.archives_left, pipeline.nested);
+                            archives
+                                .help_until(|| archives_left.load(Relaxed) < pool_core::threads());
+                            archives_left.fetch_add(1, Relaxed);
+                            archives.spawn(move |_| {
+                                let bytes = &source.as_ref().as_ref()[range];
+                                let outcome = match crc32 {
+                                    Some(expected) => {
+                                        let actual = simd_core::crc32(bytes, 0);
+                                        if actual != expected {
+                                            Outcome::failed(
+                                                &path,
+                                                wrong_crc32(&path, expected, actual),
+                                            )
+                                        } else {
+                                            let inner = Item {
+                                                name: &name,
+                                                path: &path,
+                                                content: &content,
+                                                depth,
+                                            };
+                                            read_bytes(inner, Cow::Borrowed(bytes), import)
+                                        }
+                                    }
+                                    None => {
+                                        if content.needs_checksum() {
+                                            content.set_crc32(simd_core::crc32(bytes, 0));
+                                        }
+                                        let inner = Item {
+                                            name: &name,
+                                            path: &path,
+                                            content: &content,
+                                            depth,
+                                        };
+                                        read_bytes(inner, Cow::Borrowed(bytes), import)
+                                    }
+                                };
+                                nested.lock().unwrap().push((order, outcome));
+                                archives_left.fetch_sub(1, Relaxed);
+                            });
+                            return Ok(());
+                        }
+                        FileKind::Log(kind) => {
+                            if !import.progress.add(bytes.len() as u64) {
+                                return Err(CANCELLED.to_string());
+                            }
+                            let log = parts(kind, size, import);
+                            let log_parts = Arc::new(LogParts {
+                                log,
+                                crcs: Mutex::default(),
+                            });
+                            let step = part_size(kind);
+                            let mut index = 0usize;
+                            let mut start = 0usize;
+                            while start < bytes.len() {
+                                let target = start.saturating_add(step).min(bytes.len());
+                                let end = if target == bytes.len() {
+                                    bytes.len()
+                                } else {
+                                    simd_core::find_byte(&bytes[target..], b'\n')
+                                        .map_or(bytes.len(), |at| target + at + 1)
+                                };
+                                let part_range = range.start + start..range.start + end;
+                                let parts_left = pipeline.parts_left;
+                                let limit = pool_core::threads() * PARTS_AHEAD;
+                                scope.help_until(|| parts_left.load(Relaxed) < limit);
+                                parts_left.fetch_add(1, Relaxed);
+                                let shared = source.clone();
+                                let log_parts = log_parts.clone();
+                                scope.spawn(move |_| {
+                                    let slice = &shared.as_ref().as_ref()[part_range];
+                                    log_parts.parse(index, slice);
+                                    drop(log_parts);
+                                    parts_left.fetch_sub(1, Relaxed);
+                                });
+                                index += 1;
+                                start = end;
+                            }
+                            logs.push((
+                                order,
+                                Log {
+                                    name: item.name.to_string(),
+                                    path: item.path.to_string(),
+                                    size: bytes.len() as u64,
+                                    content: item.content.clone(),
+                                    parts: log_parts,
+                                    crc32,
+                                },
+                            ));
+                            return Ok(());
+                        }
+                        _ => {
+                            if let Some(expected) = crc32 {
+                                let actual = simd_core::crc32(bytes, 0);
+                                if actual != expected {
+                                    return Err(wrong_crc32(item.path, expected, actual));
+                                }
+                            }
+                            return Ok(());
+                        }
+                    }
+                }
                 let mut sink = EntrySink::new(pipeline, scope, archives, order, item, size);
                 sink.keeper = data.keeper();
                 let (written, crc32) = data.copy_unchecked(&mut sink)?;

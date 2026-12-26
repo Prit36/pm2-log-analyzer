@@ -132,6 +132,34 @@ impl RarArchive {
         })
     }
 
+    /// Where the raw bytes of a stored member are in the archive, when they need
+    /// no decoding, decryption, or BLAKE2sp check.
+    pub fn stored_range(&self, index: usize) -> Option<StoredRange> {
+        let member = self.members.get(index)?;
+        let info = &member.compression;
+        let is_plain = !self.is_solid
+            && !info.solid
+            && info.method == CompressionMethod::Store
+            && !member.is_encrypted
+            && !member.is_directory
+            && !member.is_symlink
+            && !member.is_hardlink
+            && !member.is_file_copy
+            && !member.split_after
+            && member.blake2sp.is_none()
+            && matches!(member.checksum, None | Some(Checksum::Crc32(_)))
+            && member.unpacked_size == Some(member.data_size)
+            && check_limits(member).is_ok();
+        is_plain.then_some(StoredRange {
+            offset: member.data_offset,
+            len: member.data_size,
+            crc32: match member.checksum {
+                Some(Checksum::Crc32(crc)) => Some(crc),
+                _ => None,
+            },
+        })
+    }
+
     /// Where the packed data of a member is, when its blocks can be decoded by
     /// several workers ([`SegmentDecoder`](crate::SegmentDecoder)): a
     /// compressed RAR5 member of known size outside a solid archive.
@@ -337,6 +365,16 @@ impl RarArchive {
     }
 }
 
+/// The raw bytes of a stored member that needs no decoding.
+#[derive(Clone, Copy, Debug)]
+pub struct StoredRange {
+    /// Where the data starts in the archive.
+    pub offset: u64,
+    pub len: u64,
+    /// Optional CRC-32 stored in the member header.
+    pub crc32: Option<u32>,
+}
+
 /// The packed data of a member that decodes in segments.
 #[derive(Clone, Copy, Debug)]
 pub struct SplitRange {
@@ -491,8 +529,12 @@ fn copy_stored(
     size: Option<u64>,
     writer: &mut impl Write,
 ) -> RarResult<u64> {
-    let mut buffer = vec![0u8; STORE_COPY_BUFFER_BYTES];
     let limit = size.unwrap_or(u64::MAX);
+    if limit == 0 {
+        return Ok(0);
+    }
+    let buf_size = (STORE_COPY_BUFFER_BYTES as u64).min(limit) as usize;
+    let mut buffer = vec![0u8; buf_size];
     let mut written = 0u64;
     while written < limit {
         let wanted = (limit - written).min(buffer.len() as u64) as usize;

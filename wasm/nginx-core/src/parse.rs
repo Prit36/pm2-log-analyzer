@@ -345,7 +345,12 @@ fn usual<'a>(line: &'a [u8], quotes: [usize; 6]) -> Option<Usual<'a>> {
         return None;
     }
     let status = line.get(request_end + 2..request_end + 5)?;
-    if !matches!(status[0], b'1'..=b'5') {
+    let (h, t, o) = (
+        status[0].wrapping_sub(b'0'),
+        status[1].wrapping_sub(b'0'),
+        status[2].wrapping_sub(b'0'),
+    );
+    if h == 0 || h > 5 || t > 9 || o > 9 {
         return None;
     }
     let bytes = line.get(request_end + 6..referrer - 1)?;
@@ -353,7 +358,7 @@ fn usual<'a>(line: &'a [u8], quotes: [usize; 6]) -> Option<Usual<'a>> {
         client: &line[..client_end],
         stamp: line.get(stamp..)?.first_chunk()?,
         endpoint: usual_endpoint(line.get(request + 1..request_end)?)?,
-        status: integer(status)? as u16,
+        status: u16::from(h) * 100 + u16::from(t) * 10 + u16::from(o),
         bytes: if bytes == b"-" { 0 } else { integer(bytes)? },
         tail: &line[referrer..=agent_end],
         referrer: &line[referrer + 1..referrer_end],

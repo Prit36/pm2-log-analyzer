@@ -51,6 +51,15 @@ js_core::export! {
     }
 }
 
+js_core::export! {
+    /// CRC-32 of bytes already inside this module's linear memory, avoiding a copy.
+    pub fn crc32_at(ptr: usize, len: usize, previous: u32) -> u32 {
+        // SAFETY: callers only pass a live byte range within Wasm linear memory.
+        let bytes = unsafe { std::slice::from_raw_parts(ptr as *const u8, len) };
+        simd_core::crc32(bytes, previous)
+    }
+}
+
 enum Decoder {
     Deflate(Inflater),
     Gzip(Gunzip),

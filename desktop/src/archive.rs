@@ -1,6 +1,8 @@
 //! Reading RAR, 7z and TAR archives, compressed or not.
 
 use std::io::{self, BufRead, Write};
+use std::ops::Range;
+use std::sync::Arc;
 
 use archive_core::sevenz::{self, Archive, Method};
 use archive_core::tar::{self, Tar};
@@ -58,6 +60,12 @@ pub struct EntryInfo<'a> {
 /// whole entry, whereas `copy_to` sends decoded bytes directly to the consumer.
 pub enum EntryData<'a> {
     Borrowed(&'a [u8]),
+    /// A stored entry backed by the archive's shared mmap or buffer, avoiding a copy.
+    Shared {
+        source: Arc<Source>,
+        range: Range<usize>,
+        crc32: Option<u32>,
+    },
     Reader(&'a mut dyn BufRead),
     Rar(unrar_rs::Entry<'a>),
 }
@@ -74,6 +82,23 @@ impl EntryData<'_> {
     pub fn copy_to(self, writer: &mut dyn Write) -> Result<u64, String> {
         match self {
             Self::Borrowed(bytes) => {
+                writer.write_all(bytes).map_err(|error| error.to_string())?;
+                Ok(bytes.len() as u64)
+            }
+            Self::Shared {
+                source,
+                range,
+                crc32,
+            } => {
+                let bytes = &source.as_ref().as_ref()[range];
+                if let Some(expected) = crc32 {
+                    let actual = simd_core::crc32(bytes, 0);
+                    if actual != expected {
+                        return Err(format!(
+                            "data CRC mismatch: expected {expected:#010x}, got {actual:#010x}"
+                        ));
+                    }
+                }
                 writer.write_all(bytes).map_err(|error| error.to_string())?;
                 Ok(bytes.len() as u64)
             }
@@ -97,6 +122,15 @@ impl EntryData<'_> {
     /// [`Self::copy_to`], but may return a CRC-32 that the caller has to compare.
     pub fn copy_unchecked(self, writer: &mut dyn Write) -> Result<(u64, Option<u32>), String> {
         match self {
+            Self::Shared {
+                source,
+                range,
+                crc32,
+            } => {
+                let bytes = &source.as_ref().as_ref()[range];
+                writer.write_all(bytes).map_err(|error| error.to_string())?;
+                Ok((bytes.len() as u64, crc32))
+            }
             Self::Rar(entry) => entry
                 .copy_unchecked(writer)
                 .map_err(|error| error.to_string()),
@@ -108,7 +142,7 @@ impl EntryData<'_> {
     pub fn skip(self) -> Result<(), String> {
         match self {
             // A reader passes over what is left of an entry.
-            Self::Borrowed(_) | Self::Reader(_) => Ok(()),
+            Self::Borrowed(_) | Self::Shared { .. } | Self::Reader(_) => Ok(()),
             Self::Rar(entry) => entry.skip().map(|_| ()).map_err(|error| error.to_string()),
         }
     }
@@ -234,12 +268,22 @@ fn visit_tar(
 /// How much of a RAR entry its writer may keep at once.
 const KEPT_BYTES: usize = 8 << 20;
 
+#[derive(Clone)]
+struct SharedSource(Arc<Source>);
+
+impl AsRef<[u8]> for SharedSource {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_ref().as_ref()
+    }
+}
+
 fn visit_rar(
     source: Source,
     mut consume: impl FnMut(usize, EntryInfo<'_>, EntryData<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
-    let mut archive =
-        unrar_rs::RarArchive::open_bytes(source).map_err(|error| error.to_string())?;
+    let shared = Arc::new(source);
+    let mut archive = unrar_rs::RarArchive::open_bytes(SharedSource(shared.clone()))
+        .map_err(|error| error.to_string())?;
     archive.keep_output(KEPT_BYTES);
     let entries: Vec<_> = archive.entries().collect();
     if archive.more_volumes()
@@ -257,17 +301,18 @@ fn visit_rar(
             !(name.ends_with(".gz") || name.ends_with(".zip") || has_archive_name(&name))
         });
     }
+    let total_len = shared.as_ref().as_ref().len() as u64;
     for index in order {
         let info = &entries[index];
         if info.is_encrypted {
             return Err("Password-protected RAR archives are not supported".into());
         }
-        let entry = archive.by_index(index).map_err(|error| error.to_string())?;
-        if info.is_directory
+        let is_skipped = info.is_directory
             || info.is_symlink
             || info.is_hardlink
-            || !usable_entry(&info.name, info.unpacked_size.unwrap_or(1))
-        {
+            || !usable_entry(&info.name, info.unpacked_size.unwrap_or(1));
+        if is_skipped {
+            let entry = archive.by_index(index).map_err(|error| error.to_string())?;
             entry.skip().map_err(|error| error.to_string())?;
             continue;
         }
@@ -276,6 +321,27 @@ fn visit_rar(
             size: info.unpacked_size,
             crc32: info.crc32,
         };
+        if let Some(stored) = archive.stored_range(index) {
+            if stored
+                .offset
+                .checked_add(stored.len)
+                .is_some_and(|end| end <= total_len)
+            {
+                let start = stored.offset as usize;
+                let end = start + stored.len as usize;
+                consume(
+                    index,
+                    entry_info,
+                    EntryData::Shared {
+                        source: shared.clone(),
+                        range: start..end,
+                        crc32: stored.crc32,
+                    },
+                )?;
+                continue;
+            }
+        }
+        let entry = archive.by_index(index).map_err(|error| error.to_string())?;
         consume(index, entry_info, EntryData::Rar(entry))?;
     }
     Ok(())

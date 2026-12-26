@@ -315,7 +315,9 @@ impl Engine {
             if visitor != NONE
                 && same_bytes(self.tails.get(self.visitor_tails[visitor as usize]), tail)
             {
-                self.latest[client as usize] = [visitor, latest[usize::from(visitor == latest[0])]];
+                if visitor != latest[0] {
+                    self.latest[client as usize] = [visitor, latest[0]];
+                }
                 return visitor;
             }
         }

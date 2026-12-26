@@ -28,6 +28,8 @@ export type ChunkDecodeJob = {
   chunks: number;
   /** GZIP members are checked against their trailer. */
   checksum: boolean;
+  /** Also hash each chunk's non-overlapping compressed slice for raw source verification. */
+  rawChecksum?: boolean | undefined;
   previous: MessagePort;
   next: MessagePort;
 };
@@ -40,6 +42,9 @@ export type DecodedChunk = {
   buffer: ArrayBuffer;
   /** Only gzip chunks contribute to a trailer checksum. */
   crc32: number | undefined;
+  /** CRC-32 and byte length of this chunk's non-overlapping compressed input slice. */
+  rawCrc32?: number | undefined;
+  rawLen?: number | undefined;
   /** Set on the stream's last chunk: where the deflate data ended in the source. */
   endByte?: number | undefined;
 };
@@ -93,6 +98,10 @@ export async function decodeChunks(
       readMore();
       load(await reads.shift()!);
       readMore();
+      const rawLen = job.rawChecksum
+        ? Math.min(CHUNK_BYTES, Math.max(0, job.end - (job.start + index * CHUNK_BYTES)))
+        : 0;
+      const rawCrc32 = job.rawChecksum ? inflater.input_crc32(rawLen) : undefined;
       const firstBit = index * CHUNK_BYTES * 8;
       const stop = index + 1 === job.chunks ? NO_STOP : CHUNK_BYTES * 8;
       const guessed = index > 0 && inflater.speculate(stop, job.hint);
@@ -139,6 +148,8 @@ export async function decodeChunks(
         index,
         buffer: output.buffer,
         crc32: job.checksum ? inflater.crc32() : undefined,
+        rawCrc32,
+        rawLen: job.rawChecksum ? rawLen : undefined,
         endByte: last ? job.start + Math.ceil(endBit / 8) : undefined,
       });
       if (last) return;

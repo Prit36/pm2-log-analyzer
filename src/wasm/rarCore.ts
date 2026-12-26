@@ -11,6 +11,8 @@ export type RarExtractor = WasmObject & {
   skip(index: number): void;
   extract(index: number, write: WriteCallback): number;
 
+  /** Offset and length of a plain stored member's raw bytes, or nothing. */
+  stored_range(index: number): Float64Array;
   /** Offset, length and version of a member that can be decoded in segments, or nothing. */
   split_range(index: number): Float64Array;
   split_begin(index: number): void;

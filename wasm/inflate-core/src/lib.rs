@@ -759,13 +759,27 @@ impl Symbols {
     #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
     #[inline(always)]
     fn bytes(&self, symbols: [u16; 16]) -> [u8; 16] {
-        // Collecting the bytes in registers saves most of the stores.
-        let word = |from: usize| {
-            (0..8).fold(0, |word, i| {
-                word | u64::from(self.byte(symbols[from + i])) << (8 * i)
-            })
-        };
-        (u128::from(word(0)) | u128::from(word(8)) << 64).to_le_bytes()
+        // Two independent u64 lookups avoid u128 packing on Wasm32.
+        let lo = u64::from(self.byte(symbols[0]))
+            | u64::from(self.byte(symbols[1])) << 8
+            | u64::from(self.byte(symbols[2])) << 16
+            | u64::from(self.byte(symbols[3])) << 24
+            | u64::from(self.byte(symbols[4])) << 32
+            | u64::from(self.byte(symbols[5])) << 40
+            | u64::from(self.byte(symbols[6])) << 48
+            | u64::from(self.byte(symbols[7])) << 56;
+        let hi = u64::from(self.byte(symbols[8]))
+            | u64::from(self.byte(symbols[9])) << 8
+            | u64::from(self.byte(symbols[10])) << 16
+            | u64::from(self.byte(symbols[11])) << 24
+            | u64::from(self.byte(symbols[12])) << 32
+            | u64::from(self.byte(symbols[13])) << 40
+            | u64::from(self.byte(symbols[14])) << 48
+            | u64::from(self.byte(symbols[15])) << 56;
+        let mut out = [0u8; 16];
+        out[..8].copy_from_slice(&lo.to_le_bytes());
+        out[8..].copy_from_slice(&hi.to_le_bytes());
+        out
     }
 
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]

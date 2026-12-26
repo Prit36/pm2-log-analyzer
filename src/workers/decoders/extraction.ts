@@ -39,9 +39,12 @@ declare const FileReaderSync: {
   new (): { readAsArrayBuffer: (file: Blob) => ArrayBuffer };
 };
 
+let reader: { readAsArrayBuffer: (file: Blob) => ArrayBuffer } | undefined;
+
 /** The bytes of a file from `start` to `end`, which have to be there. */
 export function readNow(file: Blob, start: number, end: number): Bytes {
-  const bytes = new Uint8Array(new FileReaderSync().readAsArrayBuffer(file.slice(start, end)));
+  reader ??= new FileReaderSync();
+  const bytes = new Uint8Array(reader.readAsArrayBuffer(file.slice(start, end)));
   if (bytes.length !== end - start) throw new Error("Truncated archive input");
   return bytes;
 }

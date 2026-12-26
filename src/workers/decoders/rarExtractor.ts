@@ -1,10 +1,12 @@
 import { isArchiveName } from "../../logs/archives";
+import { HEAD_BYTES } from "../../logs/kind";
 import { rarCore } from "../../wasm/rarCore";
 import {
   type ArchiveEntry,
   type Extraction,
   isWanted,
   MAX_ENTRY_BYTES,
+  readNow,
   readerOf,
 } from "./extraction";
 import { decodeRarSegments, RarHelper } from "./rarSegments";
@@ -15,9 +17,12 @@ type RarEntry = ArchiveEntry & { packed: number; stored: boolean; crc32: number 
 const SEGMENTS_MIN_BYTES = 32 * 1024 * 1024;
 /** Smaller RAR files cannot hold such a member of logs, so they start no helper. */
 const HELPER_MIN_FILE_BYTES = 1024 * 1024;
+/** Slice size when streaming a stored member directly from the File. */
+const STORED_CHUNK_BYTES = 4 * 1024 * 1024;
 
-/** Decode time of a RAR member: in the browser a stored member copies at about twice decode speed. */
-const rarCost = (entry: RarEntry) => (entry.stored ? entry.size / 2 : entry.size);
+/** Decode time of a RAR member: stored archives slice in O(1); stored logs copy fast. */
+const rarCost = (entry: RarEntry) =>
+  entry.stored ? (isArchiveName(entry.name) ? 0 : entry.size / 4) : entry.size;
 
 /**
  * Splits independent RAR members over the fewest decoders that reach the shortest finish
@@ -49,7 +54,7 @@ function rarDecodeGroups(entries: RarEntry[], wanted: number[], cap: number): nu
 
 /** Decodes a RAR archive, or some of its members. `warmHelper` is a helper that has started. */
 export async function extractRar(job: Extraction, warmHelper?: RarHelper): Promise<void> {
-  const { file, threads, members, sink, onProgress, onSplit } = job;
+  const { file, threads, zip, members, sink, onProgress, onSplit } = job;
   // Only the first decoder gets a helper, as it holds the largest member.
   const mayHelp = !members && threads > 1 && file.size >= HELPER_MIN_FILE_BYTES;
   if (!mayHelp) warmHelper?.end();
@@ -72,9 +77,11 @@ export async function extractRar(job: Extraction, warmHelper?: RarHelper): Promi
         indices = groups[0]!;
         decoders = groups.length;
       }
-      // The helper is one more decoder. With nested archives the parsers are the limit,
-      // so it would only take their processor time.
-      if (decoders >= threads || entries.some((entry) => isArchiveName(entry.name))) {
+      // Stored nested archives only slice the File; compressed ones need decoder threads.
+      if (
+        decoders >= threads ||
+        entries.some((entry) => !entry.stored && isArchiveName(entry.name))
+      ) {
         helper?.end();
         helper = undefined;
       }
@@ -89,6 +96,54 @@ export async function extractRar(job: Extraction, warmHelper?: RarHelper): Promi
       }
       if (entry.size > MAX_ENTRY_BYTES)
         throw new Error(`RAR entry exceeds the browser size limit: ${entry.name}`);
+      const stored = entry.stored ? extractor.stored_range(index) : [];
+      if (stored.length === 2) {
+        const [offset, length] = [stored[0]!, stored[1]!];
+        const head = readNow(file, offset, offset + Math.min(HEAD_BYTES, length));
+        const blob = file.slice(offset, offset + length);
+        // Verify small stored archives inline so they never spawn extra checksum workers.
+        let verifyCrc = entry.crc32 ?? undefined;
+        if (verifyCrc !== undefined && length <= 1024 * 1024) {
+          const raw = length <= HEAD_BYTES ? head : readNow(file, offset, offset + length);
+          const actual = zip.crc32(raw, 0);
+          if (actual !== verifyCrc) {
+            throw new Error(
+              `data CRC mismatch for ${entry.name}: expected 0x${verifyCrc.toString(16).padStart(8, "0")}, got 0x${actual.toString(16).padStart(8, "0")}`,
+            );
+          }
+          verifyCrc = undefined;
+        }
+        if (sink.archiveBlob(entry.name, head, blob, entry.crc32, verifyCrc, id)) {
+          done += length;
+          onProgress(done / total);
+          continue;
+        }
+        // Stream stored logs straight from the File, bypassing Wasm buffering and copies.
+        const writer = sink.begin(entry.name, entry.size, entry.crc32, id);
+        let crc = 0;
+        let next = file.slice(offset, offset + Math.min(STORED_CHUNK_BYTES, length)).arrayBuffer();
+        for (let at = 0; at < length; at += STORED_CHUNK_BYTES) {
+          const bytes = new Uint8Array(await next);
+          const nextAt = at + STORED_CHUNK_BYTES;
+          if (nextAt < length) {
+            next = file
+              .slice(offset + nextAt, offset + Math.min(nextAt + STORED_CHUNK_BYTES, length))
+              .arrayBuffer();
+            next.catch(() => {});
+          }
+          if (entry.crc32 !== null) crc = zip.crc32(bytes, crc);
+          writer.write(bytes);
+          done += bytes.length;
+          onProgress(done / total);
+        }
+        if (entry.crc32 !== null && crc !== entry.crc32) {
+          throw new Error(
+            `data CRC mismatch for ${entry.name}: expected 0x${entry.crc32.toString(16).padStart(8, "0")}, got 0x${crc.toString(16).padStart(8, "0")}`,
+          );
+        }
+        writer.end();
+        continue;
+      }
       const writer = sink.begin(entry.name, entry.size, entry.crc32, id);
       const write = (bytes: Uint8Array) => {
         writer.write(bytes);
