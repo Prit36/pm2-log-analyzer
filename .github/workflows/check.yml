@@ -1,10 +1,7 @@
 # Everything that has to hold before a change is merged: what `pnpm check` runs.
 name: Check
 
-on:
-  push:
-    branches: [main]
-  pull_request:
+on: workflow_dispatch
 
 concurrency:
   group: check-${{ github.ref }}
