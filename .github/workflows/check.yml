@@ -15,8 +15,8 @@ permissions:
 
 env:
   # `pnpm wasm:check` needs the tools that the files in `src/wasm` were built with.
-  RUST: 1.100.0
-  BINARYEN: version_123
+  RUST: 1.101.0
+  BINARYEN: version_134.a
 
 jobs:
   check:
@@ -27,11 +27,11 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
         with:
           version: 12
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 26
           cache: pnpm
