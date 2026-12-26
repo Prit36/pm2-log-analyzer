@@ -1,8 +1,8 @@
 # Task pool
 
-Ordered by value. Finished ones are in [progress.md](progress.md).
+No open items from this audit. [Progress](progress.md) records the completed work.
 
-## Desktop builds
-
-- `.cargo/config.toml` builds the desktop app for the processor of the computer that builds it
-  (`target-cpu=native`). It may not start on an older one.
+Use [ADR 9](decisions/0009-desktop-builds.md) to choose the Windows build for distribution.
+A future change to the percentile conventions in [ADR 8](decisions/0008-latency.md) or
+the input rules in [ADR 2](decisions/0002-unmatched-lines-of-unknown-files.md) needs a
+product decision and a review of the affected reports.

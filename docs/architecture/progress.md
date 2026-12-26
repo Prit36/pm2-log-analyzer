@@ -3,6 +3,15 @@
 Newest first. Every entry is one or more commits, checked with what is now
 `pnpm check`, and names what was found on the way.
 
+## 19. Local and portable Windows builds
+
+- Added `pnpm build:exe:portable` and a CI build with a separate output directory. Kept the
+  existing local release flags and location. See [ADR 9](decisions/0009-desktop-builds.md).
+- The portable release built locally. Rust reported SSE through SSE3 and no AVX2 for it.
+  The local build still uses AVX2 on this machine.
+- Updated the import documentation for appending, decoder windows, worker limits and ZIP
+  checksums.
+
 ## 18. Timing keys and percentile definitions
 
 - Moved the exact zero and missing-time keys into `Timing`, shared by the Nginx parser and

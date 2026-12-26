@@ -1,3 +1,10 @@
+# Cargo appends the explicit CPU after the local build flags below.
+[alias]
+build-portable = [
+  "build", "--release", "-p", "app", "--target-dir", "desktop/target/portable",
+  "--config", "target.x86_64-pc-windows-msvc.rustflags=['-Ctarget-cpu=x86-64']",
+]
+
 [build]
 target-dir = "desktop/target"
 

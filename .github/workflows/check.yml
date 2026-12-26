@@ -47,3 +47,4 @@ jobs:
           cygpath -w "$RUNNER_TEMP/binaryen-$BINARYEN/bin" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      - run: cargo build-portable

@@ -23,6 +23,9 @@ One analyzer for PM2, MongoDB and Nginx logs, with one user interface and two en
 Nothing leaves the computer, except the addresses that the Nginx dashboard looks up when the user
 opens its Clients view. There is no server, account or permission model.
 
+[ADR 9](decisions/0009-desktop-builds.md) covers the local and portable Windows builds.
+[ADR 8](decisions/0008-latency.md) describes which latency calculations the parsers share.
+
 ## The page
 
 An import goes down this path, and the report comes back up:

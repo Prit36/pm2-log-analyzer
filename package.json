@@ -25,7 +25,8 @@
     "bench": "node scripts/bench/bench.mjs",
     "journey": "node scripts/journey/build.mjs",
     "desktop:dev": "node scripts/desktop-dev.mjs",
-    "build:exe": "vite build && cargo build --release -p app"
+    "build:exe": "vite build && cargo build --release -p app",
+    "build:exe:portable": "vite build && cargo build-portable"
   },
   "dependencies": {
     "@solidjs/web": "2.0.5",
