@@ -170,6 +170,18 @@ struct Timing {
     upstream_key: i16,
 }
 
+impl Timing {
+    const MISSING: i16 = i16::MIN;
+    const ZERO: i16 = i16::MIN + 1;
+
+    fn key(ms: f32) -> i16 {
+        if ms == 0.0 {
+            return Self::ZERO;
+        }
+        request_core::latency_key(ms).unwrap_or(Self::MISSING)
+    }
+}
+
 /// Fixed-capacity row chunks never reallocate, so retained memory tracks the row
 /// count instead of a doubling `Vec` (Wasm linear memory never shrinks).
 const CHUNK_ROWS: usize = 1 << 16;

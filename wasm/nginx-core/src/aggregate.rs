@@ -356,8 +356,6 @@ pub(crate) enum Histogram {
     Dense(Box<Dense>),
 }
 
-/// The bucket compact timing keys use for an exact 0 ms.
-const ZERO_KEY: i16 = i16::MIN + 1;
 /// Distinct keys before a map becomes dense.
 const DENSE_AFTER: usize = 32;
 /// The dense range spans at most this many slots per populated key, so it never
@@ -377,7 +375,7 @@ pub(crate) struct Dense {
 impl Dense {
     /// Covers every key but the exact-zero bucket, if that range is dense enough.
     fn from_map(map: &mut HashMap<i16, u64>) -> Option<Self> {
-        let keys = map.keys().copied().filter(|&key| key != ZERO_KEY);
+        let keys = map.keys().copied().filter(|&key| key != Timing::ZERO);
         let low = i32::from(keys.clone().min()?);
         let high = i32::from(keys.max()?);
         if (high - low + 1) as usize > DENSE_SPREAD * map.len() {
@@ -484,7 +482,7 @@ pub(crate) struct TimingAcc {
 
 impl TimingAcc {
     fn add(&mut self, value: f32, key: i16) {
-        if key == i16::MIN {
+        if key == Timing::MISSING {
             return;
         }
         if self.count == 0 {
@@ -535,7 +533,7 @@ impl TimingAcc {
         let mut rank = 0u64;
         let mut next = 0;
         for (key, count) in buckets {
-            let value = if key == ZERO_KEY {
+            let value = if key == Timing::ZERO {
                 0.0
             } else {
                 bucket_ms(key).clamp(f64::from(self.min), f64::from(self.max))
@@ -556,7 +554,11 @@ impl TimingAcc {
         }
         let mut bins = vec![0; LATENCY_BINS];
         for (key, count) in self.hist.buckets() {
-            let value = if key == ZERO_KEY { 0.0 } else { bucket_ms(key) };
+            let value = if key == Timing::ZERO {
+                0.0
+            } else {
+                bucket_ms(key)
+            };
             bins[latency_bin(value)] += count;
         }
         bins
@@ -1639,4 +1641,24 @@ pub fn report(partials: Vec<Partial>, unread: &[String], filters: &Filters) -> R
     let samples = &unread[..unread.len().min(SAMPLES)];
     total.diagnostics.unmatched_sample = samples.to_vec();
     total.finish(filters)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nearest_rank_counts_zero_and_ignores_missing_times() {
+        let mut times = TimingAcc::default();
+        for ms in [f32::NAN, 0.0, 845.0] {
+            times.add(ms, Timing::key(ms));
+        }
+        assert_eq!(times.count, 2);
+        assert_eq!(times.bins()[0], 1);
+        let [median, p90, p95, p99] = times.quantiles();
+        assert_eq!(median, 0.0);
+        for value in [p90, p95, p99] {
+            assert!((836.0..=845.0).contains(&value));
+        }
+    }
 }

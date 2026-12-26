@@ -3,6 +3,13 @@
 Newest first. Every entry is one or more commits, checked with what is now
 `pnpm check`, and names what was found on the way.
 
+## 18. Timing keys and percentile definitions
+
+- Moved the exact zero and missing-time keys into `Timing`, shared by the Nginx parser and
+  aggregator. Added a two-sample test to both percentile implementations.
+- [ADR 8](decisions/0008-latency.md) records why the two ranks and count types must stay
+  distinct.
+
 ## 17. The same import rules and reports on both targets
 
 - [ADR 2](decisions/0002-unmatched-lines-of-unknown-files.md) now covers unknown files, error

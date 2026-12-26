@@ -447,13 +447,6 @@ fn timings(line: &[u8], mut cursor: usize) -> Timings {
     }
 }
 
-fn compact_key(ms: f32) -> i16 {
-    if ms == 0.0 {
-        return i16::MIN + 1;
-    }
-    request_core::latency_key(ms).unwrap_or(i16::MIN)
-}
-
 impl Engine {
     pub(crate) fn accept_line(&mut self, line: &[u8]) {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
@@ -544,14 +537,15 @@ impl Engine {
     fn accept_row(&mut self, row: Row, time: u32, bytes: u64, timings: Timings) {
         self.diagnostics.matched_lines += 1;
         self.diagnostics.invalid_timing_count += timings.invalid;
-        let request_key = compact_key(timings.request_ms);
-        let upstream_key = compact_key(timings.upstream_ms);
-        let timing = (request_key != i16::MIN || upstream_key != i16::MIN).then_some(Timing {
-            request_ms: timings.request_ms,
-            upstream_ms: timings.upstream_ms,
-            request_key,
-            upstream_key,
-        });
+        let request_key = Timing::key(timings.request_ms);
+        let upstream_key = Timing::key(timings.upstream_ms);
+        let timing =
+            (request_key != Timing::MISSING || upstream_key != Timing::MISSING).then_some(Timing {
+                request_ms: timings.request_ms,
+                upstream_ms: timings.upstream_ms,
+                request_key,
+                upstream_key,
+            });
         self.push_row(row, time, bytes, timing);
     }
 }

@@ -381,6 +381,8 @@ mod tests {
         for (quantile, expected) in quantiles.into_iter().zip([500.0, 900.0, 950.0, 990.0]) {
             assert!((quantile / expected - 1.0f32).abs() < 0.011, "{quantile}");
         }
+        // PM2 uses floor(q * (count - 1)), even for the upper percentiles of a pair.
+        assert_eq!(quantiles_ms(&[(7, 1), (9, 1)]), [bucket_ms(7) as f32; 4]);
         assert_eq!(quantiles_ms(&[]), [0.0; 4]);
         assert_eq!(quantiles_ms(&[(7, 1)]), [bucket_ms(7) as f32; 4]);
         // The same as with the counts in one bucket.
