@@ -3,6 +3,51 @@
 Newest first. Every entry is one or more commits, checked with what is now
 `pnpm check`, and names what was found on the way.
 
+## 22. Verification of the import fixes
+
+`pnpm check` passed on Windows. It checked 179 modules, 55 JavaScript and 41 Rust tests, and
+63 contract scenarios per target. All 254 report comparisons agreed. All six Wasm binaries
+matched fresh builds. Both desktop releases built. The portable app also imported a mixed ZIP
+and an Nginx RAR on the build machine.
+
+Median time and peak memory (ms / MiB) across 225 imports, December 26, 2026.
+
+| Platform | Import | Runs per build | main 7ec1271 | Before ee3a04f | After ed77d94 |
+|---|---|---:|---:|---:|---:|
+| Browser | Raw PM2 | 3 | 144.6 / 456 | 129.6 / 452 | 125.5 / 444 |
+| Browser | PM2 ZIP | 7 | 230.6 / 603 | 224.1 / 556 | 228.5 / 564 |
+| Browser | MongoDB ZIP | 3 | 275.9 / 724 | 262.3 / 660 | 246.2 / 674 |
+| Browser | Mixed ZIP | 7 | 407.2 / 698 | 408.2 / 659 | 398.7 / 668 |
+| Browser | Nginx RAR | 7 | 326.6 / 660 | 331.5 / 577 | 335.1 / 579 |
+| Browser | PM2 RAR | 3 | 965.2 / 1074 | 919.4 / 1078 | 908.0 / 1078 |
+| Browser | 130k endpoints | 3 | 162.0 / 588 | 172.5 / 583 | 154.3 / 592 |
+| Desktop | Raw PM2 | 3 | 81.7 / 503 | 73.1 / 495 | 73.1 / 494 |
+| Desktop | PM2 ZIP | 7 | 134.2 / 566 | 124.3 / 531 | 122.4 / 541 |
+| Desktop | MongoDB ZIP | 3 | 129.4 / 544 | 131.7 / 548 | 130.6 / 552 |
+| Desktop | Mixed ZIP | 7 | 227.3 / 651 | 220 / 626 | 223 / 662 |
+| Desktop | Nginx RAR | 12 | 133.2 / 585 | 138.5 / 579 | 140.5 / 577 |
+| Desktop | PM2 RAR | 7 | 539.3 / 1076 | 513.3 / 1063 | 516.4 / 1081 |
+| Desktop | 130k endpoints | 3 | 205.2 / 544 | 173.8 / 546 | 161.8 / 553 |
+
+These are medians of fresh processes in rotating build order on one Windows PC. Each cell has
+milliseconds from file selection to the first frame after the results appeared, then peak
+working set in MiB for the process tree, sampled about every 25 ms. Short peaks can fall
+between samples. The mixed import checks both dashboards. The desktop test uses the local
+CPU build. Small differences can fall within run-to-run variation.
+
+The six real imports count 907,336 raw PM2 requests, 956,909 PM2 requests from ZIP, 58,016
+slow queries, 907,336 requests and 82,184 slow queries from the mixed ZIP, 1,361,373 Nginx
+requests and 7,837,216 PM2 requests from RAR. The synthetic case has 130,000 unique endpoints.
+Every run returned the expected counts. The two refactor builds also agree on the other
+statistics collected by the benchmark.
+
+The Nginx RAR was slower in the comparison above. In separate five-run checks against main,
+the browser took 320 versus 316 ms and the desktop took 134 versus 135 ms. Changing the Nginx
+timing lookup or the size of streamed parts did not consistently help, so neither experiment
+was retained. The desktop mixed ZIP showed a short-lived peak. A second check at a 3 ms
+sampling interval measured 643 MiB versus 683 MiB on main. Neither set of sampled peaks
+is a hard memory bound.
+
 ## 21. Recover from a failed parser shard
 
 - A child worker can lose its part of a large PM2 or Nginx log while the coordinating parser
