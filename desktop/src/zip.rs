@@ -50,12 +50,13 @@ pub fn entries(zip_bytes: &[u8]) -> Result<Vec<Entry>, String> {
         return Err("Invalid Central Directory offset in ZIP archive".into());
     }
 
+    let directory_end = cd_offset + cd_size;
     let mut entries = Vec::with_capacity(total_entries.min(1024));
     let mut cursor = cd_offset;
     for _ in 0..total_entries {
-        let Some(entry) = parse_central_entry(zip_bytes, cursor) else {
-            break;
-        };
+        let entry = parse_central_entry(zip_bytes, cursor)
+            .filter(|entry| entry.next_cursor <= directory_end)
+            .ok_or("Incomplete ZIP directory")?;
         cursor = entry.next_cursor;
         if let Some(meta) = entry.meta {
             entries.push(meta);

@@ -64,7 +64,8 @@ pub fn read_bytes(item: Item, data: Cow<'_, [u8]>, import: &Import) -> Outcome {
     if data.is_empty() || import.broken.contains(item.path) {
         return Outcome::default();
     }
-    let is_archive = archive::has_archive_name(item.name) || archive::has_archive_content(&data);
+    let is_archive =
+        archive_core::has_archive_name(item.name) || archive::has_archive_content(&data);
     let is_zip = data.starts_with(zip::MAGIC);
     let is_gzip = data.starts_with(gzip::MAGIC);
     if (is_archive || is_zip || is_gzip) && item.depth >= MAX_DEPTH {

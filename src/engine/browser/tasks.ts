@@ -1,11 +1,11 @@
 import {
   baseName,
-  isArchiveName,
+  isIgnoredFile,
   isMultiFormatArchive,
   namedKind,
   type NamedKind,
 } from "../../logs/archives";
-import { isIgnoredFile, type LogKind } from "../../logs/kind";
+import type { LogKind } from "../../logs/kind";
 import type { LogOrder } from "../../logs/logOrder";
 import type { EntryJob } from "../../workers/decoders/entryWorker";
 import { fileContent, knownContent, type LogContent, UNIQUE, unreadContent } from "./contentClaims";
@@ -166,22 +166,3 @@ function hasLaterGzipMember(bytes: Uint8Array): boolean {
   }
   return false;
 }
-
-const FILE_TYPES = new Set([
-  "application/zip",
-  "application/x-zip-compressed",
-  "application/gzip",
-  "application/x-gzip",
-  "application/vnd.rar",
-  "application/x-rar-compressed",
-  "application/x-7z-compressed",
-  "application/x-tar",
-]);
-
-/** Whether a file is worth a look. One from a folder has to have the name of a log. */
-export const mayBeLog = (file: File) =>
-  /\.(?:log(?:\.\d+)?|txt|json|out|err|\d+)$/i.test(file.name) ||
-  (!file.webkitRelativePath && (file.type === "" || file.type === "text/plain"));
-
-/** Whether the browser or the name says that a file is an archive. */
-export const isArchiveFile = (file: File) => isArchiveName(file.name) || FILE_TYPES.has(file.type);

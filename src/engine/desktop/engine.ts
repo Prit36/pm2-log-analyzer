@@ -47,8 +47,8 @@ export class DesktopEngine implements LogEngine {
   }
 
   importFiles(paths: LogSource[], options: ImportOptions) {
-    const { append, filters } = options;
-    return this.#import(options, "import_files", { paths, append, filters });
+    const { append, filters, unknownKind } = options;
+    return this.#import(options, "import_files", { paths, append, filters, unknownKind });
   }
 
   importText(kind: LogKind, text: string, options: ImportOptions) {

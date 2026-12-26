@@ -7,14 +7,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-/** Differences that are there on purpose or wait for a decision, see `docs/architecture`. */
-const KNOWN = [
-  {
-    why: "ADR 2: only the browser takes unrecognized files in archives for PM2 logs",
-    is: ({ path }) => /^pm2 (> .*)?(unmatched|unmatchedCount|fileNames|fileSize)$/.test(path),
-  },
-];
-
 const folder = process.argv[2];
 const read = (target, name) =>
   JSON.parse(readFileSync(join(folder, `${target} ${name}.json`), "utf8"));
@@ -44,25 +36,19 @@ const problems = new Map();
 function check(title, mode, browser, desktop) {
   compared++;
   for (const found of compare(browser, desktop, mode)) {
-    if (KNOWN.some(({ is }) => is({ title, ...found }))) continue;
     const values = `${JSON.stringify(found.a)} and ${JSON.stringify(found.b)}`.slice(0, 200);
     problems.set(`${title}: ${found.path}`, values);
   }
 }
 
-const names = readdirSync(folder).flatMap((file) => /^desktop (.+)\.json$/.exec(file)?.[1] ?? []);
+const names = new Set(
+  readdirSync(folder).flatMap((file) => /^(?:desktop|browser) (.+)\.json$/.exec(file)?.[1] ?? []),
+);
 for (const name of names) {
   const [browser, desktop] = [read("browser", name), read("desktop", name)];
-  for (const mode of ["pm2", "mongo", "nginx"]) {
-    const { views = {}, ...shown } = desktop[mode];
-    const { views: browserViews, ...browserShown } = browser[mode];
-    check(name, mode, browserShown, shown);
-    for (const [view, filtered] of Object.entries(views)) {
-      check(`${name}, ${view}`, mode, browserViews[view], filtered);
-    }
+  for (const field of new Set([...Object.keys(browser), ...Object.keys(desktop)])) {
+    check(name, field, browser[field], desktop[field]);
   }
-  check(name, "messages", browser.messages, desktop.messages);
-  if (desktop.details) check(name, "details", browser.details, desktop.details);
 }
 for (const [where, values] of problems) console.error(`${where}: ${values}`);
 console.log(

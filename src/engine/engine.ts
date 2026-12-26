@@ -35,7 +35,7 @@ export type ImportOptions = {
   /** Adds the logs to the loaded ones of their kinds, instead of taking their place. */
   append: boolean;
   filters: Filters;
-  /** What a file is taken for that no rule knows. The desktop app takes it for a PM2 log. */
+  /** Dashboard for an explicitly selected file of unknown kind. */
   unknownKind: LogKind;
   onProgress: (percent: number) => void;
   /** The engine lost logs it had already reported, including any earlier appends. */

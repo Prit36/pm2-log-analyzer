@@ -3,6 +3,17 @@
 Newest first. Every entry is one or more commits, checked with what is now
 `pnpm check`, and names what was found on the way.
 
+## 17. The same import rules and reports on both targets
+
+- [ADR 2](decisions/0002-unmatched-lines-of-unknown-files.md) now covers unknown files, error
+  logs, containers and damage. Both targets run the same 37 folder and archive cases in addition
+  to the log-kind cases. RAR requires the full signature prefix. TAR detection checks the header.
+- Both ZIP decoding paths use the same local payload offset. The browser handles a full-length
+  ZIP64 comment and long local extra fields without an extra file read.
+- Removed the last PM2 parity exception. Checked all 63 scenarios against both engines, including
+  workbook contents. All 254 comparisons passed. The snapshots agreed, so one shared file now
+  records them. Integer counts and timestamps keep full precision.
+
 ## 16. Discard damaged imports before retrying
 
 - A failed browser decoder excludes just its ZIP entry or the failed stream on retry. Discarding
@@ -71,7 +82,7 @@ Newest first. Every entry is one or more commits, checked with what is now
 
 ## 8. Checks, tests and tools
 
-- `pnpm check` runs every check, and CI runs it on each push. `pnpm check:architecture` checks the
+- `pnpm check` runs every check, and CI runs it on pull requests and pushes to `main`. `pnpm check:architecture` checks the
   import directions, cycles, unused files and exports, single homes for browser features, and that
   the documents name files that exist.
 - Tests for the MongoDB, Nginx and Xlsx cores, for constants that Rust and TypeScript both have

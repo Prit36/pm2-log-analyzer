@@ -1,11 +1,9 @@
-import { ARCHIVE_EXTENSIONS } from "../../logs/archives";
+import { FILE_EXTENSIONS } from "../../logs/archives";
 import { invoke } from "./host";
-
-const EXTENSIONS = ["log", "txt", "json", ...ARCHIVE_EXTENSIONS, "bz2", "xz"];
 
 /** Lets the user choose files or a folder. Gives their paths, none if the dialog was closed. */
 export async function pickPaths(directory: boolean): Promise<string[]> {
-  const extensions = directory ? [] : EXTENSIONS;
+  const extensions = directory ? [] : FILE_EXTENSIONS;
   return (await invoke<string[] | null>("pick_paths", { directory, extensions })) ?? [];
 }
 

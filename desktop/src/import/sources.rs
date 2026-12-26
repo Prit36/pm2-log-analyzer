@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use super::content::{ContentClaims, FileStamp, LogContent};
 use super::Failure;
-use crate::archive::has_archive_name;
 use crate::file_map::FileMap;
 use crate::kind::{file_kind, FileKind, LogKind};
 use crate::{gzip, zip};
+use archive_core::has_archive_name;
 
 /// A file to import.
 pub struct Source {
@@ -76,13 +76,16 @@ fn is_listed(name: &str) -> bool {
             matches!(
                 extension,
                 "log" | "txt" | "json" | "out" | "err" | "zip" | "gz"
-            ) || !extension.is_empty() && extension.bytes().all(|byte| byte.is_ascii_digit())
+            ) || {
+                let digits = extension.strip_prefix("log").unwrap_or(extension);
+                !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+            }
         })
 }
 
-/// Open the files that can hold a log. One of an unknown kind is read as a PM2 log when it was
-/// `chosen` itself, and left out when it only lies in a folder.
-pub fn open(paths: &[PathBuf], chosen: &[String]) -> Vec<Source> {
+/// Only a file chosen directly can fall back to the open dashboard. Skip unrecognized files
+/// found while scanning a folder.
+pub fn open(paths: &[PathBuf], chosen: &[String], unknown_kind: LogKind) -> Vec<Source> {
     let sources = pool_core::map(paths, |path| {
         let file = File::open(path).ok()?;
         let metadata = file.metadata().ok()?;
@@ -94,7 +97,7 @@ pub fn open(paths: &[PathBuf], chosen: &[String]) -> Vec<Source> {
         let path_text = path.to_string_lossy().into_owned();
         let kind = match file_kind(&name, &map) {
             FileKind::Ignored => return None,
-            FileKind::Unknown if chosen.contains(&path_text) => FileKind::Log(LogKind::Pm2),
+            FileKind::Unknown if chosen.contains(&path_text) => FileKind::Log(unknown_kind),
             FileKind::Unknown => return None,
             kind => kind,
         };
@@ -184,4 +187,47 @@ pub fn plan(files: Vec<Source>, claims: &ContentClaims, broken: &mut HashSet<Str
 /// The path of an entry of the ZIP file at `path`.
 pub fn entry_path(path: &str, entry: &zip::Entry) -> String {
     format!("{path}/{}", entry.name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use json_core::from_json;
+
+    #[derive(Default)]
+    struct Case {
+        name: String,
+        head: Vec<u16>,
+        listed: bool,
+        kind: String,
+    }
+    from_json!(Case {
+        name,
+        head,
+        listed,
+        kind
+    });
+
+    #[test]
+    fn folder_and_archive_rules_match_the_browser() {
+        let files: Vec<Case> =
+            json_core::parse(include_str!("../../../tests/unit/fileRules.json")).unwrap();
+        for Case {
+            name,
+            head,
+            listed,
+            kind,
+        } in files
+        {
+            assert_eq!(is_listed(&name.to_ascii_lowercase()), listed, "{name}");
+            let bytes: Vec<u8> = head.into_iter().map(|b| u8::try_from(b).unwrap()).collect();
+            let found = match file_kind(&name, &bytes) {
+                FileKind::Ignored => "ignored",
+                FileKind::Zip | FileKind::Gzip | FileKind::Archive => "archive",
+                FileKind::Log(_) => "log",
+                FileKind::Unknown => "unknown",
+            };
+            assert_eq!(found, kind, "{name}: {bytes:?}");
+        }
+    }
 }

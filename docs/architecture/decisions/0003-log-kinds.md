@@ -16,5 +16,9 @@ at.
 - The new rules accept every name that one of the old copies accepted.
 - Names of hidden files, macOS metadata and error logs are ignored (`isIgnoredFile`,
   `archive_core::is_ignored_file`).
-- In the browser, the PM2 parser gets what no rule knows, see
-  [ADR 2](0002-unmatched-lines-of-unknown-files.md).
+- [ADR 2](0002-unmatched-lines-of-unknown-files.md) describes explicit selections, unknown
+  archive entries and damaged inputs.
+- The browser reads slices of a Blob before the workers are available. The desktop can read
+  memory-mapped bytes directly. Their file selection and signature checks share cases in
+  `tests/unit/fileRules.json`. The ZIP readers use the same contract inputs, including stored
+  entries, long local fields, nested archives and ZIP64 with a maximum-length comment.

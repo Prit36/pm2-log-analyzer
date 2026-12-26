@@ -290,6 +290,7 @@ pub fn import_files(
     paths: Vec<String>,
     append: bool,
     filters: Filters,
+    unknown_kind: Option<LogKind>,
     app: &App,
 ) -> Result<Report, String> {
     let started = Instant::now();
@@ -299,8 +300,14 @@ pub fn import_files(
     } else {
         Vec::new()
     };
-    let (Outcome { logs, failures }, already_in) =
-        read_logs(&paths, &filters, &loaded, number, app);
+    let (Outcome { logs, failures }, already_in) = read_logs(
+        &paths,
+        &filters,
+        &loaded,
+        number,
+        unknown_kind.unwrap_or(LogKind::Pm2),
+        app,
+    );
     let load = || load(logs, append, &filters, app.state());
     let mut report = app.state().imports.load(number, load)?;
     report.already_in = already_in.into_iter().collect();
@@ -439,13 +446,14 @@ fn read_logs(
     filters: &Filters,
     loaded: &[LoadedContent],
     number: u64,
+    unknown_kind: LogKind,
     app: &App,
 ) -> (Outcome, HashSet<LogKind>) {
     let paths = sources::list(chosen);
     let mut broken = HashSet::new();
     let mut failures = Vec::new();
     loop {
-        let files = sources::open(&paths, chosen);
+        let files = sources::open(&paths, chosen, unknown_kind);
         let claims = ContentClaims::new(loaded);
         let planned = sources::plan(files, &claims, &mut broken);
         failures.extend(planned.failures);

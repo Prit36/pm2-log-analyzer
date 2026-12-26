@@ -11,12 +11,6 @@ export const HEAD_BYTES = 4096;
 
 const fileName = (path: string) => path.toLowerCase().replace(/^.*[\\/]/s, "");
 
-/** Whether a file cannot hold a log to show: hidden files, macOS metadata and error logs. */
-export function isIgnoredFile(path: string): boolean {
-  const name = fileName(path);
-  return /^(?:\.|__macosx)/.test(name) || /^__macosx[\\/]/i.test(path) || name.includes("error");
-}
-
 export function logKindByName(path: string): LogKind | undefined {
   const name = fileName(path);
   if (/nginx|(?:^|[._-])access(?:[._-]|\d|$)/.test(name)) return "nginx";

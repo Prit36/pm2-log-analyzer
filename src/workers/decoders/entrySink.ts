@@ -55,6 +55,7 @@ export class EntrySink {
     }
     const crc32 = storedCrc ?? this.#smallCrc(data, data.length);
     const { name, kind } = identifyFile(baseName(path), data);
+    if (kind === "unknown") return;
     // SAFETY: the decoders allocate an array for each entry.
     const buffer = data.buffer as ArrayBuffer;
     if (kind === "archive") {
@@ -91,6 +92,7 @@ export class EntrySink {
 
   /** Sends a log a window at a time, so that it is parsed while it decodes. */
   #writer(path: string, size: number, storedCrc: number | null, id: number): EntryWriter {
+    let skip = false;
     let written = 0;
     let window = new Uint8Array(Math.min(WINDOW, size));
     let filled = 0;
@@ -102,6 +104,10 @@ export class EntrySink {
     const identify = () => {
       const head = window.subarray(0, filled);
       const { name, kind } = identifyFile(baseName(path), head);
+      if (kind === "unknown") {
+        skip = true;
+        return;
+      }
       const crc32 = storedCrc ?? this.#smallCrc(head, size);
       if (kind !== "archive") tell({ type: "log", id, log: { name, kind, size, crc32 } }, []);
       else {
@@ -112,7 +118,7 @@ export class EntrySink {
       }
     };
     const flush = () => {
-      if (filled > 0) {
+      if (filled > 0 && !skip) {
         const buffer = filled === window.length ? window.buffer : window.slice(0, filled).buffer;
         tell({ type: "chunk", id, buffer }, [buffer]);
       }
@@ -137,6 +143,7 @@ export class EntrySink {
       },
       end() {
         if (written + filled !== size) throw mismatch();
+        if (skip) return;
         if (whole) {
           const { buffer } = window;
           tell({ type: "archive", id, ...whole, buffer }, [buffer]);

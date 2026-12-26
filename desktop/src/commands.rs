@@ -51,7 +51,7 @@ impl App {
     /// Runs a command and posts its result.
     pub fn run(&self, request: Request) {
         commands! { self, request;
-            "import_files" => import::import_files { paths: Vec<String>, append: bool, filters: import::Filters }
+            "import_files" => import::import_files { paths: Vec<String>, append: bool, filters: import::Filters, unknown_kind: Option<LogKind> }
             "import_text" => import::import_text { kind: LogKind, text: String, filters: import::Filters }
             "cancel_import" => import::cancel {}
             "clear" => import::clear { kind: LogKind }

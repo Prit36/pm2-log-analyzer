@@ -1,3 +1,4 @@
+import { zipDataStart } from "../../logs/archives";
 import {
   CHUNK_BYTES,
   type ChunkDecodeJob,
@@ -71,9 +72,7 @@ async function deflateRange({ source, compressedSize }: EntryJob & { source: Blo
     const start = gzipDataStart(header);
     return start < 0 ? undefined : { start, end: source.size - GZIP_TRAILER_BYTES };
   }
-  if (header.length < 30) return undefined;
-  const view = new DataView(header.buffer);
-  const start = 30 + view.getUint16(26, true) + view.getUint16(28, true);
+  const start = zipDataStart(header.buffer);
   return { start, end: Math.min(source.size, start + compressedSize) };
 }
 
@@ -127,8 +126,10 @@ export async function inflateParallel(
   const hint = Math.ceil((CHUNK_BYTES * size * 1.15) / (end - start));
   const team = threads.slice(0, chunks);
 
+  let skip = false;
   let archive: { name: string; bytes: ByteCollector } | undefined;
   const decoded = new ChunksInOrder((buffer) => {
+    if (skip) return;
     if (archive) archive.bytes.add(new Uint8Array(buffer));
     else onEvent({ type: "chunk", id: 0, buffer });
   });
@@ -136,7 +137,9 @@ export async function inflateParallel(
     if (event.type !== "part") return;
     if (event.file) {
       const { kind } = event.file;
-      if (kind === "archive") archive = { name: event.file.name, bytes: new ByteCollector(size) };
+      if (kind === "unknown") skip = true;
+      else if (kind === "archive")
+        archive = { name: event.file.name, bytes: new ByteCollector(size) };
       else onEvent({ type: "log", id: 0, log: { name: event.file.name, kind, size } });
     }
     decoded.add(event.part);

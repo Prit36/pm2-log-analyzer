@@ -1,4 +1,4 @@
-import { identifyFile } from "../../logs/archives";
+import { identifyFile, zipDataStart } from "../../logs/archives";
 import { zipCore } from "../../wasm/zipCore";
 import { inOrder, notify, serve, transfer } from "../rpc";
 import { ByteCollector } from "./byteCollector";
@@ -37,11 +37,9 @@ const tell = (event: DecoderEvent | ChunkEvent, moved: Transferable[]) =>
   notify(transfer(event, moved));
 
 /** Where the compressed bytes are in a source that starts with `head`. */
-function compressedRange({ name, compressedSize }: EntryJob, head: ArrayBuffer) {
+function compressedRange({ compressedSize }: EntryJob, head: ArrayBuffer) {
   if (compressedSize === undefined) return { start: 0, end: Infinity };
-  if (head.byteLength < 30) throw new Error(`Truncated ZIP entry: ${name}`);
-  const view = new DataView(head);
-  const start = 30 + view.getUint16(26, true) + view.getUint16(28, true);
+  const start = zipDataStart(head);
   return { start, end: start + compressedSize };
 }
 
@@ -133,13 +131,14 @@ export class EntryDecoder {
         if (!file) {
           file = identifyFile(job.name, view);
           if (file.kind === "archive") archive = new ByteCollector(job.size);
-          else {
+          else if (file.kind !== "unknown") {
             const { name, kind } = file;
             const log: DecodedLog = { name, kind, size: job.size, recycle: windows.port };
             tell({ type: "log", id: 0, log }, [windows.port]);
           }
         }
         size += view.length;
+        if (file.kind === "unknown") continue;
         if (archive) archive.add(view);
         else {
           const buffer = await windows.copy(view);
@@ -155,7 +154,7 @@ export class EntryDecoder {
     if (archive && file) {
       const buffer = archive.finish();
       tell({ type: "archive", id: 0, name: file.name, buffer }, [buffer]);
-    } else if (file) tell({ type: "end", id: 0, size }, []);
+    } else if (file && file.kind !== "unknown") tell({ type: "end", id: 0, size }, []);
   }
 
   /** Decodes this worker's chunks of a log that several workers share. */

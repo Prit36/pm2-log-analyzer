@@ -1,9 +1,9 @@
 /**
  * Imports made-up logs into the real app in a headless browser and compares every report, drawer
- * and Excel file with `golden/<target>.json`. The `desktop` target runs the page with the desktop
+ * and Excel file with `golden.json`. The `desktop` target runs the page with the desktop
  * app's Rust code instead of the workers.
  *
- * node tests/contract/reports.mjs browser|desktop [--update] [--dump <folder>] [<log or archive>…]
+ * node tests/contract/reports.mjs browser|desktop [--dump <folder>] [<log or archive>…]
  *
  * With files of your own, it imports each of them instead and only writes the dump, which another
  * run can be compared with.
@@ -58,6 +58,7 @@ async function open() {
 
 /** Returns the message that the app shows after the step. */
 async function run(step) {
+  if (step.mode) await drive("chooseDashboard", step.mode);
   if (step.paste) return drive("paste", step.paste, readFileSync(folder(step.file), "utf8"));
   if (step.clear) return drive("clear", step.clear);
   const paths = step.files.map((file) => folder(file));

@@ -10,7 +10,7 @@ const {
   positionals: [target, ...files],
 } = parseArgs({
   allowPositionals: true,
-  options: { update: { type: "boolean" }, dump: { type: "string" } },
+  options: { record: { type: "boolean" }, dump: { type: "string" } },
 });
 const fixtures = files.length === 0 ? writeFixtures() : null;
 process.once("exit", () => fixtures && rmSync(fixtures, { recursive: true, force: true }));
@@ -43,23 +43,20 @@ export function finish(target, reports, problems = []) {
     Object.entries(JSON.parse(text)).map(([name, report]) => [name, digest(report)]),
   );
   if (values.dump) {
-    writeFileSync(join(values.dump, `${target}.json`), JSON.stringify(actual, null, 2));
+    writeFileSync(join(values.dump, `${target}.json`), JSON.stringify(actual, null, 2) + "\n");
   }
   if (problems.length > 0) process.exitCode = 1;
-  if (files.length > 0) return;
+  if (files.length > 0 || values.record) return;
 
-  const path = new URL(`golden/${target}.json`, import.meta.url);
-  if (values.update) {
-    mkdirSync(new URL(".", path), { recursive: true });
-    writeFileSync(path, `${JSON.stringify(actual, null, 2)}\n`);
-    return;
-  }
+  const path = new URL("golden.json", import.meta.url);
   const changed = differences(JSON.parse(readFileSync(path, "utf8")), actual);
   if (changed.length === 0) {
     console.log(`${target}: ${Object.keys(actual).length} imports give the same reports`);
     return;
   }
   console.error(changed.join("\n"));
-  console.error(`${changed.length} differences; run with --update if they are intended`);
+  console.error(
+    `${changed.length} differences; run pnpm test:contract --update if they are intended`,
+  );
   process.exitCode = 1;
 }

@@ -1,4 +1,4 @@
-import { isIgnoredFile } from "../../logs/kind";
+import { isIgnoredFile } from "../../logs/archives";
 import type { Bytes, ReadCallback } from "../../wasm/core";
 import type { ZipCore } from "../../wasm/zipCore";
 import type { ArchivePass, EntrySink } from "./entrySink";

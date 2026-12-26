@@ -70,7 +70,7 @@ fn kind_by_name(path: &str) -> FileKind {
         Ignored
     } else if name.ends_with(".zip") {
         Zip
-    } else if archive::has_archive_name(name) {
+    } else if archive_core::has_archive_name(name) {
         Archive
     } else if has("nginx") || has_word(name, "access") {
         Log(Nginx)

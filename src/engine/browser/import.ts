@@ -1,5 +1,5 @@
-import { archiveSuffix, isArchiveName } from "../../logs/archives";
-import { HEAD_BYTES, isIgnoredFile, LOG_KINDS, logKind, type LogKind } from "../../logs/kind";
+import { identifyFile, isArchiveName, mayBeLog } from "../../logs/archives";
+import { HEAD_BYTES, LOG_KINDS, type LogKind } from "../../logs/kind";
 import type { LogOrder } from "../../logs/logOrder";
 import { errorMessage } from "../../utils/errors";
 import { tell } from "../../workers/rpc";
@@ -11,15 +11,7 @@ import { KindImport } from "./kindImport";
 import { splitsWell } from "./parallelInflate";
 import { parserOf } from "./parsers";
 import { Progress } from "./progress";
-import {
-  type EntryTask,
-  isArchiveFile,
-  listArchive,
-  mayBeLog,
-  type Place,
-  type Source,
-  type Task,
-} from "./tasks";
+import { type EntryTask, listArchive, type Place, type Source, type Task } from "./tasks";
 
 const MAX_ARCHIVE_DEPTH = 8;
 // Leave CPU time for the parsers that run alongside a split deflate stream.
@@ -129,7 +121,7 @@ export class FileImport {
   /** What a chosen file is: from its first bytes, its name and, for archives, its type. */
   async #identify(file: File) {
     const { name } = file;
-    if (!isArchiveFile(file) && !mayBeLog(file)) return { file, kind: "skip", name } as const;
+    if (!mayBeLog(file) || file.size === 0) return { file, kind: "skip", name } as const;
     let head: Uint8Array;
     try {
       head = new Uint8Array(await file.slice(0, HEAD_BYTES).arrayBuffer());
@@ -137,13 +129,13 @@ export class FileImport {
       this.#fail(name, error);
       return { file, kind: "skip", name } as const;
     }
-    const suffix = archiveSuffix(head);
-    if (suffix || isArchiveFile(file)) {
-      const isNamed = !suffix || name.toLowerCase().endsWith(suffix);
-      return { file, kind: "archive", name: isNamed ? name : name + suffix } as const;
-    }
-    const kind = isIgnoredFile(name) ? "skip" : logKind(name, head);
-    return { file, kind: kind ?? this.#options.unknownKind, name } as const;
+    const found = identifyFile(name, head, file.type);
+    if (found.kind !== "unknown") return { file, name: found.name, kind: found.kind };
+    return {
+      file,
+      name,
+      kind: file.webkitRelativePath ? ("skip" as const) : this.#options.unknownKind,
+    };
   }
 
   async #waitForReports() {

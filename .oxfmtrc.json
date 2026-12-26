@@ -22,6 +22,6 @@
     "scripts/bench/native_mongo_history.json",
     "scripts/bench/zip_history.json",
     "docs/performance-journey.html",
-    "tests/contract/golden/**"
+    "tests/contract/golden.json"
   ]
 }

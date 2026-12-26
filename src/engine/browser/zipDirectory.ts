@@ -28,10 +28,8 @@ const DIRECTORY_END = 0x06054b50;
 const ZIP64_LOCATOR = 0x07064b50;
 const ZIP64_END = 0x06064b50;
 const DIRECTORY_ENTRY = 0x02014b50;
-/** The end record with the longest comment. */
-const TAIL_BYTES = 22 + 0xffff;
-/** How much longer the extra field of a local header can be than the directory's. */
-const EXTRA_SLACK = 1024;
+/** ZIP64 locator, end record and the longest possible comment. */
+const TAIL_BYTES = 20 + 22 + 0xffff;
 
 /** A ZIP64 value; sizes past 2^53 do not occur. */
 const readUint64 = (view: DataView, offset: number) => Number(view.getBigUint64(offset, true));
@@ -85,8 +83,10 @@ export async function readZipDirectory(zip: Bytes): Promise<ZipEntry[]> {
   const decoder = new TextDecoder();
   const entries: ZipEntry[] = [];
   let at = isInTail ? start - tailStart : 0;
-  while (entries.length < count && at + 46 <= buffer.byteLength) {
-    if (view.getUint32(at, true) !== DIRECTORY_ENTRY) break;
+  const limit = at + size;
+  while (entries.length < count) {
+    if (at + 46 > limit || view.getUint32(at, true) !== DIRECTORY_ENTRY)
+      throw new Error("Incomplete ZIP directory");
     const isEncrypted = (view.getUint16(at + 8, true) & 1) !== 0;
     const method = view.getUint16(at + 10, true);
     let compressedSize = view.getUint32(at + 20, true);
@@ -98,6 +98,8 @@ export async function readZipDirectory(zip: Bytes): Promise<ZipEntry[]> {
 
     // The ZIP64 field holds only the values that do not fit above, in this order.
     const extraStart = at + 46 + nameLength;
+    if (extraStart + extraLength + commentLength > limit)
+      throw new Error("Incomplete ZIP directory entry");
     let zip64 = findZip64Extra(view, extraStart, extraStart + extraLength);
     if (zip64 !== undefined) {
       if (entrySize === 0xffffffff) {
@@ -112,6 +114,10 @@ export async function readZipDirectory(zip: Bytes): Promise<ZipEntry[]> {
     }
 
     const path = decoder.decode(new Uint8Array(buffer, at + 46, nameLength));
+    // Local extra fields can be longer than the directory's. Bound the slice by the next
+    // header when entries are in file order. The decoder uses the actual local lengths.
+    const previous = entries.at(-1);
+    if (previous && previous.start < entryStart) previous.end = Math.min(previous.end, entryStart);
     entries.push({
       path,
       isFolder: path.endsWith("/"),
@@ -121,7 +127,7 @@ export async function readZipDirectory(zip: Bytes): Promise<ZipEntry[]> {
       compressedSize,
       size: entrySize,
       start: entryStart,
-      end: entryStart + 30 + nameLength + extraLength + compressedSize + EXTRA_SLACK,
+      end: Math.min(start, entryStart + 30 + nameLength + 0xffff + compressedSize),
     });
     at = extraStart + extraLength + commentLength;
   }

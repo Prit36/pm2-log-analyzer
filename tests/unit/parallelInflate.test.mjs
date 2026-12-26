@@ -52,9 +52,11 @@ test("parallel ZIP checks the decoded size and gzip also checks its trailer", as
       for (const port of ports.splice(0)) port.close();
     }
   };
+  const header = new Uint8Array(30);
+  header.set([0x50, 0x4b, 3, 4]);
   const entry = {
     format: "deflate",
-    source: new Blob([new Uint8Array(30), deflate]),
+    source: new Blob([header, deflate]),
     compressedSize: deflate.length,
   };
   await run(entry);

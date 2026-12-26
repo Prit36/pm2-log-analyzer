@@ -76,6 +76,8 @@ export async function paste(kind: LogKind, text: string): Promise<string | null>
   return settle(importText(kind, text));
 }
 
+export const chooseDashboard = (kind: LogKind) => appStore.getState().setMode(kind);
+
 export const clear = (kind: LogKind): void => clearLogs(kind);
 
 /**

@@ -4,7 +4,7 @@ use std::io::{self, BufRead, Write};
 
 use archive_core::sevenz::{self, Archive, Method};
 use archive_core::tar::{self, Tar};
-use archive_core::Reader;
+use archive_core::{has_archive_name, Reader};
 use inflate_core::Gunzip;
 
 use crate::blocks;
@@ -28,16 +28,6 @@ impl AsRef<[u8]> for Source {
             Self::Buffer(data) => data,
         }
     }
-}
-
-/// Whether a file is an archive by its name.
-pub fn has_archive_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    [
-        ".rar", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz", ".tbz2", ".tar.xz", ".txz",
-    ]
-    .iter()
-    .any(|suffix| lower.ends_with(suffix))
 }
 
 /// Whether a file is an archive by its content. A GZIP file can hold a TAR or a log.

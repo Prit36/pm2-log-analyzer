@@ -46,7 +46,7 @@ store        what the page shows; components read it
 | A view of a dashboard | `views.ts` in `src/components/{mongo,nginx}` |
 | What a kind of log is called, or its place in the app | `dashboard.ts` in `src/components/{pm2,mongo,nginx}` |
 | Which file is which kind of log | `src/logs/kind.ts` and `desktop/src/kind.rs`, with `tests/unit/logKinds.json` |
-| An archive format | `wasm/archive-core`, then `src/logs/archives.ts` and `desktop/src/archive.rs` |
+| An archive format | `wasm/archive-core`, then `src/logs/archives.ts` and `desktop/src/archive.rs`, with `tests/unit/fileRules.json` |
 | What the engines can do | `src/engine/engine.ts`, then both engines |
 
 ## Crates
@@ -86,7 +86,7 @@ There are no crates from outside, except the vendored `unrar-rs`.
 ## Contracts that must not change by accident
 
 - The reports of both targets: `pnpm test:contract` compares them with recorded ones, and with
-  each other.
+  each other. See [ADR 2](decisions/0002-unmatched-lines-of-unknown-files.md) for input selection and recovery.
 - The `localStorage` keys above, with the shape `{ state, version: 0 }`. `pm2-analyzer-filters` can
   still hold the theme of an older version.
 - The desktop's page origin `http://tauri.localhost` and profile `com.pm2loganalyzer.desktop`: a

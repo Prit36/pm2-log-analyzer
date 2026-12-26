@@ -8,7 +8,8 @@ const hash = (text) => createHash("sha256").update(text).digest("hex").slice(0, 
  * that parallel parsers finish in, and typed arrays arrive as objects with an index per value.
  */
 function stable(value) {
-  if (typeof value === "number") return Number(value.toPrecision(6));
+  if (typeof value === "number")
+    return Number.isInteger(value) ? value : Number(value.toPrecision(6));
   if (Array.isArray(value)) return value.map(stable);
   if (value === null || typeof value !== "object") return value;
   const keys = Object.keys(value);
