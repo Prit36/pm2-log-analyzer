@@ -3,6 +3,15 @@
 Newest first. Every entry is one or more commits, checked with what is now
 `pnpm check`, and names what was found on the way.
 
+## 21. Recover from a failed parser shard
+
+- A child worker can lose its part of a large PM2 or Nginx log while the coordinating parser
+  stays alive. A lost committed shard now invalidates that parser and follows the same
+  dashboard recovery path as a parser crash. A spare worker can be replaced without dropping
+  any logs.
+- The browser contract test forces a failed shard reply after loading a 38 MB log, checks
+  that MongoDB stayed loaded, then repeats the PM2 import and compares the full report.
+
 ## 20. Reports with many PM2 endpoints
 
 - A 7 MiB synthetic log with 130,000 distinct endpoints took 180 ms in the browser, versus

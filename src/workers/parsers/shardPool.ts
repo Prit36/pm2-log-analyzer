@@ -1,6 +1,6 @@
 import type { LogKind } from "../../logs/kind";
 import type { Bytes } from "../../wasm/core";
-import { inOrder, type Remote, tell, transfer, WorkerThread } from "../rpc";
+import { failWorker, inOrder, type Remote, tell, transfer, WorkerThread } from "../rpc";
 import type { Lines } from "./lineCutter";
 import { type ParsedPart, type Question, Shard } from "./shard";
 import ShardWorker from "./shardWorker.ts?worker";
@@ -51,6 +51,7 @@ export class ShardPool {
 
   /** Lets `count` threads take part in an import of about so many bytes. */
   useThreads(count: number, bytes: number, filters: string): void {
+    if (this.#importing.length >= count) return;
     this.prepare(count);
     while (this.#importing.length < count) {
       const member = this.#threads[this.#importing.length]!;
@@ -119,6 +120,12 @@ export class ShardPool {
     const thread = new WorkerThread<Shard, number>(new ShardWorker());
     thread.onEvent = this.#onRead;
     const member = this.#member(thread.call, () => thread.end());
+    thread.onFailure = () => {
+      // A report needs every committed shard. A spare or uncommitted shard can
+      // simply be replaced on the next import. Its pending calls already failed.
+      if (this.#loaded.has(member)) return failWorker("A parser worker lost its logs");
+      this.#threads.splice(this.#threads.indexOf(member), 1);
+    };
     this.#threads.push(member);
   }
 

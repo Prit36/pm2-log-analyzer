@@ -8,8 +8,9 @@ function prepare() {
   save("log-analyzer-preferences", { ipLookup: false, rows: "compact" });
   window.Worker = class extends Worker {
     constructor(url, options) {
-      super(url, options);
-      if (String(url).includes("pm2Worker")) window.pm2Worker = this;
+      const pm2 = String(url).includes("pm2Worker");
+      super(pm2 ? "/tests/contract/pm2Worker.mjs" : url, options);
+      if (pm2) window.pm2Worker = this;
     }
   };
 }
@@ -50,6 +51,23 @@ export async function checkRecovery(page, open, run, drive) {
   const restored = await drive("loaded");
   assert.deepEqual(restored.pm2.fileNames, ["api-2-out.log", "api-out.log"]);
   assert.equal(restored.pm2.again.matched, before.pm2.again.matched + appended.pm2.again.matched);
+  // A large import lives in the parser's child workers. Losing one loses the report.
+  await run({ files: ["large/api-out.log"] });
+  const large = await drive("loaded");
+  assert.ok(large.pm2.again.matched > restored.pm2.again.matched);
+  await page.evaluate(async () => {
+    const { pm2Store } = await import("/src/store/pm2Store.ts");
+    pm2Store.subscribe(({ hasData }) => {
+      if (!hasData) window.pm2Lost = true;
+    });
+    window.pm2Worker.postMessage("failShard");
+  });
+  await page.waitForFunction(() => window.pm2Lost, undefined, 5000);
+  const afterFailure = await drive("loaded");
+  assert.deepEqual(afterFailure.pm2, lost.pm2);
+  assert.deepEqual(afterFailure.mongo, before.mongo);
+  await run({ files: ["large/api-out.log"], append: true });
+  assert.deepEqual((await drive("loaded")).pm2, large.pm2);
   await page.goto(await page.evaluate("location.href"));
   assert.deepEqual(await preferences(), expected);
 }

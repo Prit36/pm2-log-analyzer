@@ -4,7 +4,7 @@ import { errorMessage } from "../utils/errors";
 
 type Call = { id: number; name: string; args: unknown[] };
 type Answer = { id: number } & ({ value: unknown } | { error: string });
-type Message = Answer | { event: unknown };
+type Message = Answer | { event: unknown } | { failure: string };
 
 type Method = (...args: never[]) => unknown;
 
@@ -80,6 +80,11 @@ export function notify(event: unknown): void {
   self.postMessage({ event }, movedIn(event));
 }
 
+/** The worker has lost state and can no longer answer even unrelated calls. */
+export function failWorker(failure: string): void {
+  self.postMessage({ failure }, []);
+}
+
 /** A worker that serves a `T` and notifies of `Event`s. */
 export class WorkerThread<T, Event = never> {
   readonly call: Remote<T>;
@@ -94,7 +99,13 @@ export class WorkerThread<T, Event = never> {
 
   constructor(worker: Worker) {
     this.#worker = worker;
+    const crash = (message: string) => {
+      if (this.#failure) return;
+      this.#fail(message);
+      this.onFailure?.();
+    };
     worker.onmessage = ({ data }: MessageEvent<Message>) => {
+      if ("failure" in data) return crash(data.failure);
       if ("event" in data) {
         // SAFETY: the worker only notifies of the events its type declares.
         this.onEvent(data.event as Event);
@@ -105,12 +116,10 @@ export class WorkerThread<T, Event = never> {
       if ("error" in data) call?.reject(new Error(data.error));
       else call?.resolve(data.value);
     };
-    const crash = (message: string) => {
-      if (this.#failure) return;
-      this.#fail(message);
-      this.onFailure?.();
+    worker.onerror = (event) => {
+      if (this.onFailure) event.preventDefault();
+      crash(event.message || "A worker could not be started");
     };
-    worker.onerror = (event) => crash(event.message || "A worker could not be started");
     worker.onmessageerror = () => crash("A worker reply could not be read");
     this.call = remote((name, args) => {
       if (this.#failure) return Promise.reject(this.#failure);
